@@ -2,6 +2,7 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <filesystem>
 
 struct Track {
     std::string path;
@@ -18,6 +19,14 @@ struct AlbumArt {
 };
 
 namespace library {
+
+// Paths travel through the app as UTF-8 std::string. Always turn them into
+// fs::path with these helpers: on Windows, fs::path(std::string) and the
+// char* overloads of TagLib / miniaudio / fstream use the ANSI codepage, which
+// mangles Chinese/Japanese filenames into "???" and makes them unopenable.
+std::filesystem::path to_path(const std::string& utf8);
+std::string stem_u8(const std::string& utf8);      // "a/b/song.mp3" -> "song"
+std::string filename_u8(const std::string& utf8);  // "a/b/song.mp3" -> "song.mp3"
 
 bool is_audio_file(const std::string& path);
 

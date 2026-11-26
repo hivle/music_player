@@ -30,19 +30,33 @@ static std::string lower(std::string s) {
     return s;
 }
 
+fs::path to_path(const std::string& utf8) {
+    try { return fs::u8path(utf8); } catch (...) { return fs::path(utf8); }
+}
+
+std::string stem_u8(const std::string& utf8) {
+    try { return to_path(utf8).stem().u8string(); } catch (...) { return utf8; }
+}
+
+std::string filename_u8(const std::string& utf8) {
+    try { return to_path(utf8).filename().u8string(); } catch (...) { return utf8; }
+}
+
 bool is_audio_file(const std::string& path) {
     // We only list formats miniaudio decodes out of the box. .ogg/.opus/.m4a/
     // .aac previously appeared in the library but miniaudio's default build
     // can't play them, which made those tracks silently fail in the UI.
-    std::string ext = lower(fs::path(path).extension().string());
+    std::string ext;
+    try { ext = lower(to_path(path).extension().u8string()); } catch (...) { return false; }
     return ext == ".mp3" || ext == ".flac" || ext == ".wav";
 }
 
 std::vector<std::string> scan_audio(const std::string& dir) {
     std::vector<std::string> out;
     std::error_code ec;
-    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return out;
-    for (auto it = fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec);
+    fs::path root = to_path(dir);
+    if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) return out;
+    for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
          it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (ec) { ec.clear(); continue; }
         if (!it->is_regular_file(ec)) continue;
@@ -64,9 +78,10 @@ std::vector<std::string> scan_audio(const std::string& dir) {
 std::vector<std::string> find_playlists(const std::string& dir) {
     std::vector<std::string> out;
     std::error_code ec;
-    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return out;
-    for (auto& e : fs::directory_iterator(dir, ec)) {
-        if (!e.is_regular_file()) continue;
+    fs::path root = to_path(dir);
+    if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) return out;
+    for (auto& e : fs::directory_iterator(root, ec)) {
+        if (!e.is_regular_file(ec)) continue;
         try {
             std::string ext = lower(e.path().extension().u8string());
             if (ext == ".m3u" || ext == ".m3u8") out.push_back(e.path().u8string());
@@ -85,11 +100,19 @@ static std::string trim(const std::string& s) {
 
 std::vector<std::string> parse_m3u(const std::string& m3u_path) {
     std::vector<std::string> out;
-    std::ifstream f(m3u_path);
+    fs::path m3u = to_path(m3u_path);
+    std::ifstream f(m3u, std::ios::binary);
     if (!f) return out;
-    fs::path base = fs::path(m3u_path).parent_path();
+    fs::path base = m3u.parent_path();
     std::string line;
+    bool first = true;
     while (std::getline(f, line)) {
+        // Strip a UTF-8 BOM (common in .m3u8 saved by Windows tools).
+        if (first && line.size() >= 3 && (unsigned char)line[0] == 0xEF &&
+            (unsigned char)line[1] == 0xBB && (unsigned char)line[2] == 0xBF) {
+            line.erase(0, 3);
+        }
+        first = false;
         std::string s = trim(line);
         if (s.empty() || s[0] == '#') continue;
         try {
@@ -110,8 +133,11 @@ std::vector<std::string> parse_m3u(const std::string& m3u_path) {
 Track read_track(const std::string& path) {
     Track t;
     t.path = path;
-    t.title = fs::path(path).stem().string();
-    TagLib::FileRef f(path.c_str());
+    t.title = stem_u8(path);
+    // fs::path::c_str() is wchar_t* on Windows, which TagLib opens with the
+    // wide-char API; passing the UTF-8 char* would go through the ANSI codepage.
+    const fs::path fp = to_path(path);
+    TagLib::FileRef f(fp.c_str());
     if (!f.isNull()) {
         if (auto* tag = f.tag()) {
             auto title = tag->title().toCString(true);
@@ -137,10 +163,12 @@ static AlbumArt from_bytes(const TagLib::ByteVector& bv, const std::string& mime
 
 AlbumArt read_cover_art(const std::string& path) {
     AlbumArt none;
-    std::string ext = lower(fs::path(path).extension().string());
+    std::string ext;
+    try { ext = lower(to_path(path).extension().u8string()); } catch (...) { return none; }
+    const fs::path fp = to_path(path);  // wide on Windows, see read_track()
 
     if (ext == ".mp3") {
-        TagLib::MPEG::File file(path.c_str());
+        TagLib::MPEG::File file(fp.c_str());
         TagLib::ID3v2::Tag* id3 = file.ID3v2Tag();
         if (id3) {
             auto frames = id3->frameListMap()["APIC"];
@@ -152,14 +180,14 @@ AlbumArt read_cover_art(const std::string& path) {
             }
         }
     } else if (ext == ".flac") {
-        TagLib::FLAC::File file(path.c_str());
+        TagLib::FLAC::File file(fp.c_str());
         auto pics = file.pictureList();
         if (!pics.isEmpty()) {
             auto* p = pics.front();
             return from_bytes(p->data(), p->mimeType().to8Bit(true));
         }
     } else if (ext == ".m4a" || ext == ".aac") {
-        TagLib::MP4::File file(path.c_str());
+        TagLib::MP4::File file(fp.c_str());
         auto* tag = file.tag();
         if (tag) {
             auto items = tag->itemMap();
@@ -174,7 +202,7 @@ AlbumArt read_cover_art(const std::string& path) {
             }
         }
     } else if (ext == ".ogg") {
-        TagLib::Ogg::Vorbis::File file(path.c_str());
+        TagLib::Ogg::Vorbis::File file(fp.c_str());
         auto* xiph = file.tag();
         if (xiph) {
             auto pics = xiph->pictureList();
@@ -184,7 +212,7 @@ AlbumArt read_cover_art(const std::string& path) {
             }
         }
     } else if (ext == ".opus") {
-        TagLib::Ogg::Opus::File file(path.c_str());
+        TagLib::Ogg::Opus::File file(fp.c_str());
         auto* xiph = file.tag();
         if (xiph) {
             auto pics = xiph->pictureList();

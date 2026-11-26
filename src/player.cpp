@@ -1,4 +1,5 @@
 #include "player.h"
+#include "library.h"
 #include <cstdio>
 
 Player::Player() {
@@ -30,7 +31,14 @@ bool Player::load(const std::string& path) {
     // MA_SOUND_FLAG_STREAM avoids fully decoding the file up front, so skipping
     // to a new track is near-instant even for large FLAC/WAV files.
     ma_uint32 flags = MA_SOUND_FLAG_STREAM;
+#ifdef _WIN32
+    // `path` is UTF-8; miniaudio's char* API opens files through the ANSI
+    // codepage on Windows, so non-ASCII filenames would fail to load.
+    std::wstring wpath = library::to_path(path).wstring();
+    ma_result r = ma_sound_init_from_file_w(&engine_, wpath.c_str(), flags, nullptr, nullptr, &sound_);
+#else
     ma_result r = ma_sound_init_from_file(&engine_, path.c_str(), flags, nullptr, nullptr, &sound_);
+#endif
     if (r != MA_SUCCESS) {
         std::fprintf(stderr, "miniaudio: failed to load %s (%d)\n", path.c_str(), (int)r);
         return false;
@@ -82,9 +90,11 @@ void Player::set_volume(float v) {
 
 void Player::seek_seconds(double s) {
     if (!loaded_) return;
-    ma_uint32 sample_rate = ma_engine_get_sample_rate(&engine_);
-    ma_uint64 frame = (ma_uint64)(s * sample_rate);
-    ma_sound_seek_to_pcm_frame(&sound_, frame);
+    if (s < 0) s = 0;
+    // Seek in the file's own sample rate. Converting with the engine (device)
+    // rate overshoots whenever they differ, e.g. a 44.1 kHz file on a 48 kHz
+    // output lands ~9% past the requested position.
+    ma_sound_seek_to_second(&sound_, (float)s);
 }
 
 double Player::position_seconds() const {

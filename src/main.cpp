@@ -193,7 +193,7 @@ public:
             for (auto& p : paths) {
                 Track t;
                 t.path = p;
-                t.title = fs::path(p).stem().string();
+                t.title = library::stem_u8(p);
                 tracks_.push_back(std::move(t));
             }
             loaded_count_.store(0);
@@ -207,6 +207,14 @@ public:
                 std::lock_guard<std::mutex> lk(mtx_);
                 if (i < tracks_.size() && tracks_[i].path == full.path) {
                     tracks_[i] = std::move(full);
+                } else {
+                    // The user reordered the list while we were loading, so
+                    // row i is no longer this file. Find it by path (first
+                    // row that hasn't been filled in yet, for duplicates).
+                    for (auto& t : tracks_) {
+                        if (t.path == full.path && t.duration_seconds == 0.0 &&
+                            t.artist.empty()) { t = full; break; }
+                    }
                 }
                 loaded_count_.fetch_add(1);
             }
@@ -219,7 +227,9 @@ public:
     size_t loaded() const { return loaded_count_.load(); }
     size_t total() const { return total_; }
 
-    // Move tracks_[from] to the slot currently occupied by tracks_[to].
+    // Move tracks_[from] onto the row currently at `to`: dragging down drops
+    // it after that row, dragging up drops it before. (Always inserting
+    // "before" made it impossible to move a song to the last position.)
     // Returns the new index of the moved item, or -1 on bad input.
     int move_track(int from, int to) {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -227,10 +237,8 @@ public:
         if (from < 0 || from >= n || to < 0 || to >= n || from == to) return -1;
         Track moving = std::move(tracks_[from]);
         tracks_.erase(tracks_.begin() + from);
-        int dst = (from < to) ? to - 1 : to;
-        if (dst > (int)tracks_.size()) dst = (int)tracks_.size();
-        tracks_.insert(tracks_.begin() + dst, std::move(moving));
-        return dst;
+        tracks_.insert(tracks_.begin() + to, std::move(moving));
+        return to;
     }
 
 private:
@@ -400,7 +408,24 @@ int main(int argc, char** argv) {
     theme::apply_style();
 
     // --- App state -----------------------------------------------------------
-    std::string folder = (argc > 1) ? argv[1] : fs::current_path().string();
+    std::string folder;
+#ifdef _WIN32
+    // argv is in the ANSI codepage on Windows; fetch the UTF-16 command line
+    // so a folder like "D:\音乐" passed on the command line survives.
+    {
+        int wargc = 0;
+        LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+        if (wargv && wargc > 1) folder = fs::path(wargv[1]).u8string();
+        if (wargv) LocalFree(wargv);
+    }
+    (void)argc; (void)argv;
+#else
+    if (argc > 1) folder = argv[1];
+#endif
+    if (folder.empty()) {
+        std::error_code ec;
+        folder = fs::current_path(ec).u8string();
+    }
     char folder_buf[1024];
     std::strncpy(folder_buf, folder.c_str(), sizeof(folder_buf) - 1);
     folder_buf[sizeof(folder_buf) - 1] = '\0';
@@ -412,7 +437,8 @@ int main(int argc, char** argv) {
     LibraryLoader loader;
     Player player;
     ArtLoader art_loader;
-    int current_track = -1;
+    int current_track = -1;   // the row that is loaded/playing
+    int selected_track = -1;  // the row highlighted by a single click
     ArtTexture art;
     std::string art_path; // path the current `art` texture belongs to
 
@@ -465,7 +491,10 @@ int main(int argc, char** argv) {
 
     auto rebuild_track_list = [&]() {
         current_track = -1;
+        selected_track = -1;
         art.destroy();
+        art_path.clear();
+        art_loader.clear();
         loader.start(source_paths());
         rebuild_shuffle_for_current();
     };
@@ -473,21 +502,23 @@ int main(int argc, char** argv) {
     reload_library();
     rebuild_track_list();
 
-    auto play_index = [&](int idx) {
+    // Returns false if the file couldn't be opened/decoded.
+    auto play_index = [&](int idx) -> bool {
         std::string path;
         int n = 0;
         {
             std::lock_guard<std::mutex> lk(loader.mutex());
             const auto& tracks = loader.tracks();
             n = (int)tracks.size();
-            if (idx < 0 || idx >= n) return;
+            if (idx < 0 || idx >= n) return false;
             path = tracks[idx].path;
         }
         current_track = idx;
+        selected_track = idx;
         if (!player.load(path)) {
             unplayable.insert(path);
-            last_error = "Could not play: " + fs::path(path).filename().string();
-            return;
+            last_error = "Could not play: " + library::filename_u8(path);
+            return false;
         }
         unplayable.erase(path);
         last_error.clear();
@@ -504,6 +535,7 @@ int main(int argc, char** argv) {
             if (it != shuffle_order.end())
                 shuffle_pos = (int)std::distance(shuffle_order.begin(), it);
         }
+        return true;
     };
 
     // Look at tracks[i].path without long-lived locking.
@@ -522,11 +554,12 @@ int main(int argc, char** argv) {
         }
         if (n == 0) return;
         if (shuffle_mode == ShuffleMode::Off) {
-            // Scan forward for the next playable track.
+            // Scan forward for the next playable track. A file that fails to
+            // open is marked unplayable by play_index and we keep going,
+            // rather than stopping playback on the first broken file.
             for (int i = current_track + 1; i < n; ++i) {
                 if (unplayable.count(path_at(i))) continue;
-                play_index(i);
-                return;
+                if (play_index(i)) return;
             }
         } else {
             if (shuffle_order.empty() || (int)shuffle_order.size() != n) rebuild_shuffle_for_current();
@@ -538,7 +571,7 @@ int main(int argc, char** argv) {
                     build_shuffle_order(loader.tracks(), shuffle_mode, shuffle_order);
                 }
                 int idx = shuffle_order[shuffle_pos];
-                if (!unplayable.count(path_at(idx))) { play_index(idx); return; }
+                if (!unplayable.count(path_at(idx)) && play_index(idx)) return;
                 ++tried;
             }
         }
@@ -548,15 +581,14 @@ int main(int argc, char** argv) {
         if (shuffle_mode == ShuffleMode::Off) {
             for (int i = current_track - 1; i >= 0; --i) {
                 if (unplayable.count(path_at(i))) continue;
-                play_index(i);
-                return;
+                if (play_index(i)) return;
             }
         } else if (!shuffle_order.empty()) {
             int tried = 0;
             while (tried < (int)shuffle_order.size()) {
                 shuffle_pos = (shuffle_pos - 1 + (int)shuffle_order.size()) % (int)shuffle_order.size();
                 int idx = shuffle_order[shuffle_pos];
-                if (!unplayable.count(path_at(idx))) { play_index(idx); return; }
+                if (!unplayable.count(path_at(idx)) && play_index(idx)) return;
                 ++tried;
             }
         }
@@ -743,7 +775,7 @@ int main(int argc, char** argv) {
         // Source combo (All tracks / playlists / History)
         std::vector<std::string> sources;
         sources.push_back("All tracks");
-        for (auto& p : playlists) sources.push_back("Playlist: " + fs::path(p).filename().string());
+        for (auto& p : playlists) sources.push_back("Playlist: " + library::filename_u8(p));
         sources.push_back("History");
         if (selected_source >= (int)sources.size()) selected_source = 0;
 
@@ -816,18 +848,21 @@ int main(int argc, char** argv) {
                         ? t.title
                         : (t.artist + " - " + t.title);
                     bool bad = unplayable.count(t.path) > 0;
+                    bool playing_row = (i == current_track) && player.is_loaded();
                     char line[512];
-                    std::snprintf(line, sizeof(line), "%4d. %s%s",
+                    std::snprintf(line, sizeof(line), "%s%4d. %s%s",
+                                  playing_row ? "> " : "  ",
                                   i + 1, label.c_str(),
                                   bad ? "   [Unplayable]" : "");
-                    bool sel = (i == current_track);
+                    bool sel = (i == selected_track);
                     ImGui::PushID(i);
                     if (bad) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(170, 50, 50, 255));
+                    else if (playing_row) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0x10, 0x40, 0xA0, 255));
                     if (ImGui::Selectable(line, sel, ImGuiSelectableFlags_AllowDoubleClick)) {
                         if (ImGui::IsMouseDoubleClicked(0)) pending_play = i;
-                        else current_track = i;
+                        else selected_track = i;
                     }
-                    if (bad) ImGui::PopStyleColor();
+                    if (bad || playing_row) ImGui::PopStyleColor();
 
                     // Drag source: picks the row up.
                     if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
@@ -1004,17 +1039,22 @@ int main(int argc, char** argv) {
             if (do_save) {
                 std::string name = save_playlist_buf;
                 if (!name.empty()) {
-                    // Force a .m3u extension if missing.
+                    // Force a .m3u/.m3u8 extension if missing.
                     std::string lower_name;
                     lower_name.reserve(name.size());
                     for (char c : name) lower_name.push_back((char)std::tolower((unsigned char)c));
-                    if (lower_name.find(".m3u") == std::string::npos &&
-                        lower_name.find(".m3u8") == std::string::npos) {
-                        name += ".m3u";
-                    }
-                    fs::path out_path = fs::path(folder) / fs::u8path(name);
+                    auto ends_with = [&](const char* suf) {
+                        size_t n = std::strlen(suf);
+                        return lower_name.size() >= n &&
+                               lower_name.compare(lower_name.size() - n, n, suf) == 0;
+                    };
+                    if (!ends_with(".m3u") && !ends_with(".m3u8")) name += ".m3u";
+                    fs::path out_path = library::to_path(folder) / library::to_path(name);
                     std::ofstream out(out_path, std::ios::binary);
-                    if (out) {
+                    if (!out) {
+                        last_error = "Could not save playlist: " + out_path.u8string();
+                    } else {
+                        last_error.clear();
                         out << "#EXTM3U\n";
                         std::lock_guard<std::mutex> lk(loader.mutex());
                         for (const auto& t : loader.tracks()) {
@@ -1040,26 +1080,24 @@ int main(int argc, char** argv) {
 
         // Process deferred actions (outside of any held loader mutex).
         if (pending_reorder_from >= 0 && pending_reorder_to >= 0) {
-            // Record which track was playing so we can follow it through
-            // the reorder. Anchor by path: indices shift as items move.
-            std::string playing_path;
-            {
-                std::lock_guard<std::mutex> lk(loader.mutex());
-                const auto& tracks = loader.tracks();
-                if (current_track >= 0 && current_track < (int)tracks.size())
-                    playing_path = tracks[current_track].path;
+            const int from = pending_reorder_from, to = pending_reorder_to;
+            if (loader.move_track(from, to) >= 0) {
+                // Where does the row that used to be at index k end up?
+                // Computed from indices, not paths, so playlists that list
+                // the same file twice still follow the right row.
+                auto remap = [&](int k) {
+                    if (k < 0) return k;
+                    if (k == from) return to;
+                    if (from < to && k > from && k <= to) return k - 1;
+                    if (from > to && k >= to && k < from) return k + 1;
+                    return k;
+                };
+                current_track = remap(current_track);
+                selected_track = remap(selected_track);
+                // Keep the existing shuffle order (don't reshuffle on every
+                // drag), just point it at the rows' new positions.
+                for (int& s : shuffle_order) s = remap(s);
             }
-            int moved = loader.move_track(pending_reorder_from, pending_reorder_to);
-            (void)moved;
-            if (!playing_path.empty()) {
-                std::lock_guard<std::mutex> lk(loader.mutex());
-                const auto& tracks = loader.tracks();
-                for (int i = 0; i < (int)tracks.size(); ++i) {
-                    if (tracks[i].path == playing_path) { current_track = i; break; }
-                }
-            }
-            // Rebuild shuffle order to reflect the new track list.
-            rebuild_shuffle_for_current();
             pending_reorder_from = pending_reorder_to = -1;
         }
         if (pending_play >= 0) {
@@ -1072,12 +1110,14 @@ int main(int argc, char** argv) {
             {
                 std::lock_guard<std::mutex> lk(loader.mutex());
                 if (!loader.tracks().empty()) {
-                    start = (current_track >= 0) ? current_track : 0;
-                    if (shuffle_mode != ShuffleMode::Off && !shuffle_order.empty())
+                    if (selected_track >= 0) start = selected_track;   // what the user clicked
+                    else if (shuffle_mode != ShuffleMode::Off && !shuffle_order.empty())
                         start = shuffle_order[shuffle_pos];
+                    else start = (current_track >= 0) ? current_track : 0;
                 }
             }
-            if (start >= 0) play_index(start);
+            // If that file is broken, fall through to the next playable one.
+            if (start >= 0 && !play_index(start)) next_track();
         }
 
         // Render
