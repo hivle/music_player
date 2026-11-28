@@ -4,8 +4,11 @@
 
 #ifdef _WIN32
     #define WIN32_LEAN_AND_MEAN
+    #ifndef NOMINMAX
     #define NOMINMAX
+    #endif
     #include <windows.h>
+    #include <shellapi.h>  // CommandLineToArgvW (excluded by WIN32_LEAN_AND_MEAN)
 #endif
 
 #include <GLFW/glfw3.h>
