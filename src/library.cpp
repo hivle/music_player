@@ -140,12 +140,17 @@ Track read_track(const std::string& path) {
     TagLib::FileRef f(fp.c_str());
     if (!f.isNull()) {
         if (auto* tag = f.tag()) {
-            auto title = tag->title().toCString(true);
-            auto artist = tag->artist().toCString(true);
-            auto album = tag->album().toCString(true);
-            if (title && *title) t.title = title;
-            if (artist) t.artist = artist;
-            if (album) t.album = album;
+            // to8Bit(true) returns an owned UTF-8 std::string. The previous
+            // toCString() calls returned pointers into temporary
+            // TagLib::Strings that were destroyed at the end of each
+            // statement, so title/artist/album read freed memory (garbage
+            // titles, artist showing the album's text).
+            std::string title  = tag->title().to8Bit(true);
+            std::string artist = tag->artist().to8Bit(true);
+            std::string album  = tag->album().to8Bit(true);
+            if (!title.empty()) t.title = std::move(title);
+            t.artist = std::move(artist);
+            t.album  = std::move(album);
         }
         if (auto* ap = f.audioProperties()) {
             t.duration_seconds = ap->lengthInMilliseconds() / 1000.0;

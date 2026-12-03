@@ -738,9 +738,14 @@ int main(int argc, char** argv) {
         // --- Body -----------------------------------------------------------
         ImGui::SetCursorPos(ImVec2(0, TITLE_H));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 8));
-        ImGui::BeginChild("##body", ImVec2(wsz.x, wsz.y - TITLE_H), false);
+        // AlwaysUseWindowPadding: child windows ignore WindowPadding without it,
+        // which left the whole UI flush against the window edge.
+        ImGui::BeginChild("##body", ImVec2(wsz.x, wsz.y - TITLE_H),
+                          ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
         // Top row: folder + load
+        ImGui::AlignTextToFramePadding();
         ImGui::Text("Folder");
         ImGui::SameLine();
         ImGui::PushItemWidth(-420);
@@ -816,11 +821,17 @@ int main(int argc, char** argv) {
         // progress bar and transport controls stacked on the right. Everything
         // above it is the playlist.
         const float ART_SIZE    = 104.f;
-        const float BOTTOM_H    = ART_SIZE + 16.f; // art + a little padding
-        const float PROG_H      = 22.f;
-        const float TRANS_H     = 34.f;
+        const float PROG_H      = 18.f;
+        const float TRANS_H     = 28.f;
         const float SPACING     = 4.f;
-        const float FOOTER_H    = BOTTOM_H + PROG_H + TRANS_H + SPACING * 3.f;
+        // Exact height of everything drawn below the playlist: three spacer
+        // rows, the art row, the progress row, the button row and one status
+        // line, each followed by ItemSpacing.y. Underestimating this pushed
+        // the transport buttons off the bottom of the window.
+        const float item_sp     = ImGui::GetStyle().ItemSpacing.y;
+        const float FOOTER_H    = item_sp + 3.f * (SPACING + item_sp) +
+                                  (ART_SIZE + item_sp) + (PROG_H + item_sp) +
+                                  (TRANS_H + item_sp) + ImGui::GetTextLineHeight();
 
         // --- Playlist (top, full width) ---------------------------------
         float list_h = ImGui::GetContentRegionAvail().y - FOOTER_H;
@@ -833,7 +844,7 @@ int main(int argc, char** argv) {
 
             ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(255, 255, 255, 255));
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6, 6));
-            ImGui::BeginChild("##tracks", ImVec2(list_w, list_h), false);
+            ImGui::BeginChild("##tracks", ImVec2(list_w, list_h), ImGuiChildFlags_AlwaysUseWindowPadding);
 
             std::lock_guard<std::mutex> lk(loader.mutex());
             const auto& tracks = loader.tracks();
@@ -853,19 +864,34 @@ int main(int argc, char** argv) {
                     bool bad = unplayable.count(t.path) > 0;
                     bool playing_row = (i == current_track) && player.is_loaded();
                     char line[512];
-                    std::snprintf(line, sizeof(line), "%s%4d. %s%s",
-                                  playing_row ? "> " : "  ",
+                    // Same leading gap on every row; the ">" playing marker
+                    // is drawn into that gap below so rows stay aligned.
+                    std::snprintf(line, sizeof(line), "    %4d. %s%s",
                                   i + 1, label.c_str(),
                                   bad ? "   [Unplayable]" : "");
                     bool sel = (i == selected_track);
                     ImGui::PushID(i);
-                    if (bad) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(170, 50, 50, 255));
-                    else if (playing_row) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0x10, 0x40, 0xA0, 255));
+                    // XP-style rows: white text on the dark-blue selection,
+                    // red for broken files, blue for the playing track.
+                    ImU32 text_col = IM_COL32(0, 0, 0, 255);
+                    if (sel)              text_col = IM_COL32(255, 255, 255, 255);
+                    else if (bad)         text_col = IM_COL32(170, 50, 50, 255);
+                    else if (playing_row) text_col = IM_COL32(0x10, 0x40, 0xA0, 255);
+                    ImGui::PushStyleColor(ImGuiCol_Text, text_col);
+                    // Keep the selected row dark when hovered so its white
+                    // text stays readable.
+                    if (sel) ImGui::PushStyleColor(ImGuiCol_HeaderHovered,
+                                                   ImGui::GetStyleColorVec4(ImGuiCol_Header));
                     if (ImGui::Selectable(line, sel, ImGuiSelectableFlags_AllowDoubleClick)) {
                         if (ImGui::IsMouseDoubleClicked(0)) pending_play = i;
                         else selected_track = i;
                     }
-                    if (bad || playing_row) ImGui::PopStyleColor();
+                    if (playing_row) {
+                        ImVec2 rmin = ImGui::GetItemRectMin();
+                        ImGui::GetWindowDrawList()->AddText(
+                            ImVec2(rmin.x + 2, rmin.y), text_col, ">");
+                    }
+                    ImGui::PopStyleColor(sel ? 2 : 1);
 
                     // Drag source: picks the row up.
                     if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
@@ -958,7 +984,7 @@ int main(int argc, char** argv) {
         ImGui::SameLine();
         float new_frac = frac;
         if (theme::xp_progress("##seek", frac,
-                               ImVec2(ImGui::GetContentRegionAvail().x - 60, 18), &new_frac)) {
+                               ImVec2(ImGui::GetContentRegionAvail().x - 60, PROG_H), &new_frac)) {
             if (dur > 0.0 && player.is_loaded()) player.seek_seconds((double)new_frac * dur);
         }
         ImGui::SameLine();

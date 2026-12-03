@@ -39,7 +39,7 @@ void apply_style() {
     c[ImGuiCol_ButtonHovered]    = col(0xF5, 0xF5, 0xEC);
     c[ImGuiCol_ButtonActive]     = col(0xC9, 0xD5, 0xE9);
     c[ImGuiCol_Header]           = col(0x31, 0x6A, 0xC5);
-    c[ImGuiCol_HeaderHovered]    = col(0x5A, 0x8B, 0xD4);
+    c[ImGuiCol_HeaderHovered]    = col(0xC1, 0xD2, 0xEE);  // pale blue, distinct from the selection
     c[ImGuiCol_HeaderActive]     = col(0x31, 0x6A, 0xC5);
     c[ImGuiCol_ScrollbarBg]      = col(0xD4, 0xD0, 0xC8);
     c[ImGuiCol_ScrollbarGrab]    = col(0xEC, 0xE9, 0xD8);
