@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="256" viewBox="0 0 256 256">
+  <!-- WinPlayer app icon: glossy cyan disc, white eighth note. Same geometry
+       as win/app_icon.cpp (256-unit box); app.ico is generated from this file
+       by scripts/make-icon.sh. -->
+  <defs>
+    <linearGradient id="body" gradientUnits="userSpaceOnUse" x1="0" y1="8" x2="0" y2="248">
+      <stop offset="0" stop-color="#0F6CC4"/>
+      <stop offset=".55" stop-color="#22A2EC"/>
+      <stop offset="1" stop-color="#48D2FF"/>
+    </linearGradient>
+    <linearGradient id="gloss" gradientUnits="userSpaceOnUse" x1="0" y1="14" x2="0" y2="138">
+      <stop offset="0" stop-color="#fff" stop-opacity=".78"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".06"/>
+    </linearGradient>
+    <clipPath id="disc"><circle cx="128" cy="128" r="120"/></clipPath>
+    <g id="note">
+      <path d="M128 52 H144 C147 82 198 96 190 146 C188 158 181 166 172 172 C186 134 168 114 144 108 V178 H128 Z"/>
+      <ellipse cx="109.5" cy="178" rx="36" ry="26" transform="rotate(-24 109.5 178)"/>
+    </g>
+  </defs>
+  <circle cx="128" cy="128" r="120" fill="url(#body)"/>
+  <ellipse cx="128" cy="76" rx="94" ry="62" fill="url(#gloss)"/>
+  <circle cx="128" cy="128" r="117.5" fill="none" stroke="#0A3F7A" stroke-width="5"/>
+  <circle cx="128" cy="128" r="113.5" fill="none" stroke="#fff" stroke-opacity=".3" stroke-width="3"/>
+  <g clip-path="url(#disc)">
+    <use xlink:href="#note" href="#note" transform="translate(0 7)" fill="#05305E" opacity=".42"/>
+  </g>
+  <use xlink:href="#note" href="#note" fill="#fff"/>
+</svg>

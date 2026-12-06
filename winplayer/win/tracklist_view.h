@@ -81,6 +81,7 @@ private:
         float y;        // content offset of the row's top
         int index;      // visible track index or group index
         RowKind kind;
+        uint8_t alt;    // alternate shading (odd row within its album)
     };
     struct Group {
         int first = 0, count = 0;   // visible track range
@@ -167,6 +168,7 @@ private:
     std::vector<Group> groups_;
     std::vector<Row> rows_;
     std::vector<int> track_row_;     // visible track → row index
+    std::vector<uint64_t> ids_;      // visible track → identity (captured at build)
     std::vector<uint8_t> sel_;       // per visible track
     int sel_count_ = 0;
     int focus_ = -1, anchor_ = -1;
