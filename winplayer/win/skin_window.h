@@ -14,8 +14,6 @@
 
 namespace wp {
 
-class DockManager;
-
 class SkinWindow {
 public:
     SkinWindow();
@@ -50,10 +48,27 @@ public:
     void move_to(int x_px, int y_px);
     void set_min_size(float w_dips, float h_dips) { min_w_ = w_dips; min_h_ = h_dips; }
     bool resizable() const { return resizable_; }
+    // Toggle the resize border at runtime (e.g. a compact mode).
+    void set_resizable(bool on) { resizable_ = on; }
+
+    // ---- maximise (resizable windows only) ----
+    // Call before create() to allow maximising (WS_MAXIMIZEBOX, SC_MAXIMIZE,
+    // title-bar double-click, Aero Snap). May be switched off/on later (e.g.
+    // a compact mode). The window then maximises to the monitor work area
+    // with no off-screen border. Default off (fixed-size tool windows).
+    void set_maximizable(bool on);
+    bool maximizable() const { return maximizable_; }
+    bool maximized() const;
+    void toggle_maximize();   // maximise <-> restore
+    // The widget acting as maximise button: WM_NCHITTEST returns HTMAXBUTTON
+    // over it so Windows 11 shows the Snap layouts flyout; hover/press/click
+    // are still delivered to the widget as usual.
+    void set_maximize_widget(Widget* w) { max_widget_ = w; }
     bool has_focus() const { return focused_; }
     bool active() const { return active_; }
-    // Corner radius used for the body (matches DWM rounding on Win11).
-    float corner_radius() const { return corner_radius_; }
+    // Corner radius used for the body (matches DWM rounding on Win11; 0
+    // while maximised).
+    float corner_radius() const;
 
     // ---- painting ----
     void invalidate();                         // whole window
@@ -84,9 +99,6 @@ public:
     void update_animation();  // re-evaluate timer state (widgets/visibility)
     // Visible, not minimised and not DWM-cloaked (other virtual desktop...).
     bool is_really_visible() const;
-
-    // ---- docking ----
-    DockManager* dock() const { return dock_; }
 
 protected:
     // Overridables ------------------------------------------------------------
@@ -120,7 +132,6 @@ protected:
     SkinState skin_state() { return SkinState{canvas_, active_}; }
 
 private:
-    friend class DockManager;
     friend class Widget;
     static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT on_message(UINT msg, WPARAM wp, LPARAM lp);
@@ -140,12 +151,14 @@ private:
     void tip_hide();
     void set_timer(bool on);
     void widget_changed(Widget* w);
+    bool over_max_widget(float x, float y) const;
 
     HWND hwnd_ = nullptr;
     UINT dpi_ = 96;
     D2D1_SIZE_F size_{0, 0};
     float min_w_ = 80, min_h_ = 24;
     bool resizable_ = false;
+    bool maximizable_ = false;
     bool active_ = false;
     bool focused_ = false;
     bool internal_size_ = false;   // set_size()/DPI change in progress (fixed-size windows)
@@ -173,7 +186,8 @@ private:
     bool probe_on_ = false;
     LARGE_INTEGER last_tick_{};
 
-    DockManager* dock_ = nullptr;
+    Widget* max_widget_ = nullptr;
+    bool nc_tracking_ = false;   // TrackMouseEvent(TME_NONCLIENT) over the maximise button
 };
 
 }  // namespace wp

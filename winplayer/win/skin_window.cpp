@@ -1,7 +1,5 @@
 #include "skin_window.h"
 
-#include "dock.h"
-
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <windowsx.h>
@@ -115,6 +113,7 @@ bool SkinWindow::create(const wchar_t* title, RECT r, HWND owner, bool resizable
     min_h_ = std::min(min_h_, hd);
     DWORD style = WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_CLIPCHILDREN;
     if (!owner) style |= WS_MINIMIZEBOX;
+    if (maximizable_ && resizable_) style |= WS_MAXIMIZEBOX;
     const DWORD ex = topmost ? WS_EX_TOPMOST : 0;
     POINT pos{centre ? 0 : r.left, centre ? 0 : r.top};
     if (centre) {
@@ -137,7 +136,7 @@ bool SkinWindow::create(const wchar_t* title, RECT r, HWND owner, bool resizable
     }
     apply_frame();
     if (HMENU sys = GetSystemMenu(hwnd_, FALSE)) {
-        DeleteMenu(sys, SC_MAXIMIZE, MF_BYCOMMAND);
+        if (!(maximizable_ && resizable_)) DeleteMenu(sys, SC_MAXIMIZE, MF_BYCOMMAND);
         if (!resizable_) DeleteMenu(sys, SC_SIZE, MF_BYCOMMAND);
     }
     internal_size_ = true;
@@ -145,6 +144,31 @@ bool SkinWindow::create(const wchar_t* title, RECT r, HWND owner, bool resizable
     internal_size_ = false;
     create_tooltip();
     return true;
+}
+
+void SkinWindow::set_maximizable(bool on) {
+    maximizable_ = on;
+    if (!hwnd_) return;
+    const LONG_PTR st = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+    const LONG_PTR ns = (on && resizable_) ? (st | WS_MAXIMIZEBOX) : (st & ~static_cast<LONG_PTR>(WS_MAXIMIZEBOX));
+    if (ns != st) SetWindowLongPtrW(hwnd_, GWL_STYLE, ns);
+}
+
+bool SkinWindow::maximized() const { return hwnd_ && IsZoomed(hwnd_); }
+
+void SkinWindow::toggle_maximize() {
+    if (!hwnd_) return;
+    if (IsZoomed(hwnd_))
+        ShowWindow(hwnd_, SW_RESTORE);
+    else if (maximizable_ && resizable_)
+        ShowWindow(hwnd_, SW_MAXIMIZE);
+}
+
+float SkinWindow::corner_radius() const { return maximized() ? 0.0f : corner_radius_; }
+
+bool SkinWindow::over_max_widget(float x, float y) const {
+    return max_widget_ && maximizable_ && resizable_ && max_widget_->visible && max_widget_->enabled &&
+           max_widget_->hit_test(x, y);
 }
 
 void SkinWindow::apply_frame() {
@@ -167,6 +191,11 @@ void SkinWindow::apply_frame() {
 
 void SkinWindow::update_region() {
     if (rounded_by_dwm_ || !hwnd_ || IsIconic(hwnd_)) return;
+    if (IsZoomed(hwnd_)) {   // square corners while maximised
+        if (rgn_w_ != -1) SetWindowRgn(hwnd_, nullptr, TRUE);
+        rgn_w_ = rgn_h_ = -1;
+        return;
+    }
     RECT rc;
     GetWindowRect(hwnd_, &rc);
     const int w = rc.right - rc.left, h = rc.bottom - rc.top;
@@ -292,7 +321,7 @@ void SkinWindow::paint(ID2D1RenderTarget* rt) {
 }
 
 void SkinWindow::paint_body(ID2D1RenderTarget* rt) {
-    skin::draw_window_body(canvas_, D2D1_RECT_F{0, 0, size_.width, size_.height}, corner_radius_, true);
+    skin::draw_window_body(canvas_, D2D1_RECT_F{0, 0, size_.width, size_.height}, corner_radius(), true);
 }
 
 void SkinWindow::paint_widgets(ID2D1RenderTarget* rt) {
@@ -611,11 +640,10 @@ LRESULT CALLBACK SkinWindow::wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_NCDESTROY) {
         bool handled = false;
         self->handle(msg, wp, lp, handled);
-        if (self->dock_) self->dock_->remove(self);
         self->discard_target();
         self->hwnd_ = nullptr;
         self->tip_ = nullptr;
-        self->hover_ = self->pressed_ = self->tip_widget_ = nullptr;
+        self->hover_ = self->pressed_ = self->tip_widget_ = self->max_widget_ = nullptr;
         self->timer_on_ = self->probe_on_ = self->tip_visible_ = false;
         SetWindowLongPtrW(h, GWLP_USERDATA, 0);
         return DefWindowProcW(h, msg, wp, lp);
@@ -632,7 +660,19 @@ LRESULT SkinWindow::on_message(UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (msg) {
         case WM_NCCALCSIZE:
-            return 0;   // client area = whole window
+            // Client area = whole window. Maximised, the window rect extends
+            // past the monitor by the (invisible) resize frame: clip the
+            // client to the work area so nothing is off-screen.
+            if (wp && IsZoomed(h)) {
+                auto* p = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
+                MONITORINFO mi{};
+                mi.cbSize = sizeof(mi);
+                if (GetMonitorInfoW(MonitorFromRect(&p->rgrc[0], MONITOR_DEFAULTTONEAREST), &mi)) {
+                    RECT c;
+                    if (IntersectRect(&c, &p->rgrc[0], &mi.rcWork)) p->rgrc[0] = c;
+                }
+            }
+            return 0;
         case WM_NCACTIVATE:
             active_ = wp != FALSE;
             return DefWindowProcW(h, msg, wp, -1);   // -1: don't repaint a (non-existent) frame
@@ -655,23 +695,85 @@ LRESULT SkinWindow::on_message(UINT msg, WPARAM wp, LPARAM lp) {
                 if (t) return HTTOP;
                 if (bo) return HTBOTTOM;
             }
+            POINT cp = pt;
+            ScreenToClient(h, &cp);
             const float s = scale();
-            return hit_test((pt.x - wr.left) / s, (pt.y - wr.top) / s);
+            if (over_max_widget(cp.x / s, cp.y / s)) return HTMAXBUTTON;   // Win11 Snap layouts
+            return hit_test(cp.x / s, cp.y / s);
         }
+        // Maximise button area (HTMAXBUTTON): drive the widget ourselves;
+        // DefWindowProc would draw a classic caption button.
+        case WM_NCMOUSEMOVE:
+            if (wp == HTMAXBUTTON && max_widget_) {
+                if (!nc_tracking_) {
+                    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE | TME_NONCLIENT, h, 0};
+                    nc_tracking_ = TrackMouseEvent(&tme) != FALSE;
+                }
+                if (!pressed_) set_hover(max_widget_);
+                return 0;
+            }
+            if (hover_ && hover_ == max_widget_ && !pressed_) set_hover(nullptr);
+            break;
+        case WM_NCMOUSELEAVE:
+            nc_tracking_ = false;
+            if (hover_ && hover_ == max_widget_ && !pressed_) {
+                POINT pt;
+                GetCursorPos(&pt);
+                if (SendMessageW(h, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)) != HTMAXBUTTON) {
+                    set_hover(nullptr);
+                    tip_hide();
+                }
+            }
+            break;
+        case WM_NCLBUTTONDOWN:
+        case WM_NCLBUTTONDBLCLK:
+            if (wp == HTMAXBUTTON && max_widget_) {
+                POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                ScreenToClient(h, &pt);
+                if (GetFocus() != h) SetFocus(h);
+                // Captures the mouse: the release arrives as WM_LBUTTONUP.
+                mouse_down(pt.x / scale(), pt.y / scale(), false);
+                return 0;
+            }
+            break;
+        case WM_NCLBUTTONUP:
+            if (wp == HTMAXBUTTON && max_widget_) {
+                POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                ScreenToClient(h, &pt);
+                mouse_up(pt.x / scale(), pt.y / scale());
+                return 0;
+            }
+            break;
         case WM_GETMINMAXINFO: {
             auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
             mm->ptMinTrackSize.x = to_px(min_w_);
             mm->ptMinTrackSize.y = to_px(min_h_);
+            if (maximizable_ && resizable_) {
+                // Maximised = the work area of the window's monitor plus the
+                // resize frame on every side (clipped again in WM_NCCALCSIZE).
+                MONITORINFO mi{};
+                mi.cbSize = sizeof(mi);
+                if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) {
+                    RECT fr{0, 0, 0, 0};
+                    AdjustWindowRectEx(&fr, WS_THICKFRAME | WS_CAPTION, FALSE, 0);
+                    const int fx = -fr.left, fy = fr.bottom;   // frame (not caption) thickness
+                    mm->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left - fx;
+                    mm->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top - fy;
+                    mm->ptMaxSize.x = (mi.rcWork.right - mi.rcWork.left) + 2 * fx;
+                    mm->ptMaxSize.y = (mi.rcWork.bottom - mi.rcWork.top) + 2 * fy;
+                    mm->ptMaxTrackSize.x = std::max(mm->ptMaxTrackSize.x, mm->ptMaxSize.x);
+                    mm->ptMaxTrackSize.y = std::max(mm->ptMaxTrackSize.y, mm->ptMaxSize.y);
+                }
+            }
             return 0;
         }
         case WM_SYSCOMMAND:
             // Alt pressed alone would enter invisible menu mode; Alt+Space still works.
             if ((wp & 0xFFF0) == SC_KEYMENU && lp == 0) return 0;
-            if ((wp & 0xFFF0) == SC_MAXIMIZE) return 0;
+            if ((wp & 0xFFF0) == SC_MAXIMIZE && !(maximizable_ && resizable_)) return 0;
             if ((wp & 0xFFF0) == SC_SIZE && !resizable_) return 0;
             break;
         case WM_DPICHANGED: {
-            const UINT old_dpi = dpi_;
             const D2D1_SIZE_F old_size = size_;   // DIPs
             dpi_ = HIWORD(wp) ? HIWORD(wp) : 96;
             tip_hide();
@@ -684,12 +786,10 @@ LRESULT SkinWindow::on_message(UINT msg, WPARAM wp, LPARAM lp) {
             RECT r = *reinterpret_cast<const RECT*>(lp);
             // Keep the DIP size exact: the suggested rect is rounded by the
             // system and drifts by a pixel per monitor crossing.
-            if (old_size.width > 0 && old_size.height > 0) {
+            if (old_size.width > 0 && old_size.height > 0 && !IsZoomed(h)) {
                 r.right = r.left + to_px(old_size.width);
                 r.bottom = r.top + to_px(old_size.height);
             }
-            // Docked windows keep their place in the group (offsets rescaled).
-            if (dock_) dock_->on_dpi_changed(this, old_dpi, dpi_, r);
             internal_size_ = true;
             SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
@@ -699,7 +799,6 @@ LRESULT SkinWindow::on_message(UINT msg, WPARAM wp, LPARAM lp) {
             size_ = D2D1::SizeF(cr.right / scale(), cr.bottom / scale());
             rgn_w_ = rgn_h_ = 0;
             update_region();   // SetWindowRgn sends WM_WINDOWPOSCHANGED too
-            if (dock_) dock_->on_dpi_changed_done(this);
             layout(size_.width, size_.height);
             invalidate();
             return 0;
@@ -738,7 +837,7 @@ LRESULT SkinWindow::on_message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_MOUSELEAVE:
             tracking_leave_ = false;
-            if (!pressed_) {
+            if (!pressed_ && !(hover_ && hover_ == max_widget_ && nc_tracking_)) {
                 set_hover(nullptr);
                 tip_hide();
             }
@@ -804,22 +903,6 @@ LRESULT SkinWindow::on_message(UINT msg, WPARAM wp, LPARAM lp) {
             break;
         case WM_ENTERSIZEMOVE:
             tip_hide();
-            if (dock_) dock_->on_enter_size_move(this);
-            break;
-        case WM_EXITSIZEMOVE:
-            if (dock_) dock_->on_exit_size_move(this);
-            break;
-        case WM_MOVING:
-            if (dock_) {
-                dock_->on_moving(this, reinterpret_cast<RECT*>(lp));
-                return TRUE;
-            }
-            break;
-        case WM_SIZING:
-            if (dock_) {
-                dock_->on_sizing(this, wp, reinterpret_cast<RECT*>(lp));
-                return TRUE;
-            }
             break;
         case WM_WINDOWPOSCHANGING: {
             auto* p = reinterpret_cast<WINDOWPOS*>(lp);
@@ -833,14 +916,13 @@ LRESULT SkinWindow::on_message(UINT msg, WPARAM wp, LPARAM lp) {
                     p->cy = wr.bottom - wr.top;
                 }
             }
-            if (dock_) dock_->on_pos_changing(this, p);
             break;
         }
         case WM_INITMENUPOPUP:
-            if (HIWORD(lp)) {   // system menu: no maximise; no size for fixed windows
+            if (HIWORD(lp)) {   // system menu: maximise only if allowed; no size for fixed windows
                 const LRESULT r = DefWindowProcW(h, msg, wp, lp);
                 HMENU m = reinterpret_cast<HMENU>(wp);
-                EnableMenuItem(m, SC_MAXIMIZE, MF_BYCOMMAND | MF_GRAYED);
+                if (!(maximizable_ && resizable_) || IsZoomed(h)) EnableMenuItem(m, SC_MAXIMIZE, MF_BYCOMMAND | MF_GRAYED);
                 if (!resizable_) EnableMenuItem(m, SC_SIZE, MF_BYCOMMAND | MF_GRAYED);
                 return r;
             }
@@ -877,10 +959,6 @@ LRESULT SkinWindow::on_message(UINT msg, WPARAM wp, LPARAM lp) {
             const auto* p = reinterpret_cast<const WINDOWPOS*>(lp);
             const LRESULT r = DefWindowProcW(h, msg, wp, lp);   // WM_SIZE / WM_MOVE
             if (!hwnd_) return r;
-            if (dock_) {
-                dock_->on_pos_changed(this);
-                if (p->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) dock_->on_visibility_changed(this);
-            }
             if (p->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) update_animation();
             return r;
         }
