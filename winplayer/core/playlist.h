@@ -79,6 +79,7 @@ public:
 private:
     void touch();
     void rebuild_index();
+    int insert_fresh(std::vector<TrackInfo>&& fresh, int insert_at);  // shared tail of add() / add_tracks()
     std::vector<TrackInfo> items_;
     // id → index cache, shuffle order, etc. Implementation-defined members:
     std::vector<std::pair<uint64_t, int>> index_cache_;  // open-addressing table (id 0 = empty slot)

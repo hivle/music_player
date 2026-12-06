@@ -356,12 +356,10 @@ void Playlist::rebuild_index() {
 
 int Playlist::add(const std::vector<PlaylistEntry>& entries, int insert_at) {
     if (entries.empty()) return -1;
-    const size_t count = entries.size();
-    size_t pos;
+    std::vector<TrackInfo> fresh;
     try {
-        if (items_.size() + count > size_t(INT_MAX)) return -1;
-        std::vector<TrackInfo> fresh;
-        fresh.reserve(count);
+        if (items_.size() + entries.size() > size_t(INT_MAX)) return -1;
+        fresh.reserve(entries.size());
         for (const PlaylistEntry& e : entries) {
             TrackInfo t;
             t.id = g_next_id.fetch_add(1, std::memory_order_relaxed);
@@ -380,6 +378,33 @@ int Playlist::add(const std::vector<PlaylistEntry>& entries, int insert_at) {
             t.duration = d > 0 && std::isfinite(d) ? d : 0;
             fresh.push_back(std::move(t));
         }
+    } catch (...) {
+        return -1;  // nothing changed
+    }
+    return insert_fresh(std::move(fresh), insert_at);
+}
+
+int Playlist::add_tracks(const std::vector<TrackInfo>& tracks, int insert_at) {
+    if (tracks.empty()) return -1;
+    std::vector<TrackInfo> fresh;
+    try {
+        if (items_.size() + tracks.size() > size_t(INT_MAX)) return -1;
+        fresh = tracks;
+    } catch (...) {
+        return -1;  // nothing changed
+    }
+    for (TrackInfo& t : fresh) t.id = g_next_id.fetch_add(1, std::memory_order_relaxed);
+    return insert_fresh(std::move(fresh), insert_at);
+}
+
+// Inserts items with fresh ids at `insert_at` (-1 / past the end = append),
+// updates the id table and the shuffle cycle. Returns the first index, -1 if
+// nothing changed (out of memory).
+int Playlist::insert_fresh(std::vector<TrackInfo>&& fresh, int insert_at) {
+    const size_t count = fresh.size();
+    if (count == 0) return -1;
+    size_t pos;
+    try {
         pos = (insert_at < 0 || size_t(insert_at) >= items_.size()) ? items_.size() : size_t(insert_at);
         if (items_.empty())
             items_.swap(fresh);
@@ -649,6 +674,11 @@ void Playlist::apply_tags(uint64_t id, const tags::TagResult& r) {
         } else if (t.end <= 0) {
             take_seconds(t.duration, r.duration - t.start);  // last track of the sheet
         }
+        // Album fields: a CUE sheet has no album artist / year / disc of its
+        // own, so sub-tracks take them from the audio file too.
+        take_str(t.album_artist, r.album_artist);
+        take_int(t.year, r.year);
+        take_int(t.disc_no, r.disc_no);
         take_int(t.bitrate, r.bitrate);
         take_int(t.sample_rate, r.sample_rate);
         take_int(t.channels, r.channels);

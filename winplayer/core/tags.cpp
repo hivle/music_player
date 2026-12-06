@@ -243,6 +243,147 @@ FormatTags format_tags(TagLib::File* f) {
     return t;
 }
 
+// ---------------------------------------------------------------------------
+// Album fields: album artist, disc number, year fallback
+// ---------------------------------------------------------------------------
+
+// Leading decimal number of "3", " 3/12", "03 of 12"; 0 if none. Clamped.
+int leading_number(std::string_view s, int max_value) {
+    size_t i = 0;
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
+    long v = 0;
+    bool any = false;
+    for (; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i) {
+        any = true;
+        v = v * 10 + (s[i] - '0');
+        if (v > max_value) return 0;
+    }
+    return any ? int(v) : 0;
+}
+
+// Year of a date string: the first run of exactly four digits ("2004",
+// "2004-05-01", "05/01/2004"); 0 if none.
+int year_of(std::string_view s) {
+    for (size_t i = 0; i < s.size();) {
+        if (s[i] < '0' || s[i] > '9') {
+            ++i;
+            continue;
+        }
+        size_t j = i;
+        while (j < s.size() && s[j] >= '0' && s[j] <= '9') ++j;
+        if (j - i == 4) {
+            const int y = leading_number(s.substr(i, 4), 9999);
+            if (y > 0) return y;
+        }
+        i = j;
+    }
+    return 0;
+}
+
+std::string first_string(const TagLib::StringList& l) {
+    for (const TagLib::String& s : l) {
+        std::string u = clean_field(s);
+        if (!u.empty()) return u;
+    }
+    return {};
+}
+
+struct AlbumFields {
+    std::string album_artist;
+    std::string disc;  // raw "1/2"
+    std::string date;  // raw date, only used when TagLib found no year
+
+    void offer(std::string& dst, std::string v) {
+        if (dst.empty() && !v.empty()) dst = std::move(v);
+    }
+};
+
+void id3v2_album_fields(const TagLib::ID3v2::Tag& tag, AlbumFields& a) {
+    const TagLib::ID3v2::FrameListMap& m = tag.frameListMap();
+    auto text = [&](const char* id) -> std::string {
+        const auto it = m.find(id);
+        if (it == m.end()) return {};
+        for (const TagLib::ID3v2::Frame* f : it->second) {
+            std::string u = clean_field(f->toString());
+            if (!u.empty()) return u;
+        }
+        return {};
+    };
+    a.offer(a.album_artist, text("TPE2"));
+    a.offer(a.disc, text("TPOS"));
+    a.offer(a.date, text("TDRC"));
+    a.offer(a.date, text("TYER"));
+}
+
+void xiph_album_fields(const TagLib::Ogg::XiphComment& x, AlbumFields& a) {
+    const TagLib::Ogg::FieldListMap& m = x.fieldListMap();
+    auto field = [&](const char* key) -> std::string {
+        const auto it = m.find(key);
+        return it == m.end() ? std::string() : first_string(it->second);
+    };
+    a.offer(a.album_artist, field("ALBUMARTIST"));
+    a.offer(a.album_artist, field("ALBUM ARTIST"));
+    a.offer(a.album_artist, field("ALBUM_ARTIST"));
+    a.offer(a.disc, field("DISCNUMBER"));
+    a.offer(a.disc, field("DISC"));
+    a.offer(a.date, field("DATE"));
+    a.offer(a.date, field("YEAR"));
+}
+
+void mp4_album_fields(const TagLib::MP4::Tag& t, AlbumFields& a) {
+    if (t.contains("aART")) a.offer(a.album_artist, first_string(t.item("aART").toStringList()));
+    if (t.contains("disk")) {
+        const int d = t.item("disk").toIntPair().first;
+        if (d > 0 && d < 1000) a.offer(a.disc, std::to_string(d));
+    }
+    if (t.contains("\251day")) a.offer(a.date, first_string(t.item("\251day").toStringList()));
+}
+
+void ape_album_fields(const TagLib::APE::Tag& t, AlbumFields& a) {
+    const TagLib::APE::ItemListMap& m = t.itemListMap();  // upper-case keys
+    auto item = [&](const char* key) -> std::string {
+        const auto it = m.find(key);
+        if (it == m.end() || it->second.type() != TagLib::APE::Item::Text) return {};
+        return first_string(it->second.values());
+    };
+    a.offer(a.album_artist, item("ALBUM ARTIST"));
+    a.offer(a.album_artist, item("ALBUMARTIST"));
+    a.offer(a.disc, item("DISC"));
+    a.offer(a.disc, item("DISCNUMBER"));
+    a.offer(a.date, item("YEAR"));
+}
+
+void asf_album_fields(TagLib::ASF::Tag& t, AlbumFields& a) {
+    auto attr = [&](const char* key) -> std::string {
+        if (!t.contains(key)) return {};
+        for (const TagLib::ASF::Attribute& at : t.attribute(key)) {
+            std::string u;
+            if (at.type() == TagLib::ASF::Attribute::UnicodeType) u = clean_field(at.toString());
+            else if (at.type() == TagLib::ASF::Attribute::DWordType) u = std::to_string(at.toUInt());
+            if (!u.empty()) return u;
+        }
+        return {};
+    };
+    a.offer(a.album_artist, attr("WM/AlbumArtist"));
+    a.offer(a.disc, attr("WM/PartOfSet"));
+    a.offer(a.date, attr("WM/Year"));
+}
+
+// Fills album_artist and disc_no (and year when Tag::year() had none).
+// ID3v2 wins over APE in MPEG files, like the other fields.
+void read_album_fields(TagLib::FileRef& ref, TagResult& r) {
+    const FormatTags t = format_tags(ref.file());
+    AlbumFields a;
+    if (t.id3v2) id3v2_album_fields(*t.id3v2, a);
+    if (t.xiph) xiph_album_fields(*t.xiph, a);
+    if (t.mp4) mp4_album_fields(*t.mp4, a);
+    if (t.ape) ape_album_fields(*t.ape, a);
+    if (t.asf) asf_album_fields(*t.asf, a);
+    r.album_artist = std::move(a.album_artist);
+    r.disc_no = leading_number(a.disc, 999);
+    if (r.year <= 0 || r.year > 9999) r.year = year_of(a.date);
+}
+
 TagResult read_impl(const std::string& utf8_path, bool* io_error) {
     TagResult r;
     if (io_error) *io_error = false;
@@ -257,6 +398,7 @@ TagResult read_impl(const std::string& utf8_path, bool* io_error) {
         r.artist = clean_field(t->artist());
         r.album = clean_field(t->album());
         r.track_no = int(std::min<unsigned>(t->track(), 9999u));
+        r.year = t->year() <= 9999u ? int(t->year()) : 0;
     }
     // WAV::File::tag() is only the ID3v2 tag (TagLib 1.x); most WAV files
     // carry RIFF INFO instead, so fill the gaps from it.
@@ -266,8 +408,10 @@ TagResult read_impl(const std::string& utf8_path, bool* io_error) {
             if (r.artist.empty()) r.artist = clean_field(info->artist());
             if (r.album.empty()) r.album = clean_field(info->album());
             if (r.track_no == 0) r.track_no = int(std::min<unsigned>(info->track(), 9999u));
+            if (r.year == 0 && info->year() <= 9999u) r.year = int(info->year());
         }
     }
+    read_album_fields(o.ref, r);
     if (TagLib::AudioProperties* ap = o.ref.audioProperties()) {
         r.duration = std::max(0, ap->lengthInMilliseconds()) / 1000.0;
         r.bitrate = std::max(0, ap->bitrate());
@@ -577,8 +721,10 @@ std::string finish_lyrics(const std::string& s) {
 // Cache serialisation
 // ---------------------------------------------------------------------------
 
-constexpr std::string_view kCacheHeader = "WPTAGCACHE 1";
-constexpr size_t kCacheFields = 12;
+// Version 2 added album_artist, year and disc_no; version 1 files are ignored
+// (their entries lack the album fields, so every file is read once again).
+constexpr std::string_view kCacheHeader = "WPTAGCACHE 2";
+constexpr size_t kCacheFields = 15;
 // Entries for files not seen in this session (deleted, moved, in playlists
 // that were removed) pile up as a library changes. Once a cache is this large
 // and mostly such entries, save() drops them.
@@ -643,7 +789,8 @@ int64_t duration_ms(double seconds) {
 bool same_result(const TagResult& a, const TagResult& b) {
     return a.ok == b.ok && a.title == b.title && a.artist == b.artist && a.album == b.album &&
            a.track_no == b.track_no && duration_ms(a.duration) == duration_ms(b.duration) && a.bitrate == b.bitrate &&
-           a.sample_rate == b.sample_rate && a.channels == b.channels;
+           a.sample_rate == b.sample_rate && a.channels == b.channels && a.album_artist == b.album_artist &&
+           a.year == b.year && a.disc_no == b.disc_no;
 }
 
 }  // namespace
@@ -719,7 +866,8 @@ struct TagCache::Impl {
     uint64_t saved_gen = 0;  // `gen` as of the last successful load/save
 
     // One record: path size mtime ok title artist album track duration_ms
-    // bitrate sample_rate channels, tab-separated, \-escaped.
+    // bitrate sample_rate channels album_artist year disc_no, tab-separated,
+    // \-escaped.
     static bool parse_record(std::string_view line, std::string& path, Entry& e) {
         std::string_view f[kCacheFields];
         size_t n = 0, start = 0;
@@ -744,6 +892,9 @@ struct TagCache::Impl {
             !parse_int(f[10], e.r.sample_rate) || !parse_int(f[11], e.r.channels))
             return false;
         if (e.r.track_no < 0 || dur < 0 || e.r.bitrate < 0 || e.r.sample_rate < 0 || e.r.channels < 0) return false;
+        if (!unescape(f[12], e.r.album_artist) || !text::is_valid_utf8(e.r.album_artist)) return false;
+        if (!parse_int(f[13], e.r.year) || !parse_int(f[14], e.r.disc_no) || e.r.year < 0 || e.r.disc_no < 0)
+            return false;
         e.r.duration = double(dur) / 1000.0;
         return true;
     }
@@ -772,6 +923,12 @@ struct TagCache::Impl {
         append_int(out, std::max(0, e.r.sample_rate));
         out += '\t';
         append_int(out, std::max(0, e.r.channels));
+        out += '\t';
+        append_escaped(out, e.r.album_artist);
+        out += '\t';
+        append_int(out, std::max(0, e.r.year));
+        out += '\t';
+        append_int(out, std::max(0, e.r.disc_no));
         out += '\n';
     }
 };

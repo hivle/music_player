@@ -39,7 +39,7 @@ namespace {
 
 const char* const kGenerator = R"PY(
 import os, shutil, struct, subprocess, sys
-from mutagen.id3 import ID3, APIC, TIT2, TPE1, TALB, TRCK, USLT, SYLT
+from mutagen.id3 import ID3, APIC, TIT2, TPE1, TALB, TRCK, USLT, SYLT, TPE2, TPOS, TDRC, TYER
 from mutagen.flac import FLAC, Picture
 from mutagen.oggvorbis import OggVorbis
 from mutagen.mp4 import MP4, MP4Cover
@@ -87,7 +87,9 @@ def id3v1(path, title, artist, album, track, pad=b"\0"):
 # 1. ID3v2.4 UTF-8
 f = copy("base.mp3", "utf8_v24.mp3")
 t = ID3(); t.add(TIT2(encoding=3, text="七里香")); t.add(TPE1(encoding=3, text="周杰伦"))
-t.add(TALB(encoding=3, text="아이유 ぼくらの")); t.add(TRCK(encoding=3, text="3/10")); t.save(f, v2_version=4)
+t.add(TALB(encoding=3, text="아이유 ぼくらの")); t.add(TRCK(encoding=3, text="3/10"))
+t.add(TPE2(encoding=3, text="群星")); t.add(TPOS(encoding=3, text="2/3")); t.add(TDRC(encoding=3, text="2004-08-03"))
+t.save(f, v2_version=4)
 
 # 2-4. ID3v2.3 "Latin-1" frames holding GBK / Big5 / Shift-JIS bytes
 for name, enc, ti, ar, al in [("gbk_v23.mp3", "gbk", "东风破", "周杰伦", "叶惠美"),
@@ -95,7 +97,8 @@ for name, enc, ti, ar, al in [("gbk_v23.mp3", "gbk", "东风破", "周杰伦", "
                               ("sjis_v23.mp3", "cp932", "さくらんぼ", "大塚愛", "愛のかたまり")]:
     f = copy("base.mp3", name)
     t = ID3(); t.add(TIT2(encoding=0, text=raw(ti, enc))); t.add(TPE1(encoding=0, text=raw(ar, enc)))
-    t.add(TALB(encoding=0, text=raw(al, enc))); t.save(f, v2_version=3)
+    t.add(TALB(encoding=0, text=raw(al, enc))); t.add(TPE2(encoding=0, text=raw(ar, enc)))
+    t.add(TPOS(encoding=0, text="1")); t.add(TYER(encoding=0, text="2003")); t.save(f, v2_version=3)
 
 # 5. Western Latin-1 / CP1252 frames must stay as they are
 f = copy("base.mp3", "latin_v23.mp3")
@@ -129,6 +132,7 @@ t.add(APIC(encoding=3, mime="image/png", type=3, desc="front", data=png)); t.sav
 f = copy("base.flac", "tagged.flac")
 a = FLAC(f)
 a["TITLE"] = "夜曲"; a["ARTIST"] = "周杰伦"; a["ALBUM"] = "十一月的萧邦"; a["TRACKNUMBER"] = "5"
+a["ALBUMARTIST"] = "周杰伦"; a["DISCNUMBER"] = "2"; a["DATE"] = "2005-11-01"
 a["LYRICS"] = "[00:01.00]一群嗜血的蚂蚁\n[00:03.00]被腐肉所吸引"
 for typ, data, mime in [(4, jpg, "image/jpeg"), (3, png, "image/png")]:
     pic = Picture(); pic.type = typ; pic.mime = mime; pic.data = data; pic.width = pic.height = 8; pic.depth = 24
@@ -141,6 +145,7 @@ a = OggVorbis(f)
 pic = Picture(); pic.type = 3; pic.mime = "image/jpeg"; pic.data = jpg; pic.width = pic.height = 8; pic.depth = 24
 a["METADATA_BLOCK_PICTURE"] = [base64.b64encode(pic.write()).decode("ascii")]
 a["TITLE"] = "Ogg Title"; a["ARTIST"] = "Sigur Rós"; a["ALBUM"] = raw("稻香", "gbk")
+a["ALBUM ARTIST"] = raw("周杰伦", "gbk"); a["DISCNUMBER"] = "3/4"
 a["UNSYNCEDLYRICS"] = "plain line 1\r\nplain line 2"
 a.save()
 
@@ -148,6 +153,7 @@ a.save()
 f = copy("base.m4a", "tagged.m4a")
 a = MP4(f)
 a["\xa9nam"] = "M4A 标题"; a["\xa9ART"] = "歌手"; a["\xa9alb"] = "专辑"; a["trkn"] = [(2, 9)]
+a["aART"] = "专辑歌手"; a["disk"] = [(1, 2)]; a["\xa9day"] = "2006"
 a["covr"] = [MP4Cover(png, imageformat=MP4Cover.FORMAT_PNG)]
 a["\xa9lyr"] = "m4a lyrics\r歌词"
 a.save()
@@ -174,6 +180,7 @@ t.save(f, v2_version=4)
 f = copy("base.mp3", "ape_tag.mp3")
 a = APEv2()
 a["Title"] = raw("稻香", "gbk"); a["Artist"] = "周杰伦"
+a["Album Artist"] = raw("周杰伦", "gbk"); a["Disc"] = "4/5"; a["Year"] = "2007"
 a["Cover Art (Front)"] = APEValue(b"cover.jpg\x00" + jpg, BINARY)
 a["Lyrics"] = "ape lyrics"
 a.save(f)
@@ -182,6 +189,7 @@ a.save(f)
 f = copy("base.wma", "tagged.wma")
 a = ASF(f)
 a["Title"] = "WMA 标题"; a["Author"] = "WMA 歌手"
+a["WM/AlbumArtist"] = "WMA 专辑歌手"; a["WM/PartOfSet"] = "2/2"; a["WM/Year"] = "2008"
 blob = struct.pack("<bI", 3, len(png)) + "image/png".encode("utf-16-le") + b"\0\0" + b"\0\0" + png
 a["WM/Picture"] = [ASFByteArrayAttribute(blob)]
 a["WM/Lyrics"] = "wma lyrics"
@@ -429,6 +437,47 @@ TEST(read_other_formats) {
     CHECK(r.title.empty() && r.artist.empty() && r.album.empty());
 }
 
+TEST(read_album_fields) {
+    NEED_FIXTURES();
+    TagResult r = tags::read(fx("utf8_v24.mp3"));  // ID3v2.4 TPE2 / TPOS "2/3" / TDRC date
+    CHECK_EQ(r.album_artist, std::string("群星"));
+    CHECK_EQ(r.disc_no, 2);
+    CHECK_EQ(r.year, 2004);
+    r = tags::read(fx("gbk_v23.mp3"));  // ID3v2.3 Latin-1 TPE2 holding GBK, TYER
+    CHECK_EQ(r.album_artist, std::string("周杰伦"));
+    CHECK_EQ(r.disc_no, 1);
+    CHECK_EQ(r.year, 2003);
+    r = tags::read(fx("big5_v23.mp3"));
+    CHECK_EQ(r.album_artist, std::string("周杰倫"));
+    r = tags::read(fx("tagged.flac"));  // Xiph ALBUMARTIST / DISCNUMBER / DATE
+    CHECK_EQ(r.album_artist, std::string("周杰伦"));
+    CHECK_EQ(r.disc_no, 2);
+    CHECK_EQ(r.year, 2005);
+    r = tags::read(fx("tagged.ogg"));  // "ALBUM ARTIST" with mojibake, "3/4"
+    CHECK_EQ(r.album_artist, std::string("周杰伦"));
+    CHECK_EQ(r.disc_no, 3);
+    CHECK_EQ(r.year, 0);
+    r = tags::read(fx("tagged.m4a"));  // aART / disk / ©day
+    CHECK_EQ(r.album_artist, std::string("专辑歌手"));
+    CHECK_EQ(r.disc_no, 1);
+    CHECK_EQ(r.year, 2006);
+    r = tags::read(fx("ape_tag.mp3"));  // APE Album Artist / Disc / Year
+    CHECK_EQ(r.album_artist, std::string("周杰伦"));
+    CHECK_EQ(r.disc_no, 4);
+    CHECK_EQ(r.year, 2007);
+    r = tags::read(fx("tagged.wma"));  // WM/AlbumArtist / WM/PartOfSet / WM/Year
+    CHECK_EQ(r.album_artist, std::string("WMA 专辑歌手"));
+    CHECK_EQ(r.disc_no, 2);
+    CHECK_EQ(r.year, 2008);
+    r = tags::read(fx("base.wav"));
+    CHECK(r.album_artist.empty());
+    CHECK_EQ(r.disc_no, 0);
+    CHECK_EQ(r.year, 0);
+    r = tags::read(fx("v1_latin.mp3"));  // ID3v1 year
+    CHECK_EQ(r.year, 2004);
+    CHECK(r.album_artist.empty());
+}
+
 TEST(read_unicode_file_name) {
     NEED_FIXTURES();
     const std::string d = fresh_dir("名字");
@@ -580,13 +629,17 @@ TagResult sample_result(const std::string& title, int n) {
     r.bitrate = 320;
     r.sample_rate = 44100;
     r.channels = 2;
+    r.album_artist = "群星 " + std::to_string(n % 7);
+    r.year = 1990 + n % 30;
+    r.disc_no = n % 3;
     return r;
 }
 
 bool same(const TagResult& a, const TagResult& b) {
     return a.ok == b.ok && a.title == b.title && a.artist == b.artist && a.album == b.album &&
            a.track_no == b.track_no && std::fabs(a.duration - b.duration) < 0.0015 && a.bitrate == b.bitrate &&
-           a.sample_rate == b.sample_rate && a.channels == b.channels;
+           a.sample_rate == b.sample_rate && a.channels == b.channels && a.album_artist == b.album_artist &&
+           a.year == b.year && a.disc_no == b.disc_no;
 }
 
 }  // namespace
@@ -622,6 +675,7 @@ TEST(cache_save_load_round_trip) {
         CHECK(!c.load(file));  // missing file
         TagResult weird = sample_result("t\\a\tb\nc\r\\n", 9);
         weird.artist.clear();
+        weird.album_artist = "aa\tbb\\";
         weird.duration = 0;
         c.store(odd_path, 5, -3, weird);
         TagResult bad;  // TagLib could not open it
@@ -631,7 +685,7 @@ TEST(cache_save_load_round_trip) {
     }
     std::string raw;
     CHECK(paths::read_file(file, raw));
-    CHECK(raw.compare(0, 13, "WPTAGCACHE 1\n") == 0);
+    CHECK(raw.compare(0, 13, "WPTAGCACHE 2\n") == 0);
     CHECK(!paths::exists(file + ".tmp"));
 
     TagCache c;
@@ -641,6 +695,7 @@ TEST(cache_save_load_round_trip) {
     CHECK(c.lookup(odd_path, 5, -3, out));
     CHECK_EQ(out.title, std::string("t\\a\tb\nc\r\\n"));
     CHECK_EQ(out.artist, std::string());
+    CHECK_EQ(out.album_artist, std::string("aa\tbb\\"));
     CHECK_EQ(out.duration, 0.0);
     CHECK(c.lookup("/music/broken.mp3", 7, 8, out));
     CHECK(!out.ok);
@@ -681,23 +736,26 @@ TEST(cache_save_only_when_dirty) {
 TEST(cache_tolerates_corruption) {
     const std::string d = fresh_dir("cache_bad");
     const std::string file = paths::join(d, "tags.cache");
-    std::string s = "WPTAGCACHE 1\n";
-    s += "/good1.mp3\t100\t5\t1\tTitle\tArtist\tAlbum\t3\t2500\t128\t44100\t2\n";
+    std::string s = "WPTAGCACHE 2\n";
+    s += "/good1.mp3\t100\t5\t1\tTitle\tArtist\tAlbum\t3\t2500\t128\t44100\t2\t群星\t2004\t2\n";
     s += "/few.mp3\t100\t5\t1\tTitle\n";
-    s += "/many.mp3\t1\t1\t1\tt\ta\tal\t1\t1\t1\t1\t1\textra\n";
-    s += "/badnum.mp3\t1x0\t5\t1\tt\ta\tal\t1\t1\t1\t1\t1\n";
-    s += "/emptynum.mp3\t\t5\t1\tt\ta\tal\t1\t1\t1\t1\t1\n";
-    s += "/badesc.mp3\t1\t5\t1\tt\\q\ta\tal\t1\t1\t1\t1\t1\n";
-    s += "/trailing_backslash.mp3\t1\t5\t1\tt\\\ta\tal\t1\t1\t1\t1\t1\n";
-    s += "/badutf8.mp3\t1\t5\t1\tt\xFF\xFE\ta\tal\t1\t1\t1\t1\t1\n";
-    s += "/negsize.mp3\t-1\t5\t1\tt\ta\tal\t1\t1\t1\t1\t1\n";
-    s += "/okflag.mp3\t1\t5\t2\tt\ta\tal\t1\t1\t1\t1\t1\n";
-    s += "/negtrack.mp3\t1\t5\t1\tt\ta\tal\t-1\t1\t1\t1\t1\n";
-    s += "/overflow.mp3\t1\t5\t1\tt\ta\tal\t99999999999\t1\t1\t1\t1\n";
-    s += "\t1\t5\t1\tt\ta\tal\t1\t1\t1\t1\t1\n";  // empty path
+    s += "/many.mp3\t1\t1\t1\tt\ta\tal\t1\t1\t1\t1\t1\tAA\t1\t1\textra\n";
+    s += "/badnum.mp3\t1x0\t5\t1\tt\ta\tal\t1\t1\t1\t1\t1\tAA\t1\t1\n";
+    s += "/emptynum.mp3\t\t5\t1\tt\ta\tal\t1\t1\t1\t1\t1\tAA\t1\t1\n";
+    s += "/badesc.mp3\t1\t5\t1\tt\\q\ta\tal\t1\t1\t1\t1\t1\tAA\t1\t1\n";
+    s += "/trailing_backslash.mp3\t1\t5\t1\tt\\\ta\tal\t1\t1\t1\t1\t1\tAA\t1\t1\n";
+    s += "/badutf8.mp3\t1\t5\t1\tt\xFF\xFE\ta\tal\t1\t1\t1\t1\t1\tAA\t1\t1\n";
+    s += "/negsize.mp3\t-1\t5\t1\tt\ta\tal\t1\t1\t1\t1\t1\tAA\t1\t1\n";
+    s += "/okflag.mp3\t1\t5\t2\tt\ta\tal\t1\t1\t1\t1\t1\tAA\t1\t1\n";
+    s += "/negtrack.mp3\t1\t5\t1\tt\ta\tal\t-1\t1\t1\t1\t1\tAA\t1\t1\n";
+    s += "/overflow.mp3\t1\t5\t1\tt\ta\tal\t99999999999\t1\t1\t1\t1\tAA\t1\t1\n";
+    s += "/negyear.mp3\t1\t5\t1\tt\ta\tal\t1\t1\t1\t1\t1\tAA\t-1\t1\n";
+    s += "/baddisc.mp3\t1\t5\t1\tt\ta\tal\t1\t1\t1\t1\t1\tAA\t1\tx\n";
+    s += "/v1record.mp3\t1\t5\t1\tt\ta\tal\t1\t1\t1\t1\t1\n";  // 12 fields: old format
+    s += "\t1\t5\t1\tt\ta\tal\t1\t1\t1\t1\t1\tAA\t1\t1\n";  // empty path
     s += "\n";
     s += std::string("\0\0\0garbage\0", 11) + "\n";
-    s += "/good2.mp3\t200\t6\t1\t\\\\x\\ty\\nz\t\xE5\x91\xA8\t\t0\t0\t0\t0\t0\r\n";  // CRLF line
+    s += "/good2.mp3\t200\t6\t1\t\\\\x\\ty\\nz\t\xE5\x91\xA8\t\t0\t0\t0\t0\t0\t\t0\t0\r\n";  // CRLF line
     s += "/truncated.mp3\t1\t5\t1\tt\ta\tal\t1\t1\t1";                                 // no newline
     CHECK(paths::write_file_atomic(file, s));
 
@@ -711,6 +769,9 @@ TEST(cache_tolerates_corruption) {
     CHECK_EQ(out.track_no, 3);
     CHECK_NEAR(out.duration, 2.5, 1e-9);
     CHECK_EQ(out.bitrate, 128);
+    CHECK_EQ(out.album_artist, std::string("群星"));
+    CHECK_EQ(out.year, 2004);
+    CHECK_EQ(out.disc_no, 2);
     CHECK(c.lookup("/good2.mp3", 200, 6, out));
     CHECK_EQ(out.title, std::string("\\x\ty\nz"));
     CHECK_EQ(out.artist, std::string("周"));
@@ -723,6 +784,10 @@ TEST(cache_ignores_foreign_files) {
     const std::string file = paths::join(d, "tags.cache");
     TagCache c;
     CHECK(paths::write_file_atomic(file, "WPTAGCACHE 0\n/a.mp3\t1\t1\t1\tt\ta\tal\t1\t1\t1\t1\t1\n"));
+    CHECK(!c.load(file));
+    CHECK_EQ(c.size(), size_t(0));
+    // Version 1 caches (no album fields) are ignored so files get re-read.
+    CHECK(paths::write_file_atomic(file, "WPTAGCACHE 1\n/a.mp3\t1\t1\t1\tt\ta\tal\t1\t1\t1\t1\t1\n"));
     CHECK(!c.load(file));
     CHECK_EQ(c.size(), size_t(0));
     CHECK(paths::write_file_atomic(file, ""));
@@ -741,8 +806,9 @@ TEST(cache_ignores_foreign_files) {
 TEST(cache_prunes_stale_entries_of_large_caches) {
     const std::string d = fresh_dir("cache_prune");
     const std::string file = paths::join(d, "tags.cache");
-    std::string s = "WPTAGCACHE 1\n";
-    for (int i = 0; i < 25000; ++i) s += "/m/" + std::to_string(i) + ".mp3\t1\t2\t1\tt\ta\tal\t1\t1000\t128\t44100\t2\n";
+    std::string s = "WPTAGCACHE 2\n";
+    for (int i = 0; i < 25000; ++i)
+        s += "/m/" + std::to_string(i) + ".mp3\t1\t2\t1\tt\ta\tal\t1\t1000\t128\t44100\t2\taa\t2000\t1\n";
     CHECK(paths::write_file_atomic(file, s));
     TagResult out;
     {

@@ -514,6 +514,105 @@ TEST(apply_tags_and_state) {
     CHECK_NEAR(pl.total_duration(), 200.5 + 240 + 60 + 200.5, 1e-9);
 }
 
+TEST(apply_tags_album_fields) {
+    Playlist pl;
+    pl.add({E("/m/a.mp3", "A"), CueE("/m/img.flac", 0, 60, 1, "Cue One")});
+    const uint64_t a = pl.at(0).id, c = pl.at(1).id;
+    tags::TagResult r;
+    r.ok = true;
+    r.album_artist = "群星";
+    r.year = 2004;
+    r.disc_no = 2;
+    uint64_t v = pl.version();
+    pl.apply_tags(a, r);
+    CHECK_EQ(pl.find(a)->album_artist, std::string("群星"));
+    CHECK_EQ(pl.find(a)->year, 2004);
+    CHECK_EQ(pl.find(a)->disc_no, 2);
+    CHECK(pl.version() > v);
+    v = pl.version();
+    pl.apply_tags(a, r);
+    CHECK_EQ(pl.version(), v);  // unchanged
+    tags::TagResult empty;
+    empty.ok = true;
+    pl.apply_tags(a, empty);  // empty fields keep what is there
+    CHECK_EQ(pl.find(a)->album_artist, std::string("群星"));
+    CHECK_EQ(pl.find(a)->year, 2004);
+    CHECK_EQ(pl.version(), v);
+    // CUE sub-tracks take the album fields of their audio file.
+    r.title = "File Title";
+    pl.apply_tags(c, r);
+    CHECK_EQ(pl.find(c)->title, std::string("Cue One"));
+    CHECK_EQ(pl.find(c)->album_artist, std::string("群星"));
+    CHECK_EQ(pl.find(c)->year, 2004);
+    CHECK_EQ(pl.find(c)->disc_no, 2);
+}
+
+TEST(add_tracks_keeps_fields_and_assigns_ids) {
+    Playlist pl;
+    fill_letters(pl, "xy");
+    pl.set_current(pl.at(1).id);
+    std::vector<TrackInfo> lib(3);
+    for (int i = 0; i < 3; ++i) {
+        TrackInfo& t = lib[size_t(i)];
+        t.path = "/lib/" + std::to_string(i) + ".flac";
+        t.title = std::string(1, char('a' + i));
+        t.artist = "歌手";
+        t.album = "专辑";
+        t.album_artist = "群星";
+        t.year = 2010;
+        t.disc_no = 1;
+        t.track_no = i + 1;
+        t.duration = 100 + i;
+        t.bitrate = 900;
+        t.sample_rate = 44100;
+        t.channels = 2;
+        t.state = State::Loaded;
+    }
+    lib[2].cue = true;
+    lib[2].start = 30;
+    lib[2].end = 60;
+    lib[1].state = State::Unplayable;
+    uint64_t v = pl.version();
+    CHECK_EQ(pl.add_tracks({}), -1);
+    CHECK_EQ(pl.version(), v);
+    CHECK_EQ(pl.add_tracks(lib, 1), 1);  // insert before "y"
+    CHECK_EQ(titles(pl), std::string("xabcy"));
+    CHECK(pl.version() > v);
+    CHECK(pl.modified());
+    CHECK(index_consistent(pl));
+    std::set<uint64_t> ids;
+    for (const auto& t : pl.items()) {
+        CHECK(t.id != 0);
+        ids.insert(t.id);
+    }
+    CHECK_EQ(ids.size(), size_t(5));
+    const TrackInfo& b = pl.at(2);
+    CHECK_EQ(b.path, std::string("/lib/1.flac"));
+    CHECK_EQ(b.album_artist, std::string("群星"));
+    CHECK_EQ(b.year, 2010);
+    CHECK_EQ(b.disc_no, 1);
+    CHECK_EQ(b.track_no, 2);
+    CHECK_NEAR(b.duration, 101, 1e-9);
+    CHECK_EQ(b.bitrate, 900);
+    CHECK(b.state == State::Unplayable);  // state kept
+    CHECK(pl.at(3).cue);
+    CHECK_NEAR(pl.at(3).start, 30, 1e-9);
+    CHECK_NEAR(pl.at(3).end, 60, 1e-9);
+    CHECK(pl.at(1).state == State::Loaded);
+    CHECK_EQ(pl.current_id(), pl.at(4).id);  // cursor follows its row
+    // Adding the same library tracks again gives new ids; append by default.
+    CHECK_EQ(pl.add_tracks(lib), 5);
+    CHECK_EQ(titles(pl), std::string("xabcyabc"));
+    CHECK(pl.at(5).id != pl.at(1).id);
+    CHECK(index_consistent(pl));
+    // Navigation covers the new rows (Unplayable ones skipped).
+    std::set<uint64_t> seen;
+    pl.set_current(0);
+    for (int i = 0; i < 16; ++i) seen.insert(pl.advance(PlayMode::Shuffle, false));
+    seen.erase(0);
+    CHECK_EQ(seen.size(), size_t(6));
+}
+
 TEST(nav_sequential) {
     Playlist pl;
     fill_letters(pl, "ABCDE");
