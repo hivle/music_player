@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <deque>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -356,7 +357,7 @@ bool CoverCache::Impl::process(const Request& r, Result& out, ComPtr<IWICBitmapS
     ComPtr<IWICBitmapFrameDecode> frame;
     if (!mem || FAILED(wic->CreateDecoderFromStream(mem.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &dec)) ||
         FAILED(dec->GetFrame(0, &frame)) ||
-        !decode_source(frame.Get(), r.bucket, out.px, thumb.empty() ? nullptr : &to_save)) {
+        !decode_source(frame.Get(), r.bucket, out.px, thumb.empty() ? nullptr : std::addressof(to_save))) {
         out.none = true;   // undecodable image counts as "no cover"
         return true;
     }

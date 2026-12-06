@@ -233,6 +233,27 @@ private:
     std::unique_ptr<Shell> shell_;
     std::unique_ptr<MainWindow> main_;
 
+    // Implementation helpers (app.cpp).
+    void show_view_(const ViewRef& ref);
+    void save_folders_();
+    void on_library_results_();
+    std::string playlists_dir_() const;
+    void save_playlist_order_();
+    std::vector<TrackInfo> enrich_(const std::vector<PlaylistEntry>& entries) const;
+    void enqueue_unloaded_(const Playlist& p);
+    void load_playlists_();
+    void save_dirty_playlists_();
+    void update_upcoming_();
+    void load_lyrics_();
+    void announce_track_();
+    void play_id_(uint64_t id, double offset);
+    void on_engine_event_(const EngineEvent& e);
+    void on_tags_();
+    void save_session_();
+    void restore_session_();
+    void save_state_();
+    void save_rest_();
+
     // Implementation may add members via this struct.
     struct Extra;
     std::unique_ptr<Extra> x_;

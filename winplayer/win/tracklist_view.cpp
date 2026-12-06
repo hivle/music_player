@@ -29,7 +29,7 @@ constexpr float kHeaderH = 48;      // fixed header (Songs / Playlist)
 constexpr float kAlbumPad = 22;     // album header: padding above/below the cover
 constexpr float kAlbumCover = 168;
 constexpr float kAlbumH = kAlbumPad + kAlbumCover + kAlbumPad;
-constexpr float kGroupH = 66;       // album header row in grouped lists
+constexpr float kGroupH = 64;       // album header row in grouped lists
 constexpr float kGroupCover = 52;
 constexpr float kRowH = 30;
 constexpr float kTopPad = 6;
@@ -1088,7 +1088,7 @@ D2D1_RECT_F TrackListView::btn_rect(Part p) const {
 
 D2D1_RECT_F TrackListView::group_play_rect(int g) const {
     const D2D1_RECT_F r = row_rect(groups_[g].row);
-    const float cx = x_num_ + kGroupCover * 0.5f, cy = r.top + 9 + kGroupCover * 0.5f;
+    const float cx = x_num_ + kGroupCover * 0.5f, cy = r.top + 8 + kGroupCover * 0.5f;
     return skin::rect(cx - kGroupPlay * 0.5f, cy - kGroupPlay * 0.5f, cx + kGroupPlay * 0.5f, cy + kGroupPlay * 0.5f);
 }
 
@@ -1652,7 +1652,7 @@ void TrackListView::paint_group(ID2D1RenderTarget* rt, skin::Canvas& c, int gi, 
     if (hot)
         rt->FillRoundedRectangle(rr(skin::rect(rect.left + kRowL, r.top + 5, rect.right - kRowR, r.bottom - 1), 4),
                                  c.solid(skin::white(0.035f)));
-    const D2D1_RECT_F cv = skin::rect_xywh(x_num_, r.top + 9, kGroupCover, kGroupCover);
+    const D2D1_RECT_F cv = skin::rect_xywh(x_num_, r.top + 8, kGroupCover, kGroupCover);
     rt->FillRoundedRectangle(rr(skin::rect(cv.left - 1, cv.top + 1, cv.right + 1, cv.bottom + 3), 5),
                              c.solid(skin::black(0.30f)));
     std::string none;
@@ -1670,10 +1670,10 @@ void TrackListView::paint_group(ID2D1RenderTarget* rt, skin::Canvas& c, int gi, 
     }
     const float x = x_title_, xr = rect.right - kSide - 8;
     const bool link = g.album >= 0 && kind_ != ViewKind::Album;
-    gfx::draw_text(rt, g.title, skin::rect(x, r.top + 14, xr, r.top + 35),
+    gfx::draw_text(rt, g.title, skin::rect(x, r.top + 13, xr, r.top + 34),
                    gfx::TextStyle(gfx::pt(10.5f), DWRITE_FONT_WEIGHT_SEMI_BOLD),
                    c.solid(hot && link ? skin::white(1) : p.text));
-    gfx::draw_text(rt, g.sub, skin::rect(x, r.top + 36, xr, r.top + 54), gfx::TextStyle(gfx::pt(9)), c.solid(p.text2));
+    gfx::draw_text(rt, g.sub, skin::rect(x, r.top + 35, xr, r.top + 53), gfx::TextStyle(gfx::pt(9)), c.solid(p.text2));
 }
 
 void TrackListView::paint_track(ID2D1RenderTarget* rt, skin::Canvas& c, int vis, const D2D1_RECT_F& r) {
