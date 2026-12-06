@@ -220,7 +220,14 @@ void Slider::on_double_click(float x, float y) {
 
 bool Slider::on_wheel(float notches) {
     if (!enabled) return false;
-    change(value_ + notches * step, false);
+    // Precision touchpads send fractions of a notch; change() snaps to the
+    // step grid, so accumulate until a whole step is reached.
+    if ((wheel_acc_ > 0) != (notches > 0)) wheel_acc_ = 0;
+    wheel_acc_ += notches;
+    const float whole = std::trunc(wheel_acc_);
+    if (whole == 0) return true;
+    wheel_acc_ -= whole;
+    change(value_ + whole * step, false);
     return true;
 }
 
@@ -330,6 +337,7 @@ void Label::set_role(skin::Role r) {
 }
 
 void Label::set_color(const D2D1_COLOR_F& c) {
+    if (use_color && c.r == color.r && c.g == color.g && c.b == color.b && c.a == color.a) return;
     color = c;
     use_color = true;
     invalidate();
@@ -480,6 +488,12 @@ void ScrollBar::on_mouse_move(float x, float y) {
 }
 
 void ScrollBar::on_mouse_up(float x, float y, bool inside) {
+    dragging_ = false;
+    invalidate();
+}
+
+void ScrollBar::on_capture_lost() {
+    if (!dragging_) return;
     dragging_ = false;
     invalidate();
 }

@@ -34,7 +34,8 @@ IWICImagingFactory* wic();           // null if COM is not initialised
 IDWriteFontFallback* font_fallback();// custom CJK fallback, or null if unsupported
 ID2D1StrokeStyle* round_stroke();    // round caps + round joins (icons)
 
-// Releases every cached object (call before CoUninitialize at exit).
+// Releases every cached object (call skin::shutdown() first, then this,
+// before CoUninitialize at exit).
 void shutdown();
 
 // ---- fonts ----------------------------------------------------------------

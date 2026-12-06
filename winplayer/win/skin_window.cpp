@@ -46,6 +46,14 @@ UINT dpi_of(HWND h) {
     return d > 0 ? static_cast<UINT>(d) : 96;
 }
 
+// SetCoalescableTimer (Win8+) when available: lets the system batch our
+// wakeups with others (DESIGN: UI timers are coalescable).
+void set_coalescable_timer(HWND h, UINT_PTR id, UINT ms, ULONG tolerance_ms) {
+    using Fn = UINT_PTR(WINAPI*)(HWND, UINT_PTR, UINT, TIMERPROC, ULONG);
+    static Fn coalescable = get_proc<Fn>(L"user32.dll", "SetCoalescableTimer");
+    if (!(coalescable && coalescable(h, id, ms, nullptr, tolerance_ms))) SetTimer(h, id, ms, nullptr);
+}
+
 bool is_win11() {
     static int cached = -1;
     if (cached < 0) {
@@ -132,7 +140,9 @@ bool SkinWindow::create(const wchar_t* title, RECT r, HWND owner, bool resizable
         DeleteMenu(sys, SC_MAXIMIZE, MF_BYCOMMAND);
         if (!resizable_) DeleteMenu(sys, SC_SIZE, MF_BYCOMMAND);
     }
+    internal_size_ = true;
     SetWindowPos(hwnd_, nullptr, pos.x, pos.y, wpx, hpx, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    internal_size_ = false;
     create_tooltip();
     return true;
 }
@@ -194,8 +204,10 @@ RECT SkinWindow::window_rect() const {
 }
 
 void SkinWindow::set_size(float w, float h) {
-    if (hwnd_)
-        SetWindowPos(hwnd_, nullptr, 0, 0, to_px(w), to_px(h), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (!hwnd_) return;
+    internal_size_ = true;
+    SetWindowPos(hwnd_, nullptr, 0, 0, to_px(w), to_px(h), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    internal_size_ = false;
 }
 
 void SkinWindow::move_to(int x, int y) {
@@ -253,12 +265,14 @@ void SkinWindow::on_paint() {
         const float s = scale();
         clip_ = full ? D2D1_RECT_F{0, 0, size_.width, size_.height}
                      : D2D1_RECT_F{u.left / s, u.top / s, u.right / s, u.bottom / s};
+        canvas_.begin_frame();
         rt_->BeginDraw();
         rt_->SetTransform(D2D1::Matrix3x2F::Identity());
-        if (full)
-            rt_->Clear(skin::palette().border);
-        else
-            rt_->PushAxisAlignedClip(clip_, D2D1_ANTIALIAS_MODE_ALIASED);
+        // Partial repaints clear their clip too: anti-aliased edges (rounded
+        // body corners, glows) would otherwise accumulate alpha over the
+        // retained contents on every repaint.
+        if (!full) rt_->PushAxisAlignedClip(clip_, D2D1_ANTIALIAS_MODE_ALIASED);
+        rt_->Clear(skin::palette().border);
         paint(rt_.Get());
         if (!full) rt_->PopAxisAlignedClip();
         const HRESULT hr = rt_->EndDraw();
@@ -377,7 +391,7 @@ void SkinWindow::mouse_move(float x, float y) {
     set_hover(w);
     if (w) {
         w->on_mouse_move(x, y);
-        if (w->dynamic_tooltip() && tip_widget_ == w) tip_show();
+        if (tip_visible_ && tip_widget_ == w && w->dynamic_tooltip()) tip_show();
     }
 }
 
@@ -452,12 +466,12 @@ void SkinWindow::tip_hover_changed() {
     tip_hide();
     tip_widget_ = hover_;
     if (!hover_) return;
+    // Dynamic tips (seek time) appear quickly, static ones after a pause.
     std::wstring t;
-    if (hover_->dynamic_tooltip()) {
-        tip_show();
-    } else if (hover_->tooltip_text(t)) {
+    if (hover_->dynamic_tooltip())
+        SetTimer(hwnd_, kTimerTip, 120, nullptr);
+    else if (hover_->tooltip_text(t))
         SetTimer(hwnd_, kTimerTip, 450, nullptr);
-    }
 }
 
 void SkinWindow::tip_show() {
@@ -471,27 +485,43 @@ void SkinWindow::tip_show() {
     ti.cbSize = TTTOOLINFOW_V2_SIZE;
     ti.hwnd = hwnd_;
     ti.uId = reinterpret_cast<UINT_PTR>(hwnd_);
+    bool changed = false;
     if (t != tip_text_) {
         tip_text_ = t;
         ti.lpszText = const_cast<wchar_t*>(tip_text_.c_str());
         SendMessageW(tip_, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
+        changed = true;
     }
     POINT pt;
     GetCursorPos(&pt);
     int x = pt.x + to_px(12), y = pt.y + to_px(20);
-    if (tip_widget_->dynamic_tooltip()) {
-        // Centre above the widget (seek time).
-        const LRESULT sz = SendMessageW(tip_, TTM_GETBUBBLESIZE, 0, reinterpret_cast<LPARAM>(&ti));
-        const int tw = LOWORD(sz), th = HIWORD(sz);
-        POINT top{0, static_cast<LONG>(tip_widget_->rect.top * scale())};
-        ClientToScreen(hwnd_, &top);
-        x = pt.x - tw / 2;
-        y = top.y - th - to_px(4);
-    }
-    SendMessageW(tip_, TTM_TRACKPOSITION, 0, MAKELPARAM(x, y));
     if (!tip_visible_) {
+        tip_pos_ = POINT{x, y};
+        SendMessageW(tip_, TTM_TRACKPOSITION, 0, MAKELPARAM(x, y));
         SendMessageW(tip_, TTM_TRACKACTIVATE, TRUE, reinterpret_cast<LPARAM>(&ti));
         tip_visible_ = true;
+        changed = true;
+    }
+    if (tip_widget_->dynamic_tooltip()) {
+        // Centred horizontally on the cursor, just above the widget (seek
+        // time). The tip is already shown, so its window has the right size.
+        RECT tr{0, 0, 0, 0};
+        GetWindowRect(tip_, &tr);
+        POINT top{0, static_cast<LONG>(std::floor(tip_widget_->rect.top * scale()))};
+        ClientToScreen(hwnd_, &top);
+        x = pt.x - (tr.right - tr.left) / 2;
+        y = top.y - (tr.bottom - tr.top) - to_px(3);
+    }
+    if (x != tip_pos_.x || y != tip_pos_.y) {
+        tip_pos_ = POINT{x, y};
+        SendMessageW(tip_, TTM_TRACKPOSITION, 0, MAKELPARAM(x, y));
+        changed = true;
+    }
+    // Some comctl32 versions (Wine) do not repaint a tracking tooltip that
+    // moved or changed text; force it (cheap: tiny window).
+    if (changed) {
+        InvalidateRect(tip_, nullptr, TRUE);
+        UpdateWindow(tip_);
     }
 }
 
@@ -532,9 +562,7 @@ bool SkinWindow::is_really_visible() const {
 void SkinWindow::set_timer(bool on) {
     if (on == timer_on_ || !hwnd_) return;
     if (on) {
-        using Fn = UINT_PTR(WINAPI*)(HWND, UINT_PTR, UINT, TIMERPROC, ULONG);
-        static Fn coalescable = get_proc<Fn>(L"user32.dll", "SetCoalescableTimer");
-        if (!(coalescable && coalescable(hwnd_, kTimerAnim, 33, nullptr, 10))) SetTimer(hwnd_, kTimerAnim, 33, nullptr);
+        set_coalescable_timer(hwnd_, kTimerAnim, 33, 10);
         QueryPerformanceCounter(&last_tick_);
     } else {
         KillTimer(hwnd_, kTimerAnim);
@@ -559,7 +587,7 @@ void SkinWindow::update_animation() {
     const bool probe = want && !vis && IsWindowVisible(hwnd_) && !IsIconic(hwnd_);
     if (probe != probe_on_) {
         if (probe)
-            SetTimer(hwnd_, kTimerProbe, 1000, nullptr);
+            set_coalescable_timer(hwnd_, kTimerProbe, 1000, 500);
         else
             KillTimer(hwnd_, kTimerProbe);
         probe_on_ = probe;
@@ -643,21 +671,35 @@ LRESULT SkinWindow::on_message(UINT msg, WPARAM wp, LPARAM lp) {
             if ((wp & 0xFFF0) == SC_SIZE && !resizable_) return 0;
             break;
         case WM_DPICHANGED: {
-            dpi_ = HIWORD(wp);
+            const UINT old_dpi = dpi_;
+            const D2D1_SIZE_F old_size = size_;   // DIPs
+            dpi_ = HIWORD(wp) ? HIWORD(wp) : 96;
+            tip_hide();
             if (rt_) {
                 rt_->SetDpi(static_cast<float>(dpi_), static_cast<float>(dpi_));
                 canvas_.reset();
                 canvas_.attach(rt_.Get());
                 full_paint_ = true;
             }
-            const RECT* r = reinterpret_cast<const RECT*>(lp);
-            SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
+            RECT r = *reinterpret_cast<const RECT*>(lp);
+            // Keep the DIP size exact: the suggested rect is rounded by the
+            // system and drifts by a pixel per monitor crossing.
+            if (old_size.width > 0 && old_size.height > 0) {
+                r.right = r.left + to_px(old_size.width);
+                r.bottom = r.top + to_px(old_size.height);
+            }
+            // Docked windows keep their place in the group (offsets rescaled).
+            if (dock_) dock_->on_dpi_changed(this, old_dpi, dpi_, r);
+            internal_size_ = true;
+            SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
+            internal_size_ = false;
             RECT cr;
             GetClientRect(h, &cr);
             size_ = D2D1::SizeF(cr.right / scale(), cr.bottom / scale());
             rgn_w_ = rgn_h_ = 0;
-            update_region();
+            update_region();   // SetWindowRgn sends WM_WINDOWPOSCHANGED too
+            if (dock_) dock_->on_dpi_changed_done(this);
             layout(size_.width, size_.height);
             invalidate();
             return 0;
@@ -703,6 +745,7 @@ LRESULT SkinWindow::on_message(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_LBUTTONDOWN:
         case WM_LBUTTONDBLCLK:
+            if (GetFocus() != h) SetFocus(h);   // take focus from child controls (search box)
             mouse_down(GET_X_LPARAM(lp) / scale(), GET_Y_LPARAM(lp) / scale(), msg == WM_LBUTTONDBLCLK);
             return 0;
         case WM_LBUTTONUP:
@@ -741,7 +784,7 @@ LRESULT SkinWindow::on_message(UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (wp == kTimerTip) {
                 KillTimer(h, kTimerTip);
-                if (hover_ && tip_widget_ == hover_ && !pressed_) tip_show();
+                if (hover_ && tip_widget_ == hover_ && (!pressed_ || hover_->dynamic_tooltip())) tip_show();
                 return 0;
             }
             if (wp == kTimerProbe) {
@@ -778,8 +821,57 @@ LRESULT SkinWindow::on_message(UINT msg, WPARAM wp, LPARAM lp) {
                 return TRUE;
             }
             break;
-        case WM_WINDOWPOSCHANGING:
-            if (dock_) dock_->on_pos_changing(this, reinterpret_cast<WINDOWPOS*>(lp));
+        case WM_WINDOWPOSCHANGING: {
+            auto* p = reinterpret_cast<WINDOWPOS*>(lp);
+            // Fixed-size windows keep their size against Snap / external
+            // SetWindowPos; only set_size(), creation and DPI changes resize.
+            if (!resizable_ && !internal_size_ && !(p->flags & SWP_NOSIZE) && !IsIconic(h) && p->x > -32000) {
+                RECT wr;
+                GetWindowRect(h, &wr);
+                if (wr.right > wr.left && wr.bottom > wr.top) {
+                    p->cx = wr.right - wr.left;
+                    p->cy = wr.bottom - wr.top;
+                }
+            }
+            if (dock_) dock_->on_pos_changing(this, p);
+            break;
+        }
+        case WM_INITMENUPOPUP:
+            if (HIWORD(lp)) {   // system menu: no maximise; no size for fixed windows
+                const LRESULT r = DefWindowProcW(h, msg, wp, lp);
+                HMENU m = reinterpret_cast<HMENU>(wp);
+                EnableMenuItem(m, SC_MAXIMIZE, MF_BYCOMMAND | MF_GRAYED);
+                if (!resizable_) EnableMenuItem(m, SC_SIZE, MF_BYCOMMAND | MF_GRAYED);
+                return r;
+            }
+            break;
+        case WM_CONTEXTMENU: {
+            POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            float x = -1, y = -1;
+            Widget* w = nullptr;
+            if (lp == -1) {   // keyboard: below the top-left corner
+                RECT wr;
+                GetWindowRect(h, &wr);
+                pt = POINT{wr.left + to_px(8), wr.top + to_px(24)};
+            } else {
+                POINT c = pt;
+                ScreenToClient(h, &c);
+                x = c.x / scale();
+                y = c.y / scale();
+                w = widget_at(x, y);
+            }
+            tip_hide();
+            if (on_context_menu(pt, x, y, w)) return 0;
+            break;
+        }
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
+            focused_ = msg == WM_SETFOCUS;
+            on_focus_changed(focused_);
+            break;
+        case WM_KEYDOWN:
+        case WM_KEYUP:
+            if (on_key(static_cast<UINT>(wp), msg == WM_KEYDOWN, (lp & (1 << 30)) != 0)) return 0;
             break;
         case WM_WINDOWPOSCHANGED: {
             const auto* p = reinterpret_cast<const WINDOWPOS*>(lp);

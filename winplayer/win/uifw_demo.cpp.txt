@@ -352,7 +352,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         gallery.build();
         if (!main.create(L"WinPlayer UI demo", RECT{120, 80, 120 + 380, 80 + 136}, nullptr, false, false)) return 1;
         const RECT mr = main.window_rect();
-        const float gh = 340;
+        const float gh = 360;
         if (!gallery.create(L"Gallery", RECT{mr.left, mr.bottom, mr.left + 380, mr.bottom + static_cast<LONG>(gh)},
                             main.hwnd(), true, false))
             return 1;

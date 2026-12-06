@@ -46,10 +46,12 @@ public:
     D2D1_SIZE_F client_size() const { return size_; }   // DIPs
     D2D1_RECT_F client_rect() const { return D2D1_RECT_F{0, 0, size_.width, size_.height}; }
     RECT window_rect() const;                            // screen px
-    void set_size(float w_dips, float h_dips);
+    void set_size(float w_dips, float h_dips);   // the only way to resize a fixed-size window
     void move_to(int x_px, int y_px);
     void set_min_size(float w_dips, float h_dips) { min_w_ = w_dips; min_h_ = h_dips; }
     bool resizable() const { return resizable_; }
+    bool has_focus() const { return focused_; }
+    bool active() const { return active_; }
     // Corner radius used for the body (matches DWM rounding on Win11).
     float corner_radius() const { return corner_radius_; }
 
@@ -102,6 +104,16 @@ protected:
     virtual LRESULT hit_test(float x, float y) const;
     // Device resources depending on the render target were dropped.
     virtual void on_device_lost() {}
+    // WM_KEYDOWN / WM_KEYUP while the window has keyboard focus (child
+    // controls such as a search EDIT get their own keys). repeat = auto-repeat.
+    // Return true if handled.
+    virtual bool on_key(UINT vk, bool down, bool repeat) { return false; }
+    virtual void on_focus_changed(bool focused) {}
+    // Right click / menu key (WM_CONTEXTMENU) anywhere in the window,
+    // including draggable background. screen = where to show the menu;
+    // x/y = client DIPs (-1 when invoked from the keyboard); w = widget under
+    // the point or null. Return false for the default (system menu).
+    virtual bool on_context_menu(POINT screen, float x, float y, Widget* w) { return false; }
 
     void paint_body(ID2D1RenderTarget* rt);      // window background
     void paint_widgets(ID2D1RenderTarget* rt);   // all visible widgets inside the clip
@@ -135,6 +147,8 @@ private:
     float min_w_ = 80, min_h_ = 24;
     bool resizable_ = false;
     bool active_ = false;
+    bool focused_ = false;
+    bool internal_size_ = false;   // set_size()/DPI change in progress (fixed-size windows)
     bool rounded_by_dwm_ = false;
     float corner_radius_ = 8.0f;
     int rgn_w_ = 0, rgn_h_ = 0;   // size the window region was built for (pre-Win11)
@@ -152,6 +166,7 @@ private:
     Widget* tip_widget_ = nullptr;
     bool tip_visible_ = false;
     std::wstring tip_text_;
+    POINT tip_pos_{-100000, -100000};
 
     bool anim_requested_ = false;
     bool timer_on_ = false;

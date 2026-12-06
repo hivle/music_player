@@ -31,7 +31,15 @@ fi
 mkdir -p "$PREFIX/drive_c/windows/Fonts"
 for f in /usr/share/fonts/truetype/wqy/*.ttc /usr/share/fonts/opentype/ipafont-gothic/*.ttf \
          /usr/share/fonts/truetype/dejavu/DejaVuSans*.ttf /usr/share/fonts/opentype/unifont/unifont.otf; do
-    [ -f "$f" ] && cp -n "$f" "$PREFIX/drive_c/windows/Fonts/" 2>/dev/null
+    [ -f "$f" ] || continue
+    b="$(basename "$f")"
+    if [ ! -f "$PREFIX/drive_c/windows/Fonts/$b" ]; then
+        cp "$f" "$PREFIX/drive_c/windows/Fonts/"
+        # Wine's DirectWrite only enumerates registry-registered fonts.
+        env -i HOME="$HOME" PATH=/usr/bin:/bin WINEPREFIX="$PREFIX" WINEDEBUG=-all \
+            wine reg add 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts' \
+            /v "${b%.*} (TrueType)" /d "$b" /f >/dev/null 2>&1
+    fi
 done
 
 cat > "$OUTDIR/.actions.sh" <<EOF

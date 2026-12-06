@@ -65,6 +65,10 @@ public:
     // Bind to a render target; clears caches when it differs from the current.
     void attach(ID2D1RenderTarget* rt);
     void reset();   // drop every device resource (target lost / DPI changed)
+    // Call once per frame before drawing (SkinWindow does): trims the caches
+    // when unusually many colours/gradients accumulated (animated colours).
+    // Never trimmed mid-frame, so brush pointers stay valid for the frame.
+    void begin_frame();
     ID2D1RenderTarget* rt() const { return rt_; }
 
     // Brushes are owned by the cache; never change their opacity/transform.
@@ -163,9 +167,10 @@ float measure_7seg(float height, std::wstring_view text);
 void draw_spectrum(Canvas& c, const D2D1_RECT_F& r, const float* values, const float* peaks, int n,
                    float gap = 1.0f);
 
-// Marquee text: draws `text` clipped to r, shifted left by `offset` DIPs.
+// Marquee text: draws `text` clipped to r, shifted left by `offset` DIPs,
+// fading out over `fade` DIPs at an edge where the text is cut.
 void draw_marquee(Canvas& c, std::wstring_view text, const D2D1_RECT_F& r, const gfx::TextStyle& style,
-                  const D2D1_COLOR_F& color, float offset);
+                  const D2D1_COLOR_F& color, float offset, float fade = 10.0f);
 
 // ---- vector icons -----------------------------------------------------------------
 enum class Icon : uint8_t {

@@ -132,13 +132,18 @@ void Canvas::reset() {
     rt_ = nullptr;
 }
 
+void Canvas::begin_frame() {
+    if (solid_.size() > 1024) solid_.clear();
+    if (linear_.size() > 512) linear_.clear();
+    if (radial_.size() > 256) radial_.clear();
+}
+
 ID2D1SolidColorBrush* Canvas::solid(const D2D1_COLOR_F& c) {
     const uint32_t k = pack(c);
     auto it = solid_.find(k);
     if (it != solid_.end()) return it->second.Get();
     ComPtr<ID2D1SolidColorBrush> b;
     if (!rt_ || FAILED(rt_->CreateSolidColorBrush(c, &b))) return nullptr;
-    if (solid_.size() > 2048) solid_.clear();   // runaway colour counts (should not happen)
     ID2D1SolidColorBrush* raw = b.Get();
     solid_.emplace(k, std::move(b));
     return raw;
@@ -181,7 +186,6 @@ ID2D1LinearGradientBrush* Canvas::linear(D2D1_POINT_2F a, D2D1_POINT_2F b, const
         ComPtr<ID2D1LinearGradientBrush> nb;
         if (FAILED(rt_->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(a, b), col.Get(), &nb)))
             return nullptr;
-        if (linear_.size() > 1024) linear_.clear();
         br = nb.Get();
         linear_.emplace(k, std::move(nb));
     }
@@ -211,7 +215,6 @@ ID2D1RadialGradientBrush* Canvas::radial(D2D1_POINT_2F center, D2D1_POINT_2F off
         if (FAILED(rt_->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(center, off, rx, ry),
                                                   col.Get(), &nb)))
             return nullptr;
-        if (radial_.size() > 1024) radial_.clear();
         br = nb.Get();
         radial_.emplace(k, std::move(nb));
     }
@@ -358,6 +361,17 @@ private:
     ComPtr<ID2D1GeometrySink> sink_;
     bool open_ = false;
 };
+
+// Geometries are factory resources: drop the caches when gfx::shutdown()
+// (or anything else) replaced the factory, instead of filling a geometry of
+// a dead factory into a target of the new one (D2DERR_WRONG_FACTORY).
+ID2D1Factory* g_geo_factory = nullptr;
+void check_geo_factory() {
+    ID2D1Factory* f = gfx::d2d();
+    if (f == g_geo_factory) return;
+    shutdown();
+    g_geo_factory = f;
+}
 
 // Snap a DIP coordinate to the device pixel grid of rt.
 float snap(ID2D1RenderTarget* rt, float v) {
@@ -528,8 +542,8 @@ D2D1_COLOR_F draw_text_button(Canvas& c, const D2D1_RECT_F& r, BtnState st, bool
         bot = mix(p.accent_deep, black(1), 0.35f);
     }
     if (st == BtnState::Hover) {
-        top = mix(top, white(1), 0.12f);
-        bot = mix(bot, white(1), 0.06f);
+        top = mix(top, white(1), 0.18f);
+        bot = mix(bot, white(1), 0.08f);
     } else if (st == BtnState::Pressed) {
         std::swap(top, bot);
         top = mix(top, black(1), 0.25f);
@@ -545,6 +559,8 @@ D2D1_COLOR_F draw_text_button(Canvas& c, const D2D1_RECT_F& r, BtnState st, bool
     rt->DrawRoundedRectangle(rr(inflate(r, -1.5f, -1.5f), 2.0f), c.solid(white(st == BtnState::Pressed ? 0.03f : 0.09f)),
                              1.0f);
     rt->DrawRoundedRectangle(o, c.solid(p.border), 1.0f);
+    if (st == BtnState::Hover)   // faint accent rim, like the round buttons
+        rt->DrawRoundedRectangle(rr(inflate(r, -1.0f, -1.0f), 2.5f), c.solid(alpha(p.accent, 0.35f)), 1.0f);
     if (st == BtnState::Disabled) return p.text_disabled;
     return checked || st == BtnState::Hover ? white(1) : p.text;
 }
@@ -791,6 +807,7 @@ void vseg(Path& p, float x, float y0, float y1) {
 }
 
 SevenSeg& seven() {
+    check_geo_factory();
     if (!g_seg) g_seg = new SevenSeg;
     SevenSeg& s = *g_seg;
     if (s.built) return s;
@@ -951,35 +968,64 @@ void draw_spectrum(Canvas& c, const D2D1_RECT_F& r, const float* values, const f
     ID2D1Brush* dim = c.solid(alpha(p.lcd_unlit, 0.7f));
     const D2D1_GRADIENT_STOP gs[3] = {{0.0f, p.accent_deep}, {0.55f, p.accent}, {1.0f, p.lcd_lit}};
     ID2D1Brush* grad = c.linear(P(0, r.bottom), P(0, r.top), gs, 3);
+    // Bar edges and segment gaps on whole device pixels: crisp, evenly
+    // spaced bars at fractional scale factors too.
+    float dpi_x = 96, dpi_y = 96;
+    rt->GetDpi(&dpi_x, &dpi_y);
+    const float px = 96.0f / dpi_y;   // one device pixel in DIPs
     float x = r.left;
     for (int i = 0; i < n; ++i, x += bw + gap) {
         const float v = values ? std::clamp(values[i], 0.0f, 1.0f) : 0.0f;
-        rt->FillRectangle(rect(x, r.top, x + bw, r.bottom), dim);
-        if (v > 0.001f) rt->FillRectangle(rect(x, r.bottom - v * H, x + bw, r.bottom), grad);
+        const float x0 = snap(rt, x), x1 = std::max(x0 + px, snap(rt, x + bw));
+        rt->FillRectangle(rect(x0, r.top, x1, r.bottom), dim);
+        if (v > 0.001f) rt->FillRectangle(rect(x0, r.bottom - v * H, x1, r.bottom), grad);
     }
-    // Segment gaps: every 3 DIPs a 1-DIP line in the LCD background colour.
+    // Segment gaps: every ~3 DIPs a ~1-DIP line in the LCD background colour.
     ID2D1Brush* bg = c.solid(p.lcd_bg);
-    for (float y = r.bottom - 3; y > r.top; y -= 3) rt->FillRectangle(rect(r.left, y, r.right, y + 1), bg);
+    const float period = std::max(2.0f, std::round(3.0f / px)) * px;
+    const float thick = std::max(1.0f, std::round(1.0f / px)) * px;
+    for (float y = snap(rt, r.bottom) - period; y > r.top; y -= period)
+        rt->FillRectangle(rect(r.left, y, r.right, y + thick), bg);
     if (peaks) {
         ID2D1Brush* pk = c.solid(mix(p.lcd_lit, white(1), 0.4f));
         x = r.left;
         for (int i = 0; i < n; ++i, x += bw + gap) {
             const float v = std::clamp(peaks[i], 0.0f, 1.0f);
             if (v <= 0.01f) continue;
-            const float y = r.bottom - v * H;
-            rt->FillRectangle(rect(x, std::max(r.top, y - 1.5f), x + bw, std::max(r.top + 1.5f, y)), pk);
+            const float y = snap(rt, r.bottom - v * H);
+            const float x0 = snap(rt, x), x1 = std::max(x0 + px, snap(rt, x + bw));
+            const float cap = std::max(1.0f, std::round(1.5f / px)) * px;
+            rt->FillRectangle(rect(x0, std::max(r.top, y - cap), x1, std::max(r.top + cap, y)), pk);
         }
     }
 }
 
 void draw_marquee(Canvas& c, std::wstring_view text, const D2D1_RECT_F& r, const gfx::TextStyle& style,
-                  const D2D1_COLOR_F& col, float offset) {
+                  const D2D1_COLOR_F& col, float offset, float fade) {
     ID2D1RenderTarget* rt = c.rt();
     if (!rt || text.empty()) return;
     IDWriteTextLayout* lay = gfx::layout(text, gfx::format(style), 100000.0f, height(r));
     if (!lay) return;
+    const float w = width(r);
+    ID2D1Brush* brush = c.solid(col);
+    if (fade > 0 && w > fade * 3) {
+        // Soft edges where the text is cut: a horizontal gradient text brush
+        // (no layer / opacity mask needed).
+        DWRITE_TEXT_METRICS m{};
+        lay->GetMetrics(&m);
+        const bool cut_l = offset > 0.25f;
+        const bool cut_r = m.widthIncludingTrailingWhitespace - offset > w + 0.25f;
+        if (cut_l || cut_r) {
+            const float f = fade / w;
+            const D2D1_GRADIENT_STOP gs[4] = {{0.0f, cut_l ? alpha(col, 0) : col},
+                                              {f, col},
+                                              {1.0f - f, col},
+                                              {1.0f, cut_r ? alpha(col, 0) : col}};
+            if (ID2D1Brush* g = c.linear(P(r.left, 0), P(r.right, 0), gs, 4)) brush = g;
+        }
+    }
     rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED);
-    rt->DrawTextLayout(P(r.left - offset, r.top), lay, c.solid(col), D2D1_DRAW_TEXT_OPTIONS_NONE);
+    rt->DrawTextLayout(P(r.left - offset, r.top), lay, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
     rt->PopAxisAlignedClip();
 }
 
@@ -1234,6 +1280,7 @@ const wchar_t* icon_name(Icon i) {
 void draw_icon(Canvas& c, Icon icon, const D2D1_RECT_F& r, const D2D1_COLOR_F& col, float size) {
     ID2D1RenderTarget* rt = c.rt();
     if (!rt || icon == Icon::None || icon >= Icon::Count) return;
+    check_geo_factory();
     if (!g_icons) g_icons = new IconGeo[static_cast<size_t>(Icon::Count)];
     IconGeo& g = g_icons[static_cast<size_t>(icon)];
     if (!g.built) {
@@ -1258,6 +1305,7 @@ void shutdown() {
     g_icons = nullptr;
     delete g_seg;
     g_seg = nullptr;
+    g_geo_factory = nullptr;
 }
 
 }  // namespace wp::skin

@@ -154,6 +154,7 @@ private:
     float value_ = 0;
     bool dragging_ = false;
     float grab_ = 0;               // offset between cursor and thumb when grabbed
+    float wheel_acc_ = 0;          // fractional notches (precision touchpads)
 };
 
 // ---- SeekBar ----------------------------------------------------------------
@@ -274,6 +275,7 @@ public:
     void on_mouse_down(float x, float y) override;
     void on_mouse_move(float x, float y) override;
     void on_mouse_up(float x, float y, bool inside) override;
+    void on_capture_lost() override;
     bool on_wheel(float notches) override;
 
     void scroll_to(double p);                    // clamps, invalidates, calls on_scroll

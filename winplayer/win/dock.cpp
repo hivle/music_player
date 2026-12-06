@@ -12,7 +12,7 @@ namespace wp {
 namespace {
 
 bool touching(const RECT& a, const RECT& b) {
-    constexpr int tol = 1;
+    constexpr int tol = 2;   // absorbs px rounding of DIP sizes across DPI changes
     const bool vov = std::min(a.bottom, b.bottom) - std::max(a.top, b.top) > 0;
     const bool hov = std::min(a.right, b.right) - std::max(a.left, b.left) > 0;
     if (vov && (std::abs(a.right - b.left) <= tol || std::abs(b.right - a.left) <= tol)) return true;
@@ -92,6 +92,7 @@ void DockManager::remove(SkinWindow* w) {
         for (Entry& e : list_) e.docked = false;
     }
     if (sizing_ == w) sizing_ = nullptr;
+    if (dpi_moving_ == w) dpi_moving_ = nullptr;
 }
 
 bool DockManager::is_docked(const SkinWindow* w) const {
@@ -291,7 +292,35 @@ void DockManager::on_pos_changed(SkinWindow* w) {
         return;
     }
     // A tool window moved or resized programmatically: re-evaluate contact.
-    if (sizing_ == nullptr) update_docking();
+    if (sizing_ == nullptr && dpi_moving_ != w) update_docking();
+}
+
+void DockManager::on_dpi_changed(SkinWindow* w, UINT old_dpi, UINT new_dpi, RECT& r) {
+    if (!w || !old_dpi || !new_dpi || old_dpi == new_dpi) return;
+    if (w == main_) {
+        // Every window of the group is laid out in DIPs, so the px offsets
+        // scale with the main window (the others follow as they cross).
+        const double k = static_cast<double>(new_dpi) / old_dpi;
+        for (Entry& e : list_) {
+            if (e.w == main_) continue;
+            e.offset.x = static_cast<LONG>(std::lround(e.offset.x * k));
+            e.offset.y = static_cast<LONG>(std::lround(e.offset.y * k));
+        }
+        return;
+    }
+    const Entry* e = find(w);
+    if (!e || !e->docked || !main_ || !main_->hwnd() || IsIconic(main_->hwnd())) return;
+    RECT mr;
+    GetWindowRect(main_->hwnd(), &mr);
+    if (mr.left <= -32000) return;
+    OffsetRect(&r, mr.left + e->offset.x - r.left, mr.top + e->offset.y - r.top);
+    // While the group changes DPI window by window, sizes are transiently
+    // inconsistent: don't let this resize re-evaluate (and break) the chain.
+    dpi_moving_ = w;
+}
+
+void DockManager::on_dpi_changed_done(SkinWindow* w) {
+    if (dpi_moving_ == w) dpi_moving_ = nullptr;
 }
 
 void DockManager::on_visibility_changed(SkinWindow* w) {

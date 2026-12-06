@@ -40,7 +40,7 @@ public:
     float snap_distance() const { return snap_dips_; }
 
     bool is_docked(const SkinWindow* w) const;   // main itself is never "docked"
-    // Recompute which windows touch the main window (≤1 px gap, overlapping
+    // Recompute which windows touch the main window (≤2 px gap, overlapping
     // edge span, transitively). Hidden windows keep their docked flag.
     void update_docking();
 
@@ -61,6 +61,11 @@ public:
     void on_pos_changing(SkinWindow* w, WINDOWPOS* p);
     void on_pos_changed(SkinWindow* w);
     void on_visibility_changed(SkinWindow* w);
+    // WM_DPICHANGED (before the window applies `r`, its new rect in px):
+    // the main window rescales the group offsets; a docked window keeps its
+    // place in the group instead of the system's suggested position.
+    void on_dpi_changed(SkinWindow* w, UINT old_dpi, UINT new_dpi, RECT& r);
+    void on_dpi_changed_done(SkinWindow* w);   // after the window applied `r`
 
 private:
     struct Entry {
@@ -78,6 +83,7 @@ private:
     SkinWindow* main_ = nullptr;
     SkinWindow* sizing_ = nullptr;   // window inside a modal move/size loop
     bool applying_ = false;          // we are moving windows ourselves
+    SkinWindow* dpi_moving_ = nullptr;   // docked window applying a DPI change
     float snap_dips_ = 10.0f;
     RECT last_main_{0, 0, 0, 0};
     bool last_main_valid_ = false;
