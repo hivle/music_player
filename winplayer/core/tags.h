@@ -13,6 +13,9 @@ namespace wp::tags {
 struct TagResult {
     bool ok = false;          // file opened by TagLib
     std::string title, artist, album;
+    std::string album_artist;  // TPE2 / ALBUMARTIST / aART
+    int year = 0;
+    int disc_no = 0;           // TPOS / DISCNUMBER / disk
     int track_no = 0;
     double duration = 0;      // seconds
     int bitrate = 0;          // kbps

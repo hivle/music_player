@@ -34,6 +34,9 @@ public:
     // hints become the initial TrackInfo values (state Unloaded). Returns the
     // index of the first inserted item.
     int add(const std::vector<PlaylistEntry>& entries, int insert_at = -1);
+    // Insert copies of already-tagged tracks (from the library) keeping all
+    // their fields and state; new ids are assigned. Returns the first index.
+    int add_tracks(const std::vector<TrackInfo>& tracks, int insert_at = -1);
     void remove(std::vector<int> indices);
     // Move the given rows (any order, may be non-contiguous) so that they end
     // up contiguous, keeping their relative order, before the row that was at

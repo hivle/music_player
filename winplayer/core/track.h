@@ -17,6 +17,9 @@ struct TrackInfo {
     std::string title;      // empty → display falls back to the file name
     std::string artist;
     std::string album;
+    std::string album_artist;  // empty → artist
+    int year = 0;
+    int disc_no = 0;
     int track_no = 0;
     double duration = 0;    // seconds, 0 = unknown
 
