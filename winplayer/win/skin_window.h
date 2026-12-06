@@ -1,6 +1,6 @@
 #pragma once
 // SkinWindow: base class of every player window. Borderless (no native
-// caption) but keeps the DWM shadow, Win11 rounded corners, taskbar
+// caption) but keeps the DWM shadow, square corners (Win11 rounding off), taskbar
 // minimise/restore animations and the Alt+Space system menu. Renders with an
 // ID2D1HwndRenderTarget in DIPs (Per-Monitor-V2 aware), repaints only on
 // WM_PAINT / invalidate(), owns its widgets, a native tooltip, and a ~30 Hz
@@ -66,8 +66,8 @@ public:
     void set_maximize_widget(Widget* w) { max_widget_ = w; }
     bool has_focus() const { return focused_; }
     bool active() const { return active_; }
-    // Corner radius used for the body (matches DWM rounding on Win11; 0
-    // while maximised).
+    // Corner radius used for the body: 0 (the look is rectangular; DWM
+    // rounding is switched off). Kept for callers that pass it on.
     float corner_radius() const;
 
     // ---- painting ----
@@ -163,7 +163,7 @@ private:
     bool focused_ = false;
     bool internal_size_ = false;   // set_size()/DPI change in progress (fixed-size windows)
     bool rounded_by_dwm_ = false;
-    float corner_radius_ = 8.0f;
+    float corner_radius_ = 0.0f;
     int rgn_w_ = 0, rgn_h_ = 0;   // size the window region was built for (pre-Win11)
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> rt_;
     skin::Canvas canvas_;

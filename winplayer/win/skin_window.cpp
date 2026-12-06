@@ -19,7 +19,7 @@ constexpr UINT_PTR kTimerProbe = 3;
 constexpr DWORD kDwmUseDarkMode = 20;          // DWMWA_USE_IMMERSIVE_DARK_MODE
 constexpr DWORD kDwmCornerPreference = 33;     // DWMWA_WINDOW_CORNER_PREFERENCE
 constexpr DWORD kDwmBorderColor = 34;          // DWMWA_BORDER_COLOR
-constexpr int kDwmRound = 2;                   // DWMWCP_ROUND
+constexpr int kDwmDoNotRound = 1;              // DWMWCP_DONOTROUND
 
 template <class F>
 F get_proc(const wchar_t* module, const char* name) {
@@ -177,20 +177,26 @@ void SkinWindow::apply_frame() {
     DwmExtendFrameIntoClientArea(hwnd_, &m);
     BOOL dark = TRUE;
     DwmSetWindowAttribute(hwnd_, kDwmUseDarkMode, &dark, sizeof(dark));
+    // Square corners everywhere (matte, rectangular look): ask Windows 11 not
+    // to round the frame; the DWM shadow stays. Older systems are square
+    // anyway (no window region needed).
     rounded_by_dwm_ = false;
     if (is_win11()) {
-        int pref = kDwmRound;
-        if (SUCCEEDED(DwmSetWindowAttribute(hwnd_, kDwmCornerPreference, &pref, sizeof(pref)))) {
-            rounded_by_dwm_ = true;
-            COLORREF border = RGB(0x0A, 0x0C, 0x0F);
-            DwmSetWindowAttribute(hwnd_, kDwmBorderColor, &border, sizeof(border));
-        }
+        int pref = kDwmDoNotRound;
+        DwmSetWindowAttribute(hwnd_, kDwmCornerPreference, &pref, sizeof(pref));
+        COLORREF border = RGB(0x0C, 0x0E, 0x10);
+        DwmSetWindowAttribute(hwnd_, kDwmBorderColor, &border, sizeof(border));
     }
-    corner_radius_ = rounded_by_dwm_ ? 8.0f : 5.0f;
+    corner_radius_ = 0.0f;
 }
 
 void SkinWindow::update_region() {
     if (rounded_by_dwm_ || !hwnd_ || IsIconic(hwnd_)) return;
+    if (corner_radius_ <= 0) {   // square window: no region at all
+        if (rgn_w_ != -1) SetWindowRgn(hwnd_, nullptr, TRUE);
+        rgn_w_ = rgn_h_ = -1;
+        return;
+    }
     if (IsZoomed(hwnd_)) {   // square corners while maximised
         if (rgn_w_ != -1) SetWindowRgn(hwnd_, nullptr, TRUE);
         rgn_w_ = rgn_h_ = -1;

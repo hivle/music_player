@@ -42,10 +42,12 @@ if [ ! -f "$PREFIX/lib/libtag.a" ]; then
 fi
 
 echo "== building WinPlayer ($TYPE)"
+STRIP="-s"
+[ "$TYPE" = Release ] || STRIP=""   # keep symbols for winedbg backtraces
 PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" PKG_CONFIG_SYSROOT_DIR= \
 cmake -S "$HERE" -B "$OUT" -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DCMAKE_BUILD_TYPE="$TYPE" \
     -DCMAKE_PREFIX_PATH="$PREFIX" -DWP_BUILD_TESTS=OFF \
     -DCMAKE_CXX_FLAGS="-DTAGLIB_STATIC -I$PREFIX/include" \
-    -DCMAKE_EXE_LINKER_FLAGS="-static -static-libgcc -static-libstdc++ -s" >/dev/null
+    -DCMAKE_EXE_LINKER_FLAGS="-static -static-libgcc -static-libstdc++ $STRIP" >/dev/null
 cmake --build "$OUT" -j"$(nproc)" 2>&1 | grep -Ev "^\[|^$" || true
 test -f "$OUT/WinPlayer.exe" && ls -la "$OUT/WinPlayer.exe"

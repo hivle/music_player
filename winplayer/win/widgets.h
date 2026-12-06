@@ -49,7 +49,7 @@ public:
     // Points for which the widget takes the mouse (else the window treats
     // the point as caption = draggable).
     virtual bool hit_test(float x, float y) const { return skin::contains(rect, x, y); }
-    // Area to repaint when the widget changes (includes glows).
+    // Area to repaint when the widget changes (includes anything drawn outside rect).
     virtual D2D1_RECT_F paint_bounds() const { return skin::inflate(rect, 2, 2); }
 
     virtual void on_mouse_down(float x, float y) {}
@@ -83,10 +83,10 @@ private:
 
 // ---- Button -----------------------------------------------------------------
 enum class ButtonStyle : uint8_t {
-    Round,        // small glossy round (prev / next / stop)
-    RoundLarge,   // chrome play button with accent glow
-    Flat,         // icon/text, background only on hover
-    Text,         // bevelled push button
+    Round,        // rectangular bevelled push button (prev / next / stop); size from rect
+    RoundLarge,   // the same, accent-coloured glyph (play / pause)
+    Flat,         // icon/text, raised bevel on hover, sunken when pressed
+    Text,         // bevelled push button with text
     Tab,          // tab header (checked = active)
 };
 
@@ -114,7 +114,7 @@ public:
     void on_mouse_up(float x, float y, bool inside) override;
 };
 
-// Flat toggle with LED (PL / LRC / EQ / desktop lyrics).
+// Flat toggle with a small square LED (PL / LRC / EQ / desktop lyrics).
 class ToggleButton : public Button {
 public:
     explicit ToggleButton(skin::Icon icon = skin::Icon::None, std::wstring_view text = {},

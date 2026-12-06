@@ -109,17 +109,48 @@ scripts/ build-mingw.sh, test-linux.sh, wine-run.sh
 
 ## Visual design
 
-Palette ("2010 glossy dark", cyan accent):
+Look: **"dark 2010, matte, rectangular"** — a fusion of the old dark skins
+and the current single-window layout. Square corners everywhere (the main
+window too: `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND`, the DWM
+shadow stays). Matte: no gloss overlays, chrome, glows, reflections or drop
+shadows on content. Depth comes only from 1-px bevels like classic 2010
+Windows skins: light top/left edge (white 7-9 %), dark bottom/right edge
+(black 40-50 %); sunken wells invert it. Edges are snapped to device pixels.
 
 | role | colour |
 |---|---|
-| window body | `#2B3139` → `#161A1F` gradient, top gloss white 16 % → 0 |
-| sidebar | `#1B2026`, selected item `#2E7BD6` → `#1A5DB0` gradient |
-| content | `#14181C`, rows alternate white 2 % |
-| play bar | glossy `#323A44` → `#1A1F25`, 1 px highlight top |
-| accent | `#35C2FF`, deep `#1E7FD8` |
-| text | `#E8EEF4` / secondary `#9AA7B4` / disabled `#5A6672` |
+| title bar | `#1C2025` flat, 1 px bottom border `#0C0E10` |
+| sidebar | `#1E2227`, right edge `#0C0E10` |
+| content | `#17191C`, rows alternate white 2 % |
+| play bar | `#2A3037` flat, 1 px top border `#0C0E10` + white 6 % highlight |
+| accent | `#35C2FF` (cyan), deep `#1E7FD8` |
+| text | `#E3E8ED` / secondary `#97A3AF` / disabled `#59636D` |
+| selection | flat `#1F5FA8` fill, white text; hover = white 5 % |
+| dividers | `#0C0E10` + white 4 % hairline (`skin::draw_separator`) |
 | playing row | accent text, semibold, small play glyph |
+
+Components (all in `skin.*`; `skin::palette()` carries the surface colours
+`title_bg`, `sidebar_bg`, `content_bg`, `bar_bg`, `divider`, `face_top/bottom`,
+`sel`, `scroll_thumb`):
+
+* Buttons (`draw_button`, legacy `draw_round_button` forwards to it):
+  rectangular, 1 px border `#0C0E10`, face `#343B43` → `#2D333A`, thin
+  bevel; hover = lighter face + 1 px accent border; pressed and latched
+  (checked) = sunken bevel, content pushed 1 px right/down. Play/pause is the
+  same button, 46×30, with an accent glyph; prev/next 34×26.
+* Flat buttons: transparent; hover = white 5 % + raised bevel, pressed =
+  sunken. Caption buttons: flat rectangles, hover white 8 %, close `#C42B1C`.
+* LCD time box (play bar, 102×22): `#07131C` well with scanlines and a sunken
+  bevel; state glyph (▶ ‖ ■), elapsed in cyan 7-segment digits with unlit
+  "ghost" segments, total small beside it.
+* Seek bar / sliders: 6 / 5 px sunken track, flat accent fill, small
+  rectangular thumb (8 px wide) with a thin bevel and an etched grip line;
+  accent border when hot.
+* Scrollbars: thin, flat rectangular thumb `#3A424B` (lighter on hover).
+* Album art: square, 1 px border black 45 %, no rounding, shadow or gloss.
+* Search box: rectangular sunken well, accent frame while focused.
+* Section labels: small uppercase secondary text + an etched rule.
+* LEDs: small flat squares. Tabs: raised square face with an accent top line.
 
 Fonts: Microsoft YaHei UI (DirectWrite fallback for other scripts), 9 pt UI,
 10 pt lists, album titles 10.5 pt semibold, Now Playing lyrics 14 pt / current
@@ -140,20 +171,20 @@ Layout (DIPs, default window 980×640, min 720×480, resizable + maximisable):
 │  + New        │                                                  │
 │ Scanning 1,204│                                                  │
 ├──────────────┴──────────────────────────────────────────────────┤
-│ [art] Title          (⏮)(▶)(⏭)  1:23 ━━━━━●━━━━━ 4:56  🔊━━ ⟲ ♪ ▣│ 76  play bar
-│       Artist                                                     │
+│ [art] Title             [⏮][ ▶ ][⏭]                 🔊━━▮━ ⟲ │ ♪ ▣│ 76  play bar
+│       Artist      [▶ 1:23 4:56] ━━━━━━━▮━━━━━━━━                 │
 └─────────────────────────────────────────────────────────────────┘
  sidebar 200
 ```
 
-* Album tile: 168 wide, cover 168×168 (radius 6, glossy top highlight,
-  soft shadow), title + artist below; hover → round glossy play button over
-  the cover.
+* Album tile: 168 wide, cover 168×168 (square, 1 px dark border), title +
+  artist below; hover → rectangular play button over the cover.
 * Album header row in lists: 64 tall, cover 52, album title semibold, "artist
   · year · N songs" secondary. Track rows 30 tall: number, title, artist (if it
   differs from the album artist), duration.
-* Play bar: cover 56 (click → Now Playing), title + artist; chrome play button
-  40, prev/next 30; seek bar with times; volume slider 90 + mute; play-mode
-  button; Now Playing toggle; mini mode.
-* Now Playing: cover up to 360 with a faded reflection, lyrics column right.
-* Mini mode: 360×64.
+* Play bar: cover 56 (click → Now Playing), title + artist; rectangular
+  transport (play 46×30, prev/next 34×26); LCD time box + seek bar below;
+  volume slider 90 + mute; play-mode button; Now Playing toggle; mini mode.
+* Now Playing: square cover up to 360 (1 px border, no reflection), lyrics column right.
+* Mini mode: 360×64, styled like the play bar (flat `#2A3037`, bevel,
+  border); rectangular transport 28×24 / 38×28 / 28×24.

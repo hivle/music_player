@@ -25,27 +25,26 @@ namespace {
 using skin::BtnState;
 using skin::Icon;
 
-constexpr float kHeaderH = 48;      // fixed header (Songs / Playlist)
-constexpr float kAlbumPad = 22;     // album header: padding above/below the cover
-constexpr float kAlbumCover = 168;
+constexpr float kHeaderH = 44;      // fixed header (Songs / Playlist)
+constexpr float kAlbumPad = 20;     // album header: padding above/below the cover
+constexpr float kAlbumCover = 160;
 constexpr float kAlbumH = kAlbumPad + kAlbumCover + kAlbumPad;
-constexpr float kGroupH = 64;       // album header row in grouped lists
-constexpr float kGroupCover = 52;
-constexpr float kRowH = 30;
-constexpr float kTopPad = 6;
+constexpr float kGroupH = 62;       // album header row in grouped lists
+constexpr float kGroupCover = 48;
+constexpr float kGroupCoverTop = 8; // group row top → cover
+constexpr float kRowH = 28;
+constexpr float kTopPad = 4;
 constexpr float kBottomPad = 24;
-constexpr float kSide = 24;
-constexpr float kRowL = 14, kRowR = 16;   // row background insets (scrollbar on the right)
-constexpr float kBtnH = 26;
-constexpr float kAlbumBtnH = 30;
-constexpr float kGroupPlay = 30;
-constexpr float kWheelStep = 120;
+constexpr float kSide = 20;
+constexpr float kRowL = 12, kRowR = 14;   // row background insets (scrollbar on the right)
+constexpr float kBtnH = 24;
+constexpr float kAlbumBtnH = 26;
+constexpr float kGroupPlayW = 26, kGroupPlayH = 20;   // rectangular play button over a group cover
+constexpr float kWheelStep = 112;   // 4 rows per notch
 constexpr float kDragEdge = 36;
 
-constexpr uint32_t kContentBg = 0x14181C;
+constexpr uint32_t kHeaderBg = 0x1C2025;   // matte toolbar / album header panel
 constexpr UINT kMsgEndRename = WM_APP + 0x60;   // posted to the rename EDIT itself
-
-D2D1_ROUNDED_RECT rr(const D2D1_RECT_F& r, float radius) { return D2D1_ROUNDED_RECT{r, radius, radius}; }
 
 uint64_t fnv64(std::string_view s, uint64_t h = 1469598103934665603ull) {
     for (unsigned char c : s) {
@@ -55,6 +54,7 @@ uint64_t fnv64(std::string_view s, uint64_t h = 1469598103934665603ull) {
     return h;
 }
 
+// Placeholder tones (light, dark), mixed into a flat matte fill.
 constexpr uint32_t kPlaceholder[][2] = {
     {0x3B6290, 0x1A2A40}, {0x2F706B, 0x153431}, {0x5D4C8E, 0x281F44}, {0x7E3F55, 0x371A25},
     {0x5F6B3B, 0x2A2F18}, {0x4B5664, 0x20262E}, {0x8C5C2F, 0x3B2612}, {0x2E5E86, 0x14283C},
@@ -1006,39 +1006,39 @@ void TrackListView::ensure_layout() {
 
     const gfx::TextStyle bs(gfx::pt(9));
     const wchar_t* play_label = kind_ == ViewKind::Songs ? T(L"Play all", L"播放全部") : T(L"Play", L"播放");
-    const float wplay = 12 + 13 + 6 + gfx::measure_text(play_label, bs).width + 14;
-    const float wshuf = 12 + 13 + 6 + gfx::measure_text(T(L"Shuffle", L"随机播放"), bs).width + 14;
+    const float wplay = std::ceil(10 + 13 + 6 + gfx::measure_text(play_label, bs).width + 12);
+    const float wshuf = std::ceil(10 + 13 + 6 + gfx::measure_text(T(L"Shuffle", L"随机播放"), bs).width + 12);
     if (kind_ == ViewKind::Album) {
         // Content coordinates: buttons aligned with the cover's bottom edge.
-        const float x0 = kSide + kAlbumCover + 28;
+        const float x0 = kSide + kAlbumCover + 24;
         const float y1 = kAlbumPad + kAlbumCover;
-        b_play_ = skin::rect(rect.left + x0, y1 - kAlbumBtnH, rect.left + x0 + wplay + 8, y1);
-        b_shuffle_ = skin::rect(b_play_.right + 8, y1 - kAlbumBtnH, b_play_.right + 8 + wshuf + 4, y1);
+        b_play_ = skin::rect(std::round(rect.left + x0), y1 - kAlbumBtnH, std::round(rect.left + x0) + wplay + 8, y1);
+        b_shuffle_ = skin::rect(b_play_.right + 6, y1 - kAlbumBtnH, b_play_.right + 6 + wshuf + 4, y1);
         b_more_ = {};
         const float maxw = std::max(60.0f, rect.right - kSide - (rect.left + x0));
         const gfx::TextStyle ts = gfx::TextStyle(gfx::pt(20), DWRITE_FONT_WEIGHT_SEMI_BOLD).wrapping();
         const float one = gfx::measure_text(L"Ag", ts, maxw).height;
         album_title_h_ = std::min(gfx::measure_text(title_.empty() ? L" " : title_, ts, maxw).height, one * 2 + 1);
     } else {
-        const float y = rect.top + (kHeaderH - 2 - kBtnH) * 0.5f;
-        float x = rect.right - kSide;
+        const float y = std::round(rect.top + (kHeaderH - 2 - kBtnH) * 0.5f);
+        float x = std::round(rect.right - kSide);
         if (kind_ == ViewKind::Playlist) {
-            b_more_ = skin::rect(x - 30, y, x, y + kBtnH);
-            x = b_more_.left - 8;
+            b_more_ = skin::rect(x - 28, y, x, y + kBtnH);
+            x = b_more_.left - 4;
         } else {
             b_more_ = {};
         }
         b_shuffle_ = skin::rect(x - wshuf, y, x, y + kBtnH);
-        b_play_ = skin::rect(b_shuffle_.left - 6 - wplay, y, b_shuffle_.left - 6, y + kBtnH);
+        b_play_ = skin::rect(b_shuffle_.left - 4 - wplay, y, b_shuffle_.left - 4, y + kBtnH);
         const float avail = b_play_.left - 16 - (rect.left + kSide);
-        const gfx::TextStyle ts(gfx::pt(14), DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        const gfx::TextStyle ts(gfx::pt(13), DWRITE_FONT_WEIGHT_SEMI_BOLD);
         title_w_ = std::max(0.0f, std::min(gfx::measure_text(title_, ts).width + 2, avail * 0.7f));
     }
 
     // Track row columns.
-    x_num_ = rect.left + kSide;
+    x_num_ = std::round(rect.left + kSide);
     x_title_ = x_num_ + kGroupCover + 12;
-    x_right_ = rect.right - kRowR - 12;
+    x_right_ = std::round(rect.right - kRowR - 10);
     x_dur_ = x_right_ - 52;
     const float avail = x_dur_ - 16 - x_title_;
     x_artist_ = x_dur_ - 16 - std::clamp(avail * 0.36f, 110.0f, 260.0f);
@@ -1062,9 +1062,9 @@ bool TrackListView::scroll_thumb(D2D1_RECT_F& track, D2D1_RECT_F& thumb) const {
     const float ms = max_scroll();
     if (ms <= 0) return false;
     const D2D1_RECT_F b = body();
-    track = skin::rect(rect.right - 11, b.top + 4, rect.right - 4, b.bottom - 4);
+    track = skin::rect(rect.right - 10, b.top + 2, rect.right - 3, b.bottom - 2);
     const float th_total = skin::height(track);
-    const float th = std::min(th_total, std::max(28.0f, th_total * page_h() / content_h_));
+    const float th = std::min(th_total, std::max(24.0f, th_total * page_h() / content_h_));
     const float t = track.top + (th_total - th) * std::clamp(offset_ / ms, 0.0f, 1.0f);
     thumb = skin::rect(track.left, t, track.right, t + th);
     return true;
@@ -1088,8 +1088,9 @@ D2D1_RECT_F TrackListView::btn_rect(Part p) const {
 
 D2D1_RECT_F TrackListView::group_play_rect(int g) const {
     const D2D1_RECT_F r = row_rect(groups_[g].row);
-    const float cx = x_num_ + kGroupCover * 0.5f, cy = r.top + 8 + kGroupCover * 0.5f;
-    return skin::rect(cx - kGroupPlay * 0.5f, cy - kGroupPlay * 0.5f, cx + kGroupPlay * 0.5f, cy + kGroupPlay * 0.5f);
+    const float l = x_num_ + std::round((kGroupCover - kGroupPlayW) * 0.5f);
+    const float t = r.top + kGroupCoverTop + std::round((kGroupCover - kGroupPlayH) * 0.5f);
+    return skin::rect(l, t, l + kGroupPlayW, t + kGroupPlayH);
 }
 
 TrackListView::Hit TrackListView::hit(float x, float y) const {
@@ -1125,9 +1126,7 @@ TrackListView::Hit TrackListView::hit(float x, float y) const {
         h.part = Part::Track;
     } else {
         h.part = Part::Group;
-        const D2D1_RECT_F p = group_play_rect(R.index);
-        const float px = (p.left + p.right) * 0.5f, py = (p.top + p.bottom) * 0.5f, rad = kGroupPlay * 0.5f + 1;
-        if ((x - px) * (x - px) + (y - py) * (y - py) <= rad * rad) h.part = Part::GroupPlay;
+        if (skin::contains(skin::inflate(group_play_rect(R.index), 1, 1), x, y)) h.part = Part::GroupPlay;
     }
     return h;
 }
@@ -1156,7 +1155,7 @@ void TrackListView::invalidate_hit(const Hit& h) {
         case Part::Group:
         case Part::GroupPlay:
             if (h.index >= 0 && h.index < static_cast<int>(groups_.size())) {
-                D2D1_RECT_F r = skin::inflate(row_rect(groups_[h.index].row), 0, 14);   // play button glow
+                D2D1_RECT_F r = row_rect(groups_[h.index].row);
                 const D2D1_RECT_F b = body();
                 r.top = std::max(r.top, b.top);
                 r.bottom = std::min(r.bottom, b.bottom);
@@ -1165,7 +1164,7 @@ void TrackListView::invalidate_hit(const Hit& h) {
             break;
         case Part::Play:
         case Part::Shuffle:
-        case Part::More: w->invalidate(skin::inflate(btn_rect(h.part), 3, 3)); break;
+        case Part::More: w->invalidate(skin::inflate(btn_rect(h.part), 2, 2)); break;
         case Part::ScrollThumb:
         case Part::ScrollTrack: {
             D2D1_RECT_F track, thumb;
@@ -1450,7 +1449,7 @@ void TrackListView::paint(ID2D1RenderTarget* rt, const SkinState& s) {
     const D2D1_RECT_F clip = window() ? window()->paint_clip() : rect;
     const D2D1_RECT_F b = body();
     if (clip.top <= b.top && clip.bottom >= b.bottom) covers_pending_ = false;
-    rt->FillRectangle(rect, c.solid(skin::rgb(kContentBg)));
+    rt->FillRectangle(rect, c.solid(skin::palette().content_bg));
 
     if (skin::intersects(b, clip)) {
         rt->PushAxisAlignedClip(b, D2D1_ANTIALIAS_MODE_ALIASED);
@@ -1477,12 +1476,13 @@ void TrackListView::paint(ID2D1RenderTarget* rt, const SkinState& s) {
                 } else {
                     ly = rows_.back().y + row_h(rows_.back());
                 }
-                ly += b.top - offset_;
+                ly = std::round(ly + b.top - offset_);
                 const skin::Palette& p = skin::palette();
                 const float l = rect.left + kRowL, rr2 = rect.right - kRowR;
-                rt->FillRectangle(skin::rect(l + 4, ly - 1, rr2, ly + 1), c.solid(p.accent));
-                rt->FillEllipse(D2D1::Ellipse(D2D1_POINT_2F{l + 4, ly}, 4, 4), c.solid(p.accent));
-                rt->FillEllipse(D2D1::Ellipse(D2D1_POINT_2F{l + 4, ly}, 1.8f, 1.8f), c.solid(skin::rgb(kContentBg)));
+                // 2-px accent bar with square end caps (a classic insertion mark).
+                rt->FillRectangle(skin::rect(l, ly - 1, rr2, ly + 1), c.solid(p.accent));
+                rt->FillRectangle(skin::rect(l, ly - 4, l + 3, ly + 4), c.solid(p.accent));
+                rt->FillRectangle(skin::rect(rr2 - 3, ly - 4, rr2, ly + 4), c.solid(p.accent));
             }
         }
         if (src_.empty()) paint_empty(rt, c);
@@ -1504,14 +1504,15 @@ void TrackListView::paint_button(ID2D1RenderTarget* rt, skin::Canvas& c, Part pa
     const BtnState st = part_state(part);
     const D2D1_COLOR_F fg = skin::draw_text_button(c, r, st, primary);
     D2D1_RECT_F in = r;
-    if (st == BtnState::Pressed) in.top += 1, in.bottom += 1;
-    if (part == Part::More) {   // three dots
-        const float cx = (in.left + in.right) * 0.5f, cy = (in.top + in.bottom) * 0.5f;
-        for (int i = -1; i <= 1; ++i) rt->FillEllipse(D2D1::Ellipse(D2D1_POINT_2F{cx + i * 5.0f, cy}, 1.6f, 1.6f), c.solid(fg));
+    if (st == BtnState::Pressed) in.left += 1, in.right += 1, in.top += 1, in.bottom += 1;
+    if (part == Part::More) {   // three square dots
+        const float cx = std::round((in.left + in.right) * 0.5f), cy = std::round((in.top + in.bottom) * 0.5f);
+        for (int i = -1; i <= 1; ++i)
+            rt->FillRectangle(skin::rect(cx + i * 5.0f - 1, cy - 1, cx + i * 5.0f + 1, cy + 1), c.solid(fg));
         return;
     }
     const float isz = 13;
-    float x = in.left + 12;
+    float x = in.left + 10;
     skin::draw_icon(c, icon, skin::rect(x, in.top, x + isz, in.bottom), fg, isz);
     x += isz + 6;
     gfx::draw_text(rt, label, skin::rect(x, in.top, in.right - 4, in.bottom),
@@ -1520,10 +1521,10 @@ void TrackListView::paint_button(ID2D1RenderTarget* rt, skin::Canvas& c, Part pa
 }
 
 void TrackListView::paint_fixed_header(ID2D1RenderTarget* rt, skin::Canvas& c) {
+    // Matte toolbar: flat fill, 1-px top highlight, divider underneath.
     const D2D1_RECT_F h = skin::rect(rect.left, rect.top, rect.right, rect.top + kHeaderH);
-    rt->FillRectangle(h, c.vgrad(h.top, h.bottom, skin::rgb(0x232930), skin::rgb(0x191D22)));
-    rt->FillRectangle(skin::rect(h.left, h.top, h.right, h.top + kHeaderH * 0.45f),
-                      c.vgrad(h.top, h.top + kHeaderH * 0.45f, skin::white(0.045f), skin::white(0.0f)));
+    rt->FillRectangle(h, c.solid(skin::rgb(kHeaderBg)));
+    rt->FillRectangle(skin::rect(h.left, h.top, h.right, h.top + 1), c.solid(skin::white(0.03f)));
     skin::draw_separator(c, D2D1_POINT_2F{h.left, h.bottom - 2}, D2D1_POINT_2F{h.right, h.bottom - 2});
 
     const skin::Palette& p = skin::palette();
@@ -1531,17 +1532,17 @@ void TrackListView::paint_fixed_header(ID2D1RenderTarget* rt, skin::Canvas& c) {
     const float x = rect.left + kSide;
     const D2D1_RECT_F title_box = skin::rect(x, h.top, x + title_w_, h.bottom - 2);
     if (!edit_)
-        gfx::draw_text(rt, title_, title_box, gfx::TextStyle(gfx::pt(14), DWRITE_FONT_WEIGHT_SEMI_BOLD), c.solid(p.text));
+        gfx::draw_text(rt, title_, title_box, gfx::TextStyle(gfx::pt(13), DWRITE_FONT_WEIGHT_SEMI_BOLD), c.solid(p.text));
     const float limit = (src_.empty() && kind_ != ViewKind::Playlist ? rect.right - kSide : b_play_.left - 10);
-    if (kind_ == ViewKind::Songs) {   // count pill, like the albums page
-        const gfx::TextStyle cs = gfx::TextStyle(gfx::pt(8.5f), DWRITE_FONT_WEIGHT_SEMI_BOLD).center();
-        const float cw = std::max(22.0f, gfx::measure_text(count_text_, cs).width + 14);
-        const float cy = (h.top + h.bottom - 2) * 0.5f + 1;
-        const D2D1_RECT_F pill = skin::rect(title_box.right + 10, cy - 9, title_box.right + 10 + cw, cy + 9);
-        if (pill.right < limit) {
-            rt->FillRoundedRectangle(rr(pill, 9), c.solid(skin::black(0.35f)));
-            rt->DrawRoundedRectangle(rr(skin::inflate(pill, -0.5f, -0.5f), 8.5f), c.solid(skin::white(0.07f)), 1.0f);
-            gfx::draw_text(rt, count_text_, pill, cs, c.solid(searching ? p.accent : p.text2));
+    if (kind_ == ViewKind::Songs) {   // count in a small sunken box, like the albums page
+        const gfx::TextStyle cs = gfx::TextStyle(gfx::pt(8), DWRITE_FONT_WEIGHT_SEMI_BOLD).center();
+        const float cw = std::ceil(std::max(22.0f, gfx::measure_text(count_text_, cs).width + 12));
+        const float cy = std::round((h.top + h.bottom - 2) * 0.5f);
+        const float bx = std::round(title_box.right + 8);
+        const D2D1_RECT_F box = skin::rect(bx, cy - 8, bx + cw, cy + 8);
+        if (box.right < limit) {
+            skin::draw_sunken(c, box, skin::rgb(0x121417));
+            gfx::draw_text(rt, count_text_, box, cs, c.solid(searching ? p.accent : p.text2));
         }
     } else if (!edit_ && !meta_text_.empty()) {
         const float mx = title_box.right + 12;
@@ -1557,9 +1558,11 @@ void TrackListView::paint_fixed_header(ID2D1RenderTarget* rt, skin::Canvas& c) {
     if (kind_ == ViewKind::Playlist && playlist_index() >= 0) paint_button(rt, c, Part::More, Icon::None, nullptr, false);
 }
 
-void TrackListView::paint_cover(ID2D1RenderTarget* rt, skin::Canvas& c, const D2D1_RECT_F& r, const std::string& path,
-                                float radius, uint32_t hue, const std::wstring& letter, bool gloss) {
+void TrackListView::paint_cover(ID2D1RenderTarget* rt, skin::Canvas& c, const D2D1_RECT_F& r0, const std::string& path,
+                                float /*radius*/, uint32_t hue, const std::wstring& letter, bool /*gloss*/) {
+    // Square art, 1-px dark frame just outside it; no rounding, gloss or shadow.
     App& app = App::get();
+    const D2D1_RECT_F r = skin::snap_rect(c, r0);
     const float size = skin::width(r);
     const float px = size * (window() ? window()->scale() : 1.0f);
     ID2D1Bitmap* bmp = path.empty() ? nullptr : app.covers().get(rt, path, px);
@@ -1578,57 +1581,44 @@ void TrackListView::paint_cover(ID2D1RenderTarget* rt, skin::Canvas& c, const D2
         cover_brush_->SetTransform(D2D1::Matrix3x2F::Scale(k, k) *
                                    D2D1::Matrix3x2F::Translation(r.left + (size - bs.width * k) * 0.5f,
                                                                  r.top + (size - bs.height * k) * 0.5f));
-        rt->FillRoundedRectangle(rr(r, radius), cover_brush_.Get());
+        rt->FillRectangle(r, cover_brush_.Get());
     } else {
         if (!path.empty()) {
             const CoverCache::State cs = app.covers().state(path, px);
             if (cs == CoverCache::State::Pending || cs == CoverCache::State::Unknown) covers_pending_ = true;
         }
         const uint32_t* g = kPlaceholder[hue % kPlaceholderCount];
-        const D2D1_GRADIENT_STOP stops[2] = {{0.0f, skin::rgb(g[0])}, {1.0f, skin::rgb(g[1])}};
-        rt->FillRoundedRectangle(rr(r, radius),
-                                 c.linear(D2D1_POINT_2F{r.left, r.top}, D2D1_POINT_2F{r.right, r.bottom}, stops, 2));
+        rt->FillRectangle(r, c.vgrad(r.top, r.bottom, skin::mix(skin::rgb(g[0]), skin::rgb(g[1]), 0.35f),
+                                     skin::mix(skin::rgb(g[0]), skin::rgb(g[1]), 0.60f)));
         gfx::draw_text(rt, letter, skin::rect(r.left, r.top - size * 0.03f, r.right, r.bottom - size * 0.03f),
                        gfx::TextStyle(size * 0.40f, DWRITE_FONT_WEIGHT_SEMI_BOLD).center().no_ellipsis(),
                        c.solid(skin::white(0.32f)));
     }
-    if (gloss) {
-        const float gh = size * 0.42f;
-        rt->FillRoundedRectangle(rr(skin::rect(r.left, r.top, r.right, r.top + gh), radius),
-                                 c.vgrad(r.top, r.top + gh, skin::white(0.14f), skin::white(0.0f)));
-    }
-    rt->DrawRoundedRectangle(rr(skin::inflate(r, -0.5f, -0.5f), radius - 0.5f), c.solid(skin::white(0.10f)), 1.0f);
-    rt->DrawRoundedRectangle(rr(skin::inflate(r, 0.5f, 0.5f), radius + 0.5f), c.solid(skin::black(0.55f)), 1.0f);
+    skin::draw_frame(c, skin::inflate(r, 1, 1), skin::black(0.45f));
 }
 
 void TrackListView::paint_album_header(ID2D1RenderTarget* rt, skin::Canvas& c, float top) {
     const skin::Palette& p = skin::palette();
     App& app = App::get();
+    top = std::round(top);
     const D2D1_RECT_F area = skin::rect(rect.left, top, rect.right, top + kAlbumH);
-    // Wash tinted from the cover's average colour (when known).
+    // Flat panel, faintly tinted from the cover's average colour (when known).
+    D2D1_COLOR_F bg = skin::rgb(kHeaderBg);
     if (!album_cover_.empty()) {
         const int64_t avg = app.covers().average_color(album_cover_);
-        if (avg >= 0) {
-            const D2D1_COLOR_F tint = skin::rgb(static_cast<uint32_t>(avg));
-            rt->FillRectangle(area, c.vgrad(area.top, area.bottom, skin::alpha(tint, 0.30f), skin::alpha(tint, 0.0f)));
-        }
+        if (avg >= 0) bg = skin::mix(bg, skin::rgb(static_cast<uint32_t>(avg)), 0.08f);
     }
-    rt->FillRectangle(skin::rect(area.left, area.top, area.right, area.top + 60),
-                      c.vgrad(area.top, area.top + 60, skin::white(0.035f), skin::white(0.0f)));
+    rt->FillRectangle(area, c.solid(bg));
+    skin::draw_separator(c, D2D1_POINT_2F{area.left, area.bottom - 2}, D2D1_POINT_2F{area.right, area.bottom - 2});
     if (album_ < 0) return;
 
-    const D2D1_RECT_F cv = skin::rect_xywh(rect.left + kSide, top + kAlbumPad, kAlbumCover, kAlbumCover);
-    for (int i = 5; i >= 1; --i) {   // soft shadow
-        const float d = i * 1.8f, dy = 3.0f + i * 0.8f;
-        rt->FillRoundedRectangle(rr(skin::rect(cv.left - d, cv.top - d + dy, cv.right + d, cv.bottom + d + dy), 6 + d),
-                                 c.solid(skin::black(0.08f)));
-    }
-    paint_cover(rt, c, cv, album_cover_, 6, album_hue_, album_letter_, true);
+    const D2D1_RECT_F cv = skin::rect_xywh(std::round(rect.left + kSide), top + kAlbumPad, kAlbumCover, kAlbumCover);
+    paint_cover(rt, c, cv, album_cover_, 0, album_hue_, album_letter_, false);
 
-    const float x = cv.right + 28, xr = rect.right - kSide;
-    float y = cv.top + 10;
+    const float x = cv.right + 24, xr = rect.right - kSide;
+    float y = cv.top + 6;
     gfx::draw_text(rt, T(L"ALBUM", L"专辑"), skin::rect(x, y, xr, y + 16),
-                   gfx::TextStyle(gfx::pt(8), DWRITE_FONT_WEIGHT_SEMI_BOLD), c.solid(skin::alpha(p.accent, 0.9f)));
+                   gfx::TextStyle(gfx::pt(7.5f), DWRITE_FONT_WEIGHT_SEMI_BOLD), c.solid(p.text2));
     y += 20;
     gfx::draw_text(rt, title_, skin::rect(x, y, xr, y + album_title_h_),
                    gfx::TextStyle(gfx::pt(20), DWRITE_FONT_WEIGHT_SEMI_BOLD).wrapping().top(), c.solid(p.text));
@@ -1646,34 +1636,29 @@ void TrackListView::paint_group(ID2D1RenderTarget* rt, skin::Canvas& c, int gi, 
     ensure_group_text(g);
     const skin::Palette& p = skin::palette();
     const bool hot = (hover_.part == Part::Group || hover_.part == Part::GroupPlay) && hover_.index == gi;
-    if (gi > 0)
-        rt->FillRectangle(skin::rect(rect.left + kSide, r.top + 2, rect.right - kSide - 4, r.top + 3),
-                          c.solid(skin::white(0.05f)));
-    if (hot)
-        rt->FillRoundedRectangle(rr(skin::rect(rect.left + kRowL, r.top + 5, rect.right - kRowR, r.bottom - 1), 4),
-                                 c.solid(skin::white(0.035f)));
-    const D2D1_RECT_F cv = skin::rect_xywh(x_num_, r.top + 8, kGroupCover, kGroupCover);
-    rt->FillRoundedRectangle(rr(skin::rect(cv.left - 1, cv.top + 1, cv.right + 1, cv.bottom + 3), 5),
-                             c.solid(skin::black(0.30f)));
+    if (gi > 0)   // divider between albums
+        skin::draw_separator(c, D2D1_POINT_2F{rect.left + kRowL, r.top + 1}, D2D1_POINT_2F{rect.right - kRowR, r.top + 1});
+    if (hot) rt->FillRectangle(skin::rect(rect.left + kRowL, r.top + 3, rect.right - kRowR, r.bottom - 1), c.solid(p.hover));
+    const D2D1_RECT_F cv = skin::rect_xywh(x_num_, r.top + kGroupCoverTop, kGroupCover, kGroupCover);
     std::string none;
     const auto& albums = App::get().library().albums();
     const std::string* path = &none;
     if (g.album >= 0 && g.album < static_cast<int>(albums.size())) path = &albums[g.album].cover_path;
     else if (const TrackInfo* t = track(g.first)) path = &t->path;
-    paint_cover(rt, c, cv, *path, 4, g.hue, g.letter, true);
+    paint_cover(rt, c, cv, *path, 0, g.hue, g.letter, false);
     if (hot) {
         const D2D1_RECT_F pr = group_play_rect(gi);
-        const D2D1_COLOR_F fg = skin::draw_round_button(c, pr, part_state(Part::GroupPlay, gi), true);
-        const float isz = kGroupPlay * 0.46f;
-        skin::draw_icon(c, Icon::Play, skin::rect(pr.left + isz * 0.08f, pr.top, pr.right + isz * 0.08f, pr.bottom), fg,
-                        isz);
+        const BtnState ps = part_state(Part::GroupPlay, gi);
+        const D2D1_COLOR_F fg = skin::draw_button(c, pr, ps, false, true);
+        const float off = ps == BtnState::Pressed ? 1.0f : 0.0f;
+        skin::draw_icon(c, Icon::Play, skin::rect(pr.left + 1 + off, pr.top + off, pr.right + 1 + off, pr.bottom + off), fg, 10);
     }
     const float x = x_title_, xr = rect.right - kSide - 8;
     const bool link = g.album >= 0 && kind_ != ViewKind::Album;
-    gfx::draw_text(rt, g.title, skin::rect(x, r.top + 13, xr, r.top + 34),
-                   gfx::TextStyle(gfx::pt(10.5f), DWRITE_FONT_WEIGHT_SEMI_BOLD),
+    gfx::draw_text(rt, g.title, skin::rect(x, r.top + 13, xr, r.top + 33),
+                   gfx::TextStyle(gfx::pt(10), DWRITE_FONT_WEIGHT_SEMI_BOLD),
                    c.solid(hot && link ? skin::white(1) : p.text));
-    gfx::draw_text(rt, g.sub, skin::rect(x, r.top + 35, xr, r.top + 53), gfx::TextStyle(gfx::pt(9)), c.solid(p.text2));
+    gfx::draw_text(rt, g.sub, skin::rect(x, r.top + 33, xr, r.top + 51), gfx::TextStyle(gfx::pt(8.5f)), c.solid(p.text2));
 }
 
 void TrackListView::paint_track(ID2D1RenderTarget* rt, skin::Canvas& c, int vis, const D2D1_RECT_F& r) {
@@ -1762,14 +1747,19 @@ void TrackListView::paint_empty(ID2D1RenderTarget* rt, skin::Canvas& c) {
         line1 = T(L"No songs yet", L"还没有歌曲");
         line2 = T(L"Add a music folder from the settings menu.", L"请在设置菜单中添加音乐文件夹。");
     }
-    if (!(kind_ == ViewKind::Album && album_ >= 0)) {   // disc emblem
-        const float er = 28;
-        const D2D1_POINT_2F e{cx, cy - 58};
-        rt->FillEllipse(D2D1::Ellipse(e, er, er), c.vgrad(e.y - er, e.y + er, skin::rgb(0x2A3139), skin::rgb(0x171B20)));
-        rt->DrawEllipse(D2D1::Ellipse(e, er - 0.5f, er - 0.5f), c.solid(skin::white(0.08f)), 1.0f);
-        rt->DrawEllipse(D2D1::Ellipse(e, er * 0.62f, er * 0.62f), c.solid(skin::white(0.05f)), 1.0f);
-        rt->FillEllipse(D2D1::Ellipse(e, 6, 6), c.solid(skin::alpha(p.accent, 0.8f)));
-        rt->FillEllipse(D2D1::Ellipse(e, 2.2f, 2.2f), c.solid(skin::rgb(kContentBg)));
+    if (!(kind_ == ViewKind::Album && album_ >= 0)) {   // emblem: square sleeve with a flat disc
+        const float es = 52;
+        const float sl = std::round(cx - es * 0.5f - 12), st = std::round(cy - 58 - es * 0.5f);
+        const D2D1_RECT_F sleeve = skin::rect(sl, st, sl + es, st + es);
+        const D2D1_POINT_2F e{sleeve.right + 2, (sleeve.top + sleeve.bottom) * 0.5f};
+        const float er = es * 0.5f - 4;
+        rt->FillEllipse(D2D1::Ellipse(e, er, er), c.solid(skin::rgb(0x0F1113)));
+        rt->DrawEllipse(D2D1::Ellipse(e, er * 0.72f, er * 0.72f), c.solid(skin::white(0.07f)), 1.0f);
+        rt->DrawEllipse(D2D1::Ellipse(e, er - 0.5f, er - 0.5f), c.solid(skin::white(0.06f)), 1.0f);
+        rt->FillEllipse(D2D1::Ellipse(e, 5, 5), c.solid(p.accent_deep));
+        rt->FillRectangle(sleeve, c.solid(skin::rgb(0x262B31)));
+        skin::draw_bevel(c, sleeve, true);
+        skin::draw_frame(c, skin::inflate(sleeve, 1, 1), p.divider);
     }
     gfx::draw_text(rt, line1, skin::rect(b.left + 16, cy - 22, b.right - 16, cy + 2),
                    gfx::TextStyle(gfx::pt(12), DWRITE_FONT_WEIGHT_SEMI_BOLD).center(), c.solid(p.text));

@@ -38,16 +38,17 @@ constexpr float kPlRowH = 32;   // sidebar playlist rows
 constexpr UINT_PTR kTimerSearch = 0x100;
 constexpr UINT kMsgRenameEnd = WM_APP + 0x40;   // wParam: 1 = commit, 0 = cancel
 
-constexpr COLORREF kSearchBg = RGB(0x10, 0x13, 0x18);
+// Native EDIT colours: must match the sunken wells painted behind them.
+constexpr COLORREF kSearchBg = RGB(0x10, 0x13, 0x17);
 constexpr COLORREF kRenameBg = RGB(0x0E, 0x11, 0x15);
-constexpr COLORREF kEditText = RGB(0xE8, 0xEE, 0xF4);
+constexpr COLORREF kEditText = RGB(0xE3, 0xE8, 0xED);
+const D2D1_COLOR_F kSearchFill = skin::rgb(0x101317);
+const D2D1_COLOR_F kRenameFill = skin::rgb(0x0E1115);
 
-const D2D1_COLOR_F kSidebarBg = skin::rgb(0x1B2026);
-const D2D1_COLOR_F kContentBg = skin::rgb(0x14181C);
+// LCD time box in the play bar (DIPs).
+constexpr float kLcdW = 102, kLcdH = 22;
 
 D2D1_POINT_2F P(float x, float y) { return D2D1_POINT_2F{x, y}; }
-
-D2D1_ROUNDED_RECT RR(const D2D1_RECT_F& r, float rad) { return D2D1_ROUNDED_RECT{r, rad, rad}; }
 
 std::wstring W(const std::string& s) { return text::widen(s); }
 
@@ -199,22 +200,19 @@ void draw_glyph(skin::Canvas& c, Glyph g, const D2D1_RECT_F& r, const D2D1_COLOR
     rt->SetTransform(old);
 }
 
-// Placeholder for a missing cover: a vinyl disc on a dark tile.
-void draw_disc(skin::Canvas& c, const D2D1_RECT_F& r, float radius) {
+// Placeholder for a missing cover: a vinyl disc on a square dark tile.
+void draw_disc(skin::Canvas& c, const D2D1_RECT_F& r) {
     ID2D1RenderTarget* rt = c.rt();
     const skin::Palette& p = skin::palette();
-    rt->FillRoundedRectangle(RR(r, radius), c.vgrad(r.top, r.bottom, skin::rgb(0x2A313A), skin::rgb(0x181C21)));
+    rt->FillRectangle(r, c.vgrad(r.top, r.bottom, skin::rgb(0x2A3037), skin::rgb(0x1E2227)));
     const float cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f;
     const float R = std::min(skin::width(r), skin::height(r)) * 0.38f;
     rt->FillEllipse(D2D1::Ellipse(P(cx, cy), R, R), c.solid(skin::rgb(0x0C0E11)));
     rt->DrawEllipse(D2D1::Ellipse(P(cx, cy), R * 0.80f, R * 0.80f), c.solid(skin::white(0.06f)), 1.0f);
     rt->DrawEllipse(D2D1::Ellipse(P(cx, cy), R * 0.62f, R * 0.62f), c.solid(skin::white(0.05f)), 1.0f);
-    rt->FillEllipse(D2D1::Ellipse(P(cx, cy), R * 0.36f, R * 0.36f),
-                    c.vgrad(cy - R * 0.36f, cy + R * 0.36f, p.accent, p.accent_deep));
+    rt->FillEllipse(D2D1::Ellipse(P(cx, cy), R * 0.36f, R * 0.36f), c.solid(p.accent_deep));
     rt->FillEllipse(D2D1::Ellipse(P(cx, cy), R * 0.08f, R * 0.08f), c.solid(skin::rgb(0x0C0E11)));
-    // Sheen.
-    rt->FillEllipse(D2D1::Ellipse(P(cx - R * 0.25f, cy - R * 0.3f), R * 0.55f, R * 0.3f), c.solid(skin::white(0.035f)));
-    rt->DrawRoundedRectangle(RR(skin::inflate(r, -0.5f, -0.5f), radius), c.solid(skin::white(0.07f)), 1.0f);
+    skin::draw_frame(c, r, skin::black(0.45f));
 }
 
 // ---- widgets ------------------------------------------------------------------------
@@ -237,10 +235,11 @@ public:
         const BtnState st = state();
         D2D1_COLOR_F fg;
         if (caption) {
+            // Flat rectangles: hover white 8 %, close hover red.
             if (st == BtnState::Hover || st == BtnState::Pressed) {
-                D2D1_COLOR_F bg = danger ? skin::rgb(0xC42B1C) : skin::white(0.09f);
-                if (st == BtnState::Pressed) bg = danger ? skin::rgb(0x9E2216) : skin::white(0.05f);
-                rt->FillRectangle(rect, c.solid(bg));
+                D2D1_COLOR_F bg = danger ? skin::rgb(0xC42B1C) : skin::white(0.08f);
+                if (st == BtnState::Pressed) bg = danger ? skin::rgb(0x9E2216) : skin::white(0.04f);
+                rt->FillRectangle(skin::snap_rect(c, rect), c.solid(bg));
             }
             fg = st == BtnState::Normal ? (s.active ? p.text2 : p.text_disabled) : skin::white(1);
             if (checked) fg = p.accent;
@@ -248,10 +247,7 @@ public:
             fg = skin::draw_flat_button(c, rect, st, checked);
         }
         D2D1_RECT_F r = rect;
-        if (st == BtnState::Pressed && !caption) {
-            r.top += 0.5f;
-            r.bottom += 0.5f;
-        }
+        if (st == BtnState::Pressed && !caption) r = skin::rect(r.left + 1, r.top + 1, r.right + 1, r.bottom + 1);
         const float isz = icon_size > 0 ? icon_size : std::min(16.0f, std::min(skin::width(r), skin::height(r)) - 4);
         if (glyph >= 0)
             draw_glyph(c, static_cast<Glyph>(glyph), r, fg, isz);
@@ -269,17 +265,12 @@ public:
     void paint(ID2D1RenderTarget* rt, const SkinState& s) override {
         skin::Canvas& c = s.canvas;
         const skin::Palette& p = skin::palette();
-        const float rad = skin::height(rect) * 0.5f;
-        // Bevel: light line below, recessed fill, inner top shadow.
-        rt->FillRoundedRectangle(RR(skin::rect(rect.left, rect.top + 1, rect.right, rect.bottom + 1), rad),
-                                 c.solid(skin::white(0.07f)));
-        rt->FillRoundedRectangle(RR(rect, rad), c.solid(skin::rgb(0x101318)));
-        rt->FillRoundedRectangle(RR(skin::rect(rect.left, rect.top, rect.right, rect.top + 6), rad),
-                                 c.vgrad(rect.top, rect.top + 6, skin::black(0.45f), skin::black(0)));
-        const D2D1_COLOR_F border = focused ? skin::alpha(p.accent, 0.85f)
-                                    : hovered ? skin::white(0.16f)
-                                              : skin::black(0.6f);
-        rt->DrawRoundedRectangle(RR(skin::inflate(rect, -0.5f, -0.5f), rad - 0.5f), c.solid(border), 1.0f);
+        // Rectangular sunken well; accent frame while focused.
+        skin::draw_sunken(c, rect, kSearchFill);
+        if (focused)
+            skin::draw_frame(c, rect, skin::alpha(p.accent, 0.85f));
+        else if (hovered)
+            skin::draw_frame(c, rect, skin::white(0.14f));
         skin::draw_icon(c, Icon::Search, skin::rect(rect.left + 9, rect.top, rect.left + 25, rect.bottom),
                         focused ? p.accent : p.text2, 13);
     }
@@ -295,11 +286,7 @@ public:
     bool clickable = true;
     void paint(ID2D1RenderTarget* rt, const SkinState& s) override {
         skin::Canvas& c = s.canvas;
-        const float rad = 4;
         const TrackInfo* t = app().now_playing();
-        // Soft drop shadow.
-        rt->FillRoundedRectangle(RR(skin::rect(rect.left, rect.top + 1.5f, rect.right, rect.bottom + 1.5f), rad),
-                                 c.solid(skin::black(0.35f)));
         ID2D1Bitmap* bmp = nullptr;
         if (t) {
             float dx = 96, dy = 96;
@@ -320,22 +307,19 @@ public:
                 const float sx = skin::width(rect) / std::max(1.0f, bs.width);
                 const float sy = skin::height(rect) / std::max(1.0f, bs.height);
                 brush_->SetTransform(D2D1::Matrix3x2F::Scale(sx, sy) * D2D1::Matrix3x2F::Translation(rect.left, rect.top));
-                rt->FillRoundedRectangle(RR(rect, rad), brush_.Get());
-                // Glossy top highlight + hairline border.
-                rt->FillRoundedRectangle(RR(skin::rect(rect.left, rect.top, rect.right, rect.top + skin::height(rect) * 0.45f), rad),
-                                         c.vgrad(rect.top, rect.top + skin::height(rect) * 0.45f, skin::white(0.14f),
-                                                 skin::white(0.0f)));
-                rt->DrawRoundedRectangle(RR(skin::inflate(rect, -0.5f, -0.5f), rad), c.solid(skin::white(0.10f)), 1.0f);
+                // Square, matte: just the picture and a 1-px dark border.
+                rt->FillRectangle(rect, brush_.Get());
             }
         } else {
-            draw_disc(c, rect, rad);
+            draw_disc(c, rect);
         }
         if (clickable && hovered && t) {
-            rt->FillRoundedRectangle(RR(rect, rad), c.solid(skin::black(pressed ? 0.55f : 0.42f)));
+            rt->FillRectangle(rect, c.solid(skin::black(pressed ? 0.55f : 0.42f)));
             draw_glyph(c, Glyph::Expand, rect, skin::white(0.95f), 18);
         }
+        skin::draw_frame(c, rect, skin::black(0.45f));
     }
-    D2D1_RECT_F paint_bounds() const override { return skin::inflate(rect, 1, 3); }
+    D2D1_RECT_F paint_bounds() const override { return skin::inflate(rect, 1, 1); }
     bool hit_test(float x, float y) const override { return clickable && skin::contains(rect, x, y); }
     void on_mouse_up(float, float, bool inside) override {
         if (inside && on_click) on_click();
@@ -404,7 +388,7 @@ struct MainWindow::Impl {
     ID2D1RenderTarget* last_rt = nullptr;
 
     // ---- geometry ----
-    D2D1_RECT_F time_l, time_r;   // elapsed / total text boxes
+    D2D1_RECT_F lcd{0, 0, 0, 0};   // LCD time box (elapsed, total, state glyph)
 
     void build();
     void refresh_texts();
@@ -415,6 +399,7 @@ struct MainWindow::Impl {
     void update_time(bool force);
     void update_animation();
     void on_event(AppEvent e);
+    void paint_lcd(skin::Canvas& c);
 
     void create_fonts(UINT dpi);
     void layout_search();
@@ -496,17 +481,15 @@ public:
         skin::Canvas& c = s.canvas;
         const skin::Palette& p = skin::palette();
         const D2D1_RECT_F& clip = window()->paint_clip();
-        rt->FillRectangle(rect, c.solid(kSidebarBg));
-        // Right edge: dark line + faint highlight.
-        rt->FillRectangle(skin::rect(rect.right - 1, rect.top, rect.right, rect.bottom), c.solid(skin::black(0.45f)));
+        rt->FillRectangle(rect, c.solid(p.sidebar_bg));
+        // Right edge: 1-px divider.
+        rt->FillRectangle(skin::snap_rect(c, skin::rect(rect.right - 1, rect.top, rect.right, rect.bottom)),
+                          c.solid(p.divider));
 
-        const gfx::TextStyle hdr = gfx::TextStyle(gfx::pt(8)).bold(DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        gfx::draw_text(rt, T(L"LIBRARY", L"音乐库"), skin::rect(rect.left + 20, hdr1_, rect.right - 12, hdr1_ + 26), hdr,
-                       c.solid(p.text_disabled));
+        draw_header(c, T(L"LIBRARY", L"音乐库"), hdr1_);
         draw_item(c, kIdAlbums, T(L"Albums", L"专辑"), clip);
         draw_item(c, kIdSongs, T(L"Songs", L"歌曲"), clip);
-        gfx::draw_text(rt, T(L"PLAYLISTS", L"歌单"), skin::rect(rect.left + 20, hdr2_, rect.right - 12, hdr2_ + 26), hdr,
-                       c.solid(p.text_disabled));
+        draw_header(c, T(L"PLAYLISTS", L"歌单"), hdr2_);
 
         // Playlist rows (clipped to the list region).
         if (list_h_ > 0) {
@@ -536,7 +519,9 @@ public:
             std::wstring st = T(L"Scanning… ", L"正在扫描… ");
             st += group_digits(pr.files_done);
             const D2D1_RECT_F sr = status_rect();
-            rt->FillEllipse(D2D1::Ellipse(P(sr.left + 3, (sr.top + sr.bottom) * 0.5f), 3, 3), c.solid(p.accent));
+            const float my = std::round((sr.top + sr.bottom) * 0.5f);
+            rt->FillRectangle(skin::rect(sr.left, my - 3, sr.left + 6, my + 3), c.solid(p.accent));
+            skin::draw_frame(c, skin::rect(sr.left, my - 3, sr.left + 6, my + 3), skin::black(0.4f));
             gfx::draw_text(rt, st, skin::rect(sr.left + 12, sr.top, sr.right, sr.bottom), gfx::TextStyle(gfx::pt(8.5f)),
                            c.solid(p.text2));
         }
@@ -714,6 +699,18 @@ private:
         }
     }
 
+    // Section label: small uppercase secondary text followed by an etched rule.
+    void draw_header(skin::Canvas& c, const wchar_t* label, float y) {
+        ID2D1RenderTarget* rt = c.rt();
+        const skin::Palette& p = skin::palette();
+        const D2D1_RECT_F r = skin::rect(rect.left + 18, y, rect.right - 12, y + 26);
+        const gfx::TextStyle hdr = gfx::TextStyle(gfx::pt(7.5f)).bold(DWRITE_FONT_WEIGHT_BOLD);
+        gfx::draw_text(rt, label, r, hdr, c.solid(p.text2));
+        const float tw = gfx::measure_text(label, hdr).width;
+        const float ly = std::round((r.top + r.bottom) * 0.5f);
+        if (r.left + tw + 8 < r.right) skin::draw_separator(c, P(r.left + tw + 8, ly), P(r.right, ly));
+    }
+
     void draw_item(skin::Canvas& c, int id, const wchar_t* label, const D2D1_RECT_F& clip) {
         const D2D1_RECT_F r = item_rect(id);
         if (!skin::intersects(skin::inflate(r, 1, 1), clip)) return;
@@ -722,13 +719,10 @@ private:
         const bool sel = id == selected_;
         const bool hov = id == hover_;
         const D2D1_RECT_F b = skin::inflate(r, 0, -1);
-        if (sel) {
-            rt->FillRoundedRectangle(RR(b, 4), c.vgrad(b.top, b.bottom, p.sel_top, p.sel_bottom));
-            rt->DrawRoundedRectangle(RR(skin::inflate(b, -0.5f, -0.5f), 3.5f), c.solid(skin::white(0.14f)), 1.0f);
-            rt->FillRectangle(skin::rect(b.left + 3, b.bottom - 1, b.right - 3, b.bottom), c.solid(skin::black(0.25f)));
-        } else if (hov) {
-            rt->FillRoundedRectangle(RR(b, 4), c.solid(skin::white(0.06f)));
-        }
+        if (sel)   // flat selection, square corners
+            rt->FillRectangle(b, c.solid(p.sel));
+        else if (hov)
+            rt->FillRectangle(b, c.solid(p.hover));
         const D2D1_COLOR_F fg = sel ? skin::white(1) : hov ? p.text : (id == kIdNew ? p.text2 : p.text);
         const D2D1_COLOR_F ic = sel ? skin::white(1) : (id == kIdNew ? p.text2 : (hov ? p.text : p.text2));
         const D2D1_RECT_F icon_r = skin::rect(r.left + 10, r.top, r.left + 26, r.bottom);
@@ -916,7 +910,7 @@ void MainWindow::Impl::build() {
         const std::wstring e = W(text::format_time(p * app().duration()));
         if (e != elapsed) {
             elapsed = e;
-            w->invalidate(time_l);
+            w->invalidate(lcd);
         }
     };
     seek->on_seek = [this](float p) {
@@ -1033,6 +1027,7 @@ void MainWindow::Impl::update_state() {
     play->set_tooltip(playing ? T(L"Pause", L"暂停") : T(L"Play", L"播放"));
     title->set_active(playing);
     artist->set_active(playing);
+    w->invalidate(lcd);   // state glyph
     sidebar->playing_changed();
     update_animation();
 }
@@ -1088,15 +1083,38 @@ void MainWindow::Impl::update_time(bool force) {
         previewing = false;
         shown_sec = s;
         elapsed = W(text::format_time(pos));
-        w->invalidate(time_l);
+        w->invalidate(lcd);
         seek->set_value(dur > 0 ? static_cast<float>(std::clamp(pos / dur, 0.0, 1.0)) : 0.0f);
     }
     if (force || d != shown_total) {
         shown_total = d;
         total = W(text::format_time(dur));
-        w->invalidate(time_r);
+        w->invalidate(lcd);
         seek->set_enabled(app().now_playing() && dur > 0);
     }
+}
+
+// Retro LCD: state glyph, elapsed time in 7-segment digits, total small.
+void MainWindow::Impl::paint_lcd(skin::Canvas& c) {
+    const skin::Palette& p = skin::palette();
+    skin::draw_lcd(c, lcd);
+    const bool on = seek->enabled;
+    const D2D1_COLOR_F lit = on ? p.lcd_lit : skin::alpha(p.lcd_lit, 0.40f);
+    const float cy = (lcd.top + lcd.bottom) * 0.5f;
+    // Status indicator like a CD player: playing ▶, paused ‖, stopped ■.
+    Icon st = Icon::Stop;
+    if (app().now_playing() && app().state() != PlayState::Stopped)
+        st = app().state() == PlayState::Playing ? Icon::Play : Icon::Pause;
+    skin::draw_icon(c, st, skin::rect(lcd.left + 6, cy - 4, lcd.left + 14, cy + 4), lit, 8);
+    const float dh = std::round(skin::height(lcd) - 8);   // big digits
+    const float sh = 9;                                     // small digits
+    const float bottom = lcd.top + 4 + dh;
+    // Pad m:ss to the "88:88" cell so unlit ghost digits fill the display.
+    const auto pad = [](const std::wstring& t) { return t.size() < 5 ? std::wstring(5 - t.size(), L' ') + t : t; };
+    const D2D1_RECT_F big = skin::rect(lcd.left + 18, lcd.top + 4, lcd.left + 18 + 42, bottom);
+    skin::draw_7seg(c, big, pad(elapsed), lit, p.lcd_unlit, 2);
+    const D2D1_RECT_F small = skin::rect(lcd.right - 6 - 28, bottom - sh, lcd.right - 6, bottom);
+    skin::draw_7seg(c, small, pad(total), skin::alpha(lit, lit.a * 0.75f), skin::alpha(p.lcd_unlit, 0.7f), 2);
 }
 
 void MainWindow::Impl::update_animation() {
@@ -1541,11 +1559,11 @@ void MainWindow::layout(float w, float h) {
     if (!d.cover) return;   // not built yet
     if (mini_) {
         d.cover->set_rect(8, 8, 48, 48);
-        d.title->set_rect(skin::rect(66, 12, 198, 32));
-        d.artist->set_rect(skin::rect(66, 33, 198, 51));
-        d.prev->set_rect(204, 19, 26, 26);
-        d.play->set_rect(235, 15, 34, 34);
-        d.next->set_rect(274, 19, 26, 26);
+        d.title->set_rect(skin::rect(66, 12, 192, 32));
+        d.artist->set_rect(skin::rect(66, 33, 192, 51));
+        d.prev->set_rect(198, 20, 28, 24);
+        d.play->set_rect(229, 18, 38, 28);
+        d.next->set_rect(270, 20, 28, 24);
         d.pin->set_rect(w - 56, 20, 24, 24);
         d.restore->set_rect(w - 30, 20, 24, 24);
         return;
@@ -1591,12 +1609,13 @@ void MainWindow::layout(float w, float h) {
     float cw = std::clamp(w * 0.42f, 240.0f, 560.0f);
     cw = std::min(cw, 2 * std::min(cx - left_min, (w - right_w - 12) - cx));
     const float cl = cx - cw * 0.5f, cr = cx + cw * 0.5f;
-    d.play->set_rect(cx - 20, t + 6, 40, 40);
-    d.prev->set_rect(cx - 20 - 16 - 30, t + 11, 30, 30);
-    d.next->set_rect(cx + 20 + 16, t + 11, 30, 30);
-    d.time_l = skin::rect(cl, t + 51, cl + 40, t + 69);
-    d.time_r = skin::rect(cr - 40, t + 51, cr, t + 69);
-    d.seek->set_rect(skin::rect(cl + 46, t + 54, cr - 46, t + 66));
+    // Rectangular transport (play 46×30, prev/next 34×26), LCD + seek below.
+    const float pcx = std::round(cx);
+    d.play->set_rect(pcx - 23, t + 8, 46, 30);
+    d.prev->set_rect(pcx - 23 - 4 - 34, t + 10, 34, 26);
+    d.next->set_rect(pcx + 23 + 4, t + 10, 34, 26);
+    d.lcd = skin::rect(std::round(cl), t + 46, std::round(cl) + kLcdW, t + 46 + kLcdH);
+    d.seek->set_rect(skin::rect(d.lcd.right + 8, t + 51, std::round(cr), t + 63));
     const float text_r = std::max(80.0f + 40, d.prev->rect.left - 24);
     d.title->set_rect(skin::rect(80, t + 17, text_r, t + 38));
     d.artist->set_rect(skin::rect(80, t + 39, text_r, t + 58));
@@ -1627,54 +1646,50 @@ void MainWindow::paint(ID2D1RenderTarget* rt) {
     const D2D1_RECT_F& clip = paint_clip();
     const float W_ = client_size().width, H = client_size().height;
 
-    if (mini_) {
-        paint_body(rt);
+    if (mini_) {   // the strip is a play bar on its own
+        const D2D1_RECT_F all = skin::snap_rect(c, skin::rect(0, 0, W_, H));
+        rt->FillRectangle(all, c.solid(p.bar_bg));
+        skin::draw_bevel(c, skin::inflate(all, -1, -1), true, active() ? 0.75f : 0.5f);
+        skin::draw_frame(c, all, p.border);
         paint_widgets(rt);
         return;
     }
 
-    // Title bar.
+    // Title bar: flat, 1-px dark bottom border.
     const D2D1_RECT_F tb = skin::rect(0, 0, W_, kTitleH);
     if (skin::intersects(tb, clip)) {
-        rt->FillRectangle(tb, c.vgrad(0, kTitleH, skin::rgb(0x2E353E), skin::rgb(0x20252C)));
-        rt->FillRectangle(skin::rect(0, 0, W_, kTitleH * 0.5f),
-                          c.vgrad(0, kTitleH * 0.5f, skin::white(active() ? 0.07f : 0.04f), skin::white(0)));
-        rt->FillRectangle(skin::rect(0, kTitleH - 1, W_, kTitleH), c.solid(skin::black(0.55f)));
-        // App glyph: glossy accent disc with a note.
+        rt->FillRectangle(tb, c.solid(p.title_bg));
+        rt->FillRectangle(skin::snap_rect(c, skin::rect(0, kTitleH - 1, W_, kTitleH)), c.solid(p.divider));
+        // App glyph: square accent tile with a note.
         const D2D1_RECT_F g = skin::rect(12, 8, 32, 28);
-        const D2D1_POINT_2F gc = P(22, 18);
-        rt->FillEllipse(D2D1::Ellipse(gc, 10, 10), c.vgrad(g.top, g.bottom, p.accent, p.accent_deep));
-        rt->FillEllipse(D2D1::Ellipse(P(22, 13.5f), 7.2f, 4.6f), c.vgrad(g.top, 18, skin::white(0.45f), skin::white(0.05f)));
-        rt->DrawEllipse(D2D1::Ellipse(gc, 9.5f, 9.5f), c.solid(skin::black(0.35f)), 1.0f);
-        draw_glyph(c, Glyph::Note, skin::rect(14, 10, 30, 26), skin::white(1), 14);
+        rt->FillRectangle(g, c.solid(active() ? p.accent_deep : skin::mix(p.accent_deep, p.title_bg, 0.45f)));
+        skin::draw_bevel(c, skin::inflate(g, -1, -1), true, 2.0f);
+        skin::draw_frame(c, g, skin::black(0.55f));
+        draw_glyph(c, Glyph::Note, skin::rect(14, 10, 30, 26), skin::white(1), 13);
         gfx::draw_text(rt, L"WinPlayer", skin::rect(40, 0, 150, kTitleH),
                        gfx::TextStyle(gfx::pt(10)).bold(DWRITE_FONT_WEIGHT_SEMI_BOLD),
                        c.solid(active() ? p.text : p.text2));
-        // Separator between the app buttons and the window buttons.
-        const float sx = d.min_btn->rect.left - 4.5f;
-        rt->FillRectangle(skin::rect(sx, 11, sx + 1, kTitleH - 11), c.solid(skin::white(0.10f)));
+        // Divider between the app buttons and the window buttons.
+        const float sx = d.min_btn->rect.left - 5;
+        skin::draw_separator(c, P(sx, 10), P(sx, kTitleH - 10));
     }
 
     // Content background (views paint over it).
     const D2D1_RECT_F content = skin::rect(kSideW, kTitleH, W_, H - kBarH);
     if (skin::intersects(content, clip) && !(active_ && active_->visible))
-        rt->FillRectangle(content, c.solid(kContentBg));
+        rt->FillRectangle(content, c.solid(p.content_bg));
 
-    // Play bar.
+    // Play bar: flat, dark top border + 1-px highlight.
     const float t = H - kBarH;
     const D2D1_RECT_F bar = skin::rect(0, t, W_, H);
     if (skin::intersects(bar, clip)) {
-        rt->FillRectangle(bar, c.vgrad(t, H, skin::rgb(0x323A44), skin::rgb(0x1A1F25)));
-        rt->FillRectangle(skin::rect(0, t, W_, t + kBarH * 0.48f), c.vgrad(t, t + kBarH * 0.48f, skin::white(0.07f), skin::white(0)));
-        rt->FillRectangle(skin::rect(0, t, W_, t + 1), c.solid(skin::black(0.7f)));
-        rt->FillRectangle(skin::rect(0, t + 1, W_, t + 2), c.solid(skin::white(0.10f)));
-        const gfx::TextStyle ts = gfx::TextStyle(gfx::pt(8.5f));
-        const D2D1_COLOR_F tc = d.seek->enabled ? p.text2 : p.text_disabled;
-        if (skin::intersects(d.time_l, clip)) gfx::draw_text(rt, d.elapsed, d.time_l, gfx::TextStyle(ts).right(), c.solid(tc));
-        if (skin::intersects(d.time_r, clip)) gfx::draw_text(rt, d.total, d.time_r, ts, c.solid(tc));
-        // Separator before Now Playing / mini.
+        rt->FillRectangle(bar, c.solid(p.bar_bg));
+        rt->FillRectangle(skin::snap_rect(c, skin::rect(0, t, W_, t + 1)), c.solid(p.divider));
+        rt->FillRectangle(skin::snap_rect(c, skin::rect(0, t + 1, W_, t + 2)), c.solid(skin::white(0.06f)));
+        if (skin::intersects(d.lcd, clip)) d.paint_lcd(c);
+        // Divider before Now Playing / mini.
         const float sx = d.np->rect.left - 7;
-        rt->FillRectangle(skin::rect(sx, t + 28, sx + 1, t + 48), c.solid(skin::white(0.08f)));
+        skin::draw_separator(c, P(sx, t + 27), P(sx, t + 49));
     }
 
     paint_widgets(rt);
@@ -1682,14 +1697,12 @@ void MainWindow::paint(ID2D1RenderTarget* rt) {
     // Rename box frame (the EDIT sits inside).
     if (d.rename && d.rename_index >= 0) {
         const D2D1_RECT_F r = skin::inflate(d.sidebar->name_rect(d.rename_index), 2, 1);
-        rt->FillRoundedRectangle(RR(r, 3), c.solid(skin::rgb(0x0E1115)));
-        rt->DrawRoundedRectangle(RR(skin::inflate(r, -0.5f, -0.5f), 3), c.solid(p.accent), 1.0f);
+        rt->FillRectangle(skin::snap_rect(c, r), c.solid(kRenameFill));
+        skin::draw_frame(c, r, p.accent);
     }
 
-    // Outer border.
-    const float rad = corner_radius();
-    rt->DrawRoundedRectangle(RR(skin::rect(0.5f, 0.5f, W_ - 0.5f, H - 0.5f), std::max(0.0f, rad - 0.5f)),
-                             c.solid(p.border), 1.0f);
+    // Outer border (square window).
+    skin::draw_frame(c, skin::rect(0, 0, W_, H), p.border);
 }
 
 void MainWindow::on_tick(float) { d_->update_time(false); }

@@ -2,7 +2,7 @@
 // MainWindow: the single app window. Title bar (glyph, name, search box,
 // settings / mini / minimise / maximise / close), sidebar (library entries,
 // user playlists, scan status), the content area hosting the active View,
-// and the glossy play bar. Mini mode re-lays the same HWND as a 360×64 strip.
+// and the matte play bar (rectangular transport, LCD time box). Mini mode re-lays the same HWND as a 360×64 strip.
 //
 // Owned by App (App::main_window()). UI thread only.
 //

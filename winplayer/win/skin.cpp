@@ -22,28 +22,38 @@ namespace {
 
 Palette make_default() {
     Palette p{};
-    p.body_top = rgb(0x2B3139);
-    p.body_bottom = rgb(0x161A1F);
-    p.gloss = white(0.16f);
-    p.border = rgb(0x0A0C0F);
-    p.inner_highlight = white(0.09f);
-    p.panel = rgb(0x0E1216);
+    // "Dark 2010, matte": flat fills, depth only from 1-px bevels.
+    p.body_top = rgb(0x22272D);
+    p.body_bottom = rgb(0x1C2025);
+    p.gloss = white(0);              // no gloss any more (kept for old callers)
+    p.border = rgb(0x0C0E10);
+    p.inner_highlight = white(0.07f);
+    p.panel = rgb(0x141619);
     p.accent = rgb(0x35C2FF);
     p.accent_deep = rgb(0x1E7FD8);
     p.lcd_bg = rgb(0x07131C);
-    p.lcd_lit = rgb(0x7FE3FF);
-    p.lcd_unlit = rgb(0x12303F);
-    p.text = rgb(0xE8EEF4);
-    p.text2 = rgb(0x9AA7B4);
-    p.text_disabled = rgb(0x5A6672);
-    p.sel_top = rgb(0x2E7BD6);
-    p.sel_bottom = rgb(0x1A5DB0);
-    p.hover = white(0.06f);
+    p.lcd_lit = rgb(0x5FD0FF);
+    p.lcd_unlit = rgb(0x0F2533);
+    p.text = rgb(0xE3E8ED);
+    p.text2 = rgb(0x97A3AF);
+    p.text_disabled = rgb(0x59636D);
+    p.sel = rgb(0x1F5FA8);
+    p.sel_top = p.sel;               // flat selection
+    p.sel_bottom = p.sel;
+    p.hover = white(0.05f);
     p.lyric_base = rgb(0xFFFFFF);
     p.lyric_sung_top = rgb(0x7FE3FF);
     p.lyric_sung_bottom = rgb(0x35C2FF);
     p.lyric_inactive = rgb(0x8C99A6);
     p.error = rgb(0xE2625B);
+    p.title_bg = rgb(0x1C2025);
+    p.sidebar_bg = rgb(0x1E2227);
+    p.content_bg = rgb(0x17191C);
+    p.bar_bg = rgb(0x2A3037);
+    p.divider = rgb(0x0C0E10);
+    p.face_top = rgb(0x343B43);
+    p.face_bottom = rgb(0x2D333A);
+    p.scroll_thumb = rgb(0x3A424B);
     return p;
 }
 
@@ -63,10 +73,11 @@ void set_accent(uint32_t v) {
         const D2D1_COLOR_F a = argb(v);
         p.accent = a;
         p.accent_deep = mix(a, black(1), 0.38f);
-        p.lcd_lit = mix(a, white(1), 0.42f);
-        p.lcd_unlit = mix(p.lcd_bg, a, 0.13f);
-        p.sel_top = mix(a, black(1), 0.22f);
-        p.sel_bottom = mix(a, black(1), 0.45f);
+        p.lcd_lit = mix(a, white(1), 0.25f);
+        p.lcd_unlit = mix(p.lcd_bg, a, 0.11f);
+        p.sel = mix(a, black(1), 0.42f);
+        p.sel_top = p.sel;
+        p.sel_bottom = p.sel;
         p.lyric_sung_top = p.lcd_lit;
         p.lyric_sung_bottom = a;
     }
@@ -248,13 +259,6 @@ ID2D1BitmapBrush* Canvas::scanlines() {
 
 namespace {
 
-D2D1_ROUNDED_RECT rr(const D2D1_RECT_F& r, float rad) {
-    rad = std::max(0.0f, std::min(rad, std::min(width(r), height(r)) * 0.5f));
-    return D2D1_ROUNDED_RECT{r, rad, rad};
-}
-
-D2D1_ELLIPSE ell(float cx, float cy, float rx, float ry) { return D2D1_ELLIPSE{D2D1_POINT_2F{cx, cy}, rx, ry}; }
-
 inline D2D1_POINT_2F P(float x, float y) { return D2D1_POINT_2F{x, y}; }
 
 constexpr float kPi = 3.14159265f;
@@ -384,148 +388,182 @@ float snap(ID2D1RenderTarget* rt, float v) {
 }  // namespace
 
 // =============================================================================
+// crisp rectangle helpers
+// =============================================================================
+
+namespace {
+
+// One device pixel in DIPs, and a "hairline" (~1 DIP in whole device pixels).
+float px_of(ID2D1RenderTarget* rt) {
+    float dx = 96, dy = 96;
+    rt->GetDpi(&dx, &dy);
+    return 96.0f / dx;
+}
+float hair(ID2D1RenderTarget* rt) {
+    const float px = px_of(rt);
+    return std::max(1.0f, std::round(1.0f / px)) * px;
+}
+D2D1_RECT_F snapr(ID2D1RenderTarget* rt, const D2D1_RECT_F& r) {
+    return rect(snap(rt, r.left), snap(rt, r.top), snap(rt, r.right), snap(rt, r.bottom));
+}
+
+// 1-hairline edges inside r (already snapped): tl = top + left, br = bottom + right.
+void edges(Canvas& c, const D2D1_RECT_F& r, const D2D1_COLOR_F& tl, const D2D1_COLOR_F& br) {
+    ID2D1RenderTarget* rt = c.rt();
+    const float h = hair(rt);
+    if (width(r) < 2 * h || height(r) < 2 * h) return;
+    if (tl.a > 0) {
+        ID2D1Brush* b = c.solid(tl);
+        rt->FillRectangle(rect(r.left, r.top, r.right - h, r.top + h), b);
+        rt->FillRectangle(rect(r.left, r.top + h, r.left + h, r.bottom - h), b);
+    }
+    if (br.a > 0) {
+        ID2D1Brush* b = c.solid(br);
+        rt->FillRectangle(rect(r.left, r.bottom - h, r.right, r.bottom), b);
+        rt->FillRectangle(rect(r.right - h, r.top, r.right, r.bottom - h), b);
+    }
+}
+
+// Bevel strengths (classic 2010 skins): light top/left, dark bottom/right.
+constexpr float kBevelLight = 0.08f;
+constexpr float kBevelDark = 0.45f;
+
+}  // namespace
+
+D2D1_RECT_F snap_rect(Canvas& c, const D2D1_RECT_F& r) { return c.rt() ? snapr(c.rt(), r) : r; }
+
+void draw_frame(Canvas& c, const D2D1_RECT_F& r, const D2D1_COLOR_F& col) {
+    if (!c.rt()) return;
+    edges(c, snapr(c.rt(), r), col, col);
+}
+
+void draw_bevel(Canvas& c, const D2D1_RECT_F& r, bool raised, float strength) {
+    if (!c.rt()) return;
+    const D2D1_COLOR_F light = white(kBevelLight * strength), dark = black(kBevelDark * strength);
+    edges(c, snapr(c.rt(), r), raised ? light : dark, raised ? dark : light);
+}
+
+void draw_sunken(Canvas& c, const D2D1_RECT_F& r, const D2D1_COLOR_F& fill) {
+    ID2D1RenderTarget* rt = c.rt();
+    if (!rt) return;
+    const D2D1_RECT_F R = snapr(rt, r);
+    rt->FillRectangle(R, c.solid(fill));
+    edges(c, R, black(0.55f), white(0.08f));
+}
+
+// =============================================================================
 // body / panels
 // =============================================================================
 
-void draw_window_body(Canvas& c, const D2D1_RECT_F& r, float radius, bool active) {
+void draw_window_body(Canvas& c, const D2D1_RECT_F& r, float, bool active) {
     ID2D1RenderTarget* rt = c.rt();
     if (!rt) return;
     const Palette& p = g_palette;
-    rt->FillRoundedRectangle(rr(r, radius), c.vgrad(r.top, r.bottom, p.body_top, p.body_bottom));
-    const float gh = height(r) * 0.45f;
-    const D2D1_RECT_F g = rect(r.left, r.top, r.right, r.top + gh);
-    rt->FillRoundedRectangle(rr(g, radius), c.vgrad(g.top, g.bottom, active ? p.gloss : alpha(p.gloss, p.gloss.a * 0.6f),
-                                                    white(0)));
-    rt->DrawRoundedRectangle(rr(inflate(r, -1.5f, -1.5f), radius - 1.5f), c.solid(p.inner_highlight), 1.0f);
-    rt->DrawRoundedRectangle(rr(inflate(r, -0.5f, -0.5f), radius - 0.5f), c.solid(p.border), 1.0f);
+    const D2D1_RECT_F R = snapr(rt, r);
+    const float h = hair(rt);
+    rt->FillRectangle(R, c.vgrad(R.top, R.bottom, p.body_top, p.body_bottom));
+    edges(c, R, p.border, p.border);
+    edges(c, inflate(R, -h, -h), active ? p.inner_highlight : alpha(p.inner_highlight, p.inner_highlight.a * 0.6f),
+          black(0.30f));
 }
 
-void draw_panel(Canvas& c, const D2D1_RECT_F& r, float radius) {
+void draw_panel(Canvas& c, const D2D1_RECT_F& r, float) {
     ID2D1RenderTarget* rt = c.rt();
     if (!rt) return;
     const Palette& p = g_palette;
-    rt->FillRoundedRectangle(rr(rect(r.left, r.top + 1, r.right, r.bottom + 1), radius), c.solid(white(0.06f)));
-    rt->FillRoundedRectangle(rr(r, radius), c.solid(p.panel));
-    rt->FillRoundedRectangle(rr(rect(r.left, r.top, r.right, r.top + 5), radius),
-                             c.vgrad(r.top, r.top + 5, black(0.35f), black(0)));
-    rt->DrawRoundedRectangle(rr(inflate(r, -0.5f, -0.5f), radius), c.solid(black(0.55f)), 1.0f);
+    const D2D1_RECT_F R = snapr(rt, r);
+    rt->FillRectangle(R, c.solid(p.panel));
+    edges(c, R, black(0.55f), white(0.06f));
 }
 
-void draw_lcd(Canvas& c, const D2D1_RECT_F& r, float radius) {
+void draw_lcd(Canvas& c, const D2D1_RECT_F& r, float) {
     ID2D1RenderTarget* rt = c.rt();
     if (!rt) return;
     const Palette& p = g_palette;
-    // Bevel: light line under the panel, then the panel itself.
-    rt->FillRoundedRectangle(rr(rect(r.left, r.top + 1, r.right, r.bottom + 1), radius), c.solid(white(0.08f)));
-    const D2D1_ROUNDED_RECT body = rr(r, radius);
-    rt->FillRoundedRectangle(body, c.solid(p.lcd_bg));
-    // Faint accent wash from the bottom (back-light).
-    rt->FillRoundedRectangle(body, c.vgrad(r.top, r.bottom, alpha(p.accent, 0.0f), alpha(p.accent, 0.05f)));
-    if (ID2D1BitmapBrush* sl = c.scanlines()) rt->FillRoundedRectangle(body, sl);
-    // Inner shadow (top + left).
-    rt->FillRoundedRectangle(rr(rect(r.left, r.top, r.right, r.top + 6), radius),
-                             c.vgrad(r.top, r.top + 6, black(0.55f), black(0)));
-    rt->FillRoundedRectangle(rr(rect(r.left, r.top, r.left + 4, r.bottom), radius),
-                             c.linear(P(r.left, 0), P(r.left + 4, 0), black(0.35f), black(0)));
-    // Glass reflection on the upper half.
-    rt->FillRoundedRectangle(rr(rect(r.left + 1, r.top + 1, r.right - 1, r.top + height(r) * 0.42f), radius),
-                             c.vgrad(r.top, r.top + height(r) * 0.42f, white(0.045f), white(0.01f)));
-    rt->DrawRoundedRectangle(rr(inflate(r, -0.5f, -0.5f), radius - 0.5f), c.solid(black(0.7f)), 1.0f);
+    const D2D1_RECT_F R = snapr(rt, r);
+    const float h = hair(rt);
+    rt->FillRectangle(R, c.solid(p.lcd_bg));
+    if (ID2D1BitmapBrush* sl = c.scanlines()) rt->FillRectangle(R, sl);
+    // Sunken: dark top/left, light bottom/right, plus a 1-px inner shadow.
+    edges(c, R, black(0.65f), white(0.09f));
+    edges(c, inflate(R, -h, -h), black(0.30f), white(0));
 }
 
 // =============================================================================
 // buttons
 // =============================================================================
 
-D2D1_COLOR_F draw_round_button(Canvas& c, const D2D1_RECT_F& r, BtnState st, bool large, bool checked) {
+namespace {
+
+// Rectangular bevelled face. Returns nothing; colours chosen by the callers.
+void button_face(Canvas& c, const D2D1_RECT_F& R, D2D1_COLOR_F top, D2D1_COLOR_F bot, bool sunken,
+                 const D2D1_COLOR_F& border, float bevel = 1.0f) {
+    ID2D1RenderTarget* rt = c.rt();
+    const float h = hair(rt);
+    rt->FillRectangle(R, c.vgrad(R.top, R.bottom, top, bot));
+    edges(c, R, border, border);
+    const D2D1_RECT_F in = inflate(R, -h, -h);
+    if (sunken)
+        edges(c, in, black(0.40f * bevel), white(0.05f * bevel));
+    else
+        edges(c, in, white(kBevelLight * bevel), black(0.30f * bevel));
+}
+
+}  // namespace
+
+D2D1_COLOR_F draw_button(Canvas& c, const D2D1_RECT_F& r, BtnState st, bool checked, bool accent_glyph) {
     ID2D1RenderTarget* rt = c.rt();
     const Palette& p = g_palette;
     if (!rt) return p.text;
-    const float cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f;
-    const float R = std::min(width(r), height(r)) * 0.5f;
-    if (large) {
-        if (st == BtnState::Hover || st == BtnState::Pressed || checked) {
-            const float a = st == BtnState::Pressed ? 0.35f : 0.55f;
-            const D2D1_GRADIENT_STOP gs[3] = {{0.0f, alpha(p.accent, a)}, {0.70f, alpha(p.accent, a * 0.75f)},
-                                              {1.0f, alpha(p.accent, 0)}};
-            const float gr = R * 1.38f;
-            rt->FillEllipse(ell(cx, cy, gr, gr), c.radial(P(cx, cy), P(0, 0), gr, gr, gs, 3));
-        }
-        rt->FillEllipse(ell(cx, cy + 1, R, R), c.solid(white(0.07f)));   // bevel under
-        rt->FillEllipse(ell(cx, cy, R, R), c.solid(rgb(0x050709)));
-        // Metal bezel.
-        rt->FillEllipse(ell(cx, cy, R - 1, R - 1), c.vgrad(cy - R, cy + R, rgb(0xB9C3CC), rgb(0x2B323A)));
-        const float rb = R - 2.6f;
-        const bool down = st == BtnState::Pressed;
-        const bool hot = st == BtnState::Hover;
-        D2D1_GRADIENT_STOP body[4] = {
-            {0.0f, down ? rgb(0xC5CED6) : (hot ? rgb(0xFFFFFF) : rgb(0xF4F7FA))},
-            {0.45f, down ? rgb(0x8E9AA6) : (hot ? rgb(0xD6DEE5) : rgb(0xC9D2DA))},
-            {0.85f, down ? rgb(0x4C5864) : rgb(0x6E7C89)},
-            {1.0f, down ? rgb(0x2C3640) : rgb(0x3E4A56)},
-        };
-        if (st == BtnState::Disabled) {
-            body[0].color = rgb(0x8A939C);
-            body[1].color = rgb(0x6A737C);
-            body[2].color = rgb(0x464E56);
-            body[3].color = rgb(0x30363C);
-        }
-        rt->FillEllipse(ell(cx, cy, rb, rb), c.radial(P(cx, cy - rb * 0.35f), P(0, 0), rb * 1.25f, rb * 1.35f, body, 4));
-        // Accent reflection at the bottom.
-        const D2D1_GRADIENT_STOP refl[2] = {{0.0f, alpha(p.accent, down ? 0.25f : 0.45f)}, {1.0f, alpha(p.accent, 0)}};
-        rt->FillEllipse(ell(cx, cy + rb * 0.55f, rb * 0.62f, rb * 0.32f),
-                        c.radial(P(cx, cy + rb * 0.62f), P(0, 0), rb * 0.62f, rb * 0.36f, refl, 2));
-        // Elliptical gloss on the upper half.
-        rt->FillEllipse(ell(cx, cy - rb * 0.42f, rb * 0.72f, rb * 0.47f),
-                        c.vgrad(cy - rb * 0.89f, cy + rb * 0.05f, white(down ? 0.45f : 0.85f), white(0.05f)));
-        rt->DrawEllipse(ell(cx, cy, rb, rb), c.solid(black(0.45f)), 1.0f);
-        return st == BtnState::Disabled ? rgb(0x2A3038) : rgb(0x15202B);
-    }
-
-    // Small glossy button.
-    rt->FillEllipse(ell(cx, cy + 1, R, R), c.solid(white(0.07f)));
-    rt->FillEllipse(ell(cx, cy, R, R), c.solid(rgb(0x07090B)));
-    D2D1_COLOR_F top = rgb(0x5A6571), mid = rgb(0x2C333B), bot = rgb(0x1A1F25);
+    const D2D1_RECT_F R = snapr(rt, r);
+    D2D1_COLOR_F top = p.face_top, bot = p.face_bottom;
+    bool sunken = false;
+    D2D1_COLOR_F border = p.border;
     switch (st) {
-        case BtnState::Hover: top = rgb(0x6E7B88); mid = rgb(0x36404A); bot = rgb(0x20272E); break;
-        case BtnState::Pressed: top = rgb(0x171B20); mid = rgb(0x222930); bot = rgb(0x353E48); break;
-        case BtnState::Disabled: top = rgb(0x3A424A); mid = rgb(0x262C32); bot = rgb(0x1D2227); break;
+        case BtnState::Hover:
+            top = mix(p.face_top, white(1), 0.06f);
+            bot = mix(p.face_bottom, white(1), 0.05f);
+            border = alpha(p.accent, 0.85f);
+            break;
+        case BtnState::Pressed:
+            top = mix(p.face_bottom, black(1), 0.22f);
+            bot = mix(p.face_bottom, black(1), 0.12f);
+            border = alpha(p.accent, 0.85f);
+            sunken = true;
+            break;
+        case BtnState::Disabled:
+            top = mix(p.face_top, black(1), 0.15f);
+            bot = mix(p.face_bottom, black(1), 0.12f);
+            break;
         default: break;
     }
-    const float rb = R - 1;
-    const D2D1_GRADIENT_STOP gs[3] = {{0.0f, top}, {0.5f, mid}, {1.0f, bot}};
-    rt->FillEllipse(ell(cx, cy, rb, rb), c.linear(P(0, cy - rb), P(0, cy + rb), gs, 3));
-    if (st != BtnState::Pressed && st != BtnState::Disabled) {
-        rt->FillEllipse(ell(cx, cy - rb * 0.42f, rb * 0.74f, rb * 0.48f),
-                        c.vgrad(cy - rb * 0.9f, cy + rb * 0.06f, white(0.36f), white(0.03f)));
+    if (checked && st != BtnState::Disabled) {   // latched: stays pushed in
+        top = mix(p.face_bottom, black(1), 0.25f);
+        bot = mix(p.face_bottom, black(1), 0.15f);
+        sunken = true;
     }
-    if (st == BtnState::Pressed) {
-        const D2D1_GRADIENT_STOP glow[2] = {{0.0f, alpha(p.accent, 0.35f)}, {1.0f, alpha(p.accent, 0)}};
-        rt->FillEllipse(ell(cx, cy + rb * 0.35f, rb * 0.7f, rb * 0.5f),
-                        c.radial(P(cx, cy + rb * 0.45f), P(0, 0), rb * 0.75f, rb * 0.55f, glow, 2));
-        rt->DrawEllipse(ell(cx, cy, rb - 0.5f, rb - 0.5f), c.solid(alpha(p.accent, 0.9f)), 1.0f);
-        return p.accent;
-    }
-    if (st == BtnState::Hover || checked)
-        rt->DrawEllipse(ell(cx, cy, rb - 0.5f, rb - 0.5f), c.solid(alpha(p.accent, 0.65f)), 1.0f);
-    else
-        rt->DrawEllipse(ell(cx, cy, rb - 0.5f, rb - 0.5f), c.solid(white(0.10f)), 1.0f);
+    button_face(c, R, top, bot, sunken, border, st == BtnState::Disabled ? 0.5f : 1.0f);
     if (st == BtnState::Disabled) return p.text_disabled;
-    if (checked) return p.accent;
-    return st == BtnState::Hover ? white(1) : p.text;
+    if (accent_glyph || checked)
+        return st == BtnState::Hover ? mix(p.accent, white(1), 0.30f) : p.accent;
+    return st == BtnState::Normal ? p.text : white(1);
+}
+
+D2D1_COLOR_F draw_round_button(Canvas& c, const D2D1_RECT_F& r, BtnState st, bool large, bool checked) {
+    return draw_button(c, r, st, checked, large);
 }
 
 D2D1_COLOR_F draw_flat_button(Canvas& c, const D2D1_RECT_F& r, BtnState st, bool checked) {
     ID2D1RenderTarget* rt = c.rt();
     const Palette& p = g_palette;
     if (!rt) return p.text2;
-    const D2D1_ROUNDED_RECT b = rr(inflate(r, -0.5f, -0.5f), 3.0f);
-    if (st == BtnState::Hover) {
-        rt->FillRoundedRectangle(b, c.vgrad(r.top, r.bottom, white(0.13f), white(0.05f)));
-        rt->DrawRoundedRectangle(b, c.solid(white(0.12f)), 1.0f);
-    } else if (st == BtnState::Pressed) {
-        rt->FillRoundedRectangle(b, c.solid(black(0.32f)));
-        rt->DrawRoundedRectangle(b, c.solid(black(0.45f)), 1.0f);
+    const D2D1_RECT_F R = snapr(rt, r);
+    if (st == BtnState::Hover) {   // hot-tracked: raised
+        rt->FillRectangle(R, c.solid(p.hover));
+        edges(c, R, white(0.10f), black(kBevelDark));
+    } else if (st == BtnState::Pressed) {   // sunken
+        rt->FillRectangle(R, c.solid(black(0.25f)));
+        edges(c, R, black(0.50f), white(0.07f));
     }
     if (st == BtnState::Disabled) return p.text_disabled;
     if (checked) return st == BtnState::Hover ? mix(p.accent, white(1), 0.3f) : p.accent;
@@ -536,53 +574,37 @@ D2D1_COLOR_F draw_text_button(Canvas& c, const D2D1_RECT_F& r, BtnState st, bool
     ID2D1RenderTarget* rt = c.rt();
     const Palette& p = g_palette;
     if (!rt) return p.text;
-    D2D1_COLOR_F top = rgb(0x3D4651), bot = rgb(0x242A31);
-    if (checked) {
-        top = mix(p.accent_deep, white(1), 0.1f);
-        bot = mix(p.accent_deep, black(1), 0.35f);
+    if (!checked) {
+        const D2D1_COLOR_F fg = draw_button(c, r, st, false, false);
+        return st == BtnState::Pressed ? white(1) : fg;
     }
+    // Checked text buttons: selection-blue face.
+    const D2D1_RECT_F R = snapr(rt, r);
+    D2D1_COLOR_F top = mix(p.sel, white(1), 0.06f), bot = p.sel;
+    const bool down = st == BtnState::Pressed;
     if (st == BtnState::Hover) {
-        top = mix(top, white(1), 0.18f);
-        bot = mix(bot, white(1), 0.08f);
-    } else if (st == BtnState::Pressed) {
-        std::swap(top, bot);
-        top = mix(top, black(1), 0.25f);
+        top = mix(top, white(1), 0.08f);
+        bot = mix(bot, white(1), 0.06f);
+    } else if (down) {
+        top = mix(p.sel, black(1), 0.20f);
+        bot = mix(p.sel, black(1), 0.10f);
     } else if (st == BtnState::Disabled) {
-        top = rgb(0x2C3238);
-        bot = rgb(0x22272C);
+        top = mix(p.sel, black(1), 0.45f);
+        bot = mix(p.sel, black(1), 0.50f);
     }
-    const D2D1_ROUNDED_RECT o = rr(inflate(r, -0.5f, -0.5f), 3.0f);
-    rt->FillRoundedRectangle(o, c.vgrad(r.top, r.bottom, top, bot));
-    if (st != BtnState::Pressed)
-        rt->FillRoundedRectangle(rr(rect(r.left + 1, r.top + 1, r.right - 1, r.top + height(r) * 0.5f), 2.5f),
-                                 c.solid(white(0.06f)));
-    rt->DrawRoundedRectangle(rr(inflate(r, -1.5f, -1.5f), 2.0f), c.solid(white(st == BtnState::Pressed ? 0.03f : 0.09f)),
-                             1.0f);
-    rt->DrawRoundedRectangle(o, c.solid(p.border), 1.0f);
-    if (st == BtnState::Hover)   // faint accent rim, like the round buttons
-        rt->DrawRoundedRectangle(rr(inflate(r, -1.0f, -1.0f), 2.5f), c.solid(alpha(p.accent, 0.35f)), 1.0f);
-    if (st == BtnState::Disabled) return p.text_disabled;
-    return checked || st == BtnState::Hover ? white(1) : p.text;
+    button_face(c, R, top, bot, down, p.border);
+    return st == BtnState::Disabled ? p.text2 : white(1);
 }
 
 void draw_led(Canvas& c, D2D1_POINT_2F ctr, float radius, bool lit) {
     ID2D1RenderTarget* rt = c.rt();
     if (!rt) return;
     const Palette& p = g_palette;
-    if (lit) {
-        const float gr = radius * 3.2f;
-        const D2D1_GRADIENT_STOP gs[2] = {{0.0f, alpha(p.accent, 0.55f)}, {1.0f, alpha(p.accent, 0)}};
-        rt->FillEllipse(ell(ctr.x, ctr.y, gr, gr), c.radial(ctr, P(0, 0), gr, gr, gs, 2));
-        rt->FillEllipse(ell(ctr.x, ctr.y, radius + 0.5f, radius + 0.5f), c.solid(mix(p.accent_deep, black(1), 0.3f)));
-        rt->FillEllipse(ell(ctr.x, ctr.y, radius, radius), c.solid(mix(p.accent, white(1), 0.35f)));
-        rt->FillEllipse(ell(ctr.x - radius * 0.3f, ctr.y - radius * 0.35f, radius * 0.45f, radius * 0.35f),
-                        c.solid(white(0.8f)));
-    } else {
-        rt->FillEllipse(ell(ctr.x, ctr.y, radius + 0.5f, radius + 0.5f), c.solid(black(0.7f)));
-        rt->FillEllipse(ell(ctr.x, ctr.y, radius, radius), c.solid(rgb(0x1A232B)));
-        rt->FillEllipse(ell(ctr.x - radius * 0.3f, ctr.y - radius * 0.35f, radius * 0.45f, radius * 0.35f),
-                        c.solid(white(0.12f)));
-    }
+    // Small square indicator, no glow.
+    const float s = std::max(1.5f, radius);
+    const D2D1_RECT_F R = snapr(rt, rect(ctr.x - s, ctr.y - s, ctr.x + s, ctr.y + s));
+    rt->FillRectangle(R, c.solid(lit ? p.accent : rgb(0x1A2229)));
+    edges(c, R, black(lit ? 0.35f : 0.65f), black(lit ? 0.35f : 0.65f));
 }
 
 // =============================================================================
@@ -590,47 +612,69 @@ void draw_led(Canvas& c, D2D1_POINT_2F ctr, float radius, bool lit) {
 // =============================================================================
 
 namespace {
-float thumb_radius(const D2D1_RECT_F& r, bool vertical) {
+
+// Thumb half-extent along the slider axis / across it.
+float thumb_along(const D2D1_RECT_F& r, bool vertical) {
     const float cross = vertical ? width(r) : height(r);
-    return std::max(3.0f, std::min(6.0f, cross * 0.5f));
+    return std::max(3.0f, std::min(4.0f, cross * 0.5f));
+}
+float thumb_cross(const D2D1_RECT_F& r, bool vertical) {
+    const float cross = vertical ? width(r) : height(r);
+    return std::max(3.0f, std::min(7.0f, cross * 0.5f));
 }
 
-void draw_thumb(Canvas& c, float x, float y, float R, BtnState st) {
+// Small rectangular thumb with a thin bevel and a centre grip line.
+void draw_thumb(Canvas& c, float x, float y, float hw, float hh, BtnState st) {
     ID2D1RenderTarget* rt = c.rt();
     const Palette& p = g_palette;
-    if (st == BtnState::Hover || st == BtnState::Pressed) {
-        const D2D1_GRADIENT_STOP gs[2] = {{0.0f, alpha(p.accent, 0.45f)}, {1.0f, alpha(p.accent, 0)}};
-        const float gr = R * 1.9f;
-        rt->FillEllipse(ell(x, y, gr, gr), c.radial(P(x, y), P(0, 0), gr, gr, gs, 2));
+    const D2D1_RECT_F R = snapr(rt, rect(x - hw, y - hh, x + hw, y + hh));
+    D2D1_COLOR_F top = rgb(0x6A747F), bot = rgb(0x4E5761);
+    D2D1_COLOR_F border = p.border;
+    bool sunken = false;
+    switch (st) {
+        case BtnState::Hover: top = rgb(0x7A8590); bot = rgb(0x5A646E); border = alpha(p.accent, 0.9f); break;
+        case BtnState::Pressed:
+            top = rgb(0x4A535C);
+            bot = rgb(0x5C6670);
+            border = alpha(p.accent, 0.9f);
+            sunken = true;
+            break;
+        case BtnState::Disabled: top = rgb(0x3C434A); bot = rgb(0x343A40); break;
+        default: break;
     }
-    rt->FillEllipse(ell(x, y + 0.6f, R, R), c.solid(black(0.5f)));
-    rt->FillEllipse(ell(x, y, R, R), c.solid(rgb(0x0A0D10)));
-    D2D1_GRADIENT_STOP body[3] = {{0.0f, rgb(0xFFFFFF)}, {0.55f, rgb(0xC3CCD5)}, {1.0f, rgb(0x6F7B87)}};
-    if (st == BtnState::Pressed) {
-        body[0].color = rgb(0xD5DDE4);
-        body[1].color = rgb(0x9AA6B2);
-        body[2].color = rgb(0x56616C);
-    } else if (st == BtnState::Disabled) {
-        body[0].color = rgb(0x7A838C);
-        body[1].color = rgb(0x5A626A);
-        body[2].color = rgb(0x3A4148);
+    button_face(c, R, top, bot, sunken, border, 1.4f);
+    // Grip: one etched line across the middle.
+    const float h = hair(rt);
+    const bool vert_line = width(R) <= height(R);
+    if (vert_line && width(R) >= 6 * h) {
+        const float cx = snap(rt, (R.left + R.right) * 0.5f - h * 0.5f);
+        rt->FillRectangle(rect(cx, R.top + 3 * h, cx + h, R.bottom - 3 * h), c.solid(black(0.35f)));
+        rt->FillRectangle(rect(cx + h, R.top + 3 * h, cx + 2 * h, R.bottom - 3 * h), c.solid(white(0.12f)));
+    } else if (!vert_line && height(R) >= 6 * h) {
+        const float cy = snap(rt, (R.top + R.bottom) * 0.5f - h * 0.5f);
+        rt->FillRectangle(rect(R.left + 3 * h, cy, R.right - 3 * h, cy + h), c.solid(black(0.35f)));
+        rt->FillRectangle(rect(R.left + 3 * h, cy + h, R.right - 3 * h, cy + 2 * h), c.solid(white(0.12f)));
     }
-    const float rb = R - 1;
-    rt->FillEllipse(ell(x, y, rb, rb), c.radial(P(x - rb * 0.25f, y - rb * 0.35f), P(0, 0), rb * 1.4f, rb * 1.4f, body, 3));
-    if (st == BtnState::Hover || st == BtnState::Pressed)
-        rt->FillEllipse(ell(x, y, std::max(1.2f, rb * 0.32f), std::max(1.2f, rb * 0.32f)), c.solid(p.accent));
 }
+
+// Sunken rectangular track.
+void draw_track(Canvas& c, const D2D1_RECT_F& R) {
+    ID2D1RenderTarget* rt = c.rt();
+    rt->FillRectangle(R, c.solid(rgb(0x0B0D10)));
+    edges(c, R, black(0.60f), white(0.08f));
+}
+
 }  // namespace
 
 D2D1_POINT_2F slider_thumb_pos(const D2D1_RECT_F& r, bool vertical, float v) {
     v = std::clamp(v, 0.0f, 1.0f);
-    const float tr = thumb_radius(r, vertical);
+    const float tr = thumb_along(r, vertical);
     if (vertical) return P((r.left + r.right) * 0.5f, r.bottom - tr - v * (height(r) - 2 * tr));
     return P(r.left + tr + v * (width(r) - 2 * tr), (r.top + r.bottom) * 0.5f);
 }
 
 float slider_value_at(const D2D1_RECT_F& r, bool vertical, float x, float y) {
-    const float tr = thumb_radius(r, vertical);
+    const float tr = thumb_along(r, vertical);
     float v = vertical ? (r.bottom - tr - y) / std::max(1.0f, height(r) - 2 * tr)
                        : (x - r.left - tr) / std::max(1.0f, width(r) - 2 * tr);
     return std::clamp(v, 0.0f, 1.0f);
@@ -640,45 +684,34 @@ void draw_slider(Canvas& c, const D2D1_RECT_F& r, bool vertical, float value, Bt
     ID2D1RenderTarget* rt = c.rt();
     if (!rt) return;
     const Palette& p = g_palette;
-    const float tr = thumb_radius(r, vertical);
-    const float th = 4.0f;
+    const float th = 5.0f;
+    const float h = hair(rt);
     const D2D1_POINT_2F t = slider_thumb_pos(r, vertical, value);
     const D2D1_POINT_2F z = slider_thumb_pos(r, vertical, bipolar ? 0.5f : 0.0f);
     D2D1_RECT_F track, fill;
     if (vertical) {
         const float cx = (r.left + r.right) * 0.5f;
-        track = rect(cx - th / 2, r.top + tr - 1, cx + th / 2, r.bottom - tr + 1);
-        fill = rect(track.left, std::min(t.y, z.y), track.right, std::max(t.y, z.y));
+        track = snapr(rt, rect(cx - th / 2, r.top, cx + th / 2, r.bottom));
+        fill = rect(track.left + h, std::min(t.y, z.y), track.right - h, std::max(t.y, z.y));
     } else {
         const float cy = (r.top + r.bottom) * 0.5f;
-        track = rect(r.left + tr - 1, cy - th / 2, r.right - tr + 1, cy + th / 2);
-        fill = rect(std::min(t.x, z.x), track.top, std::max(t.x, z.x), track.bottom);
+        track = snapr(rt, rect(r.left, cy - th / 2, r.right, cy + th / 2));
+        fill = rect(std::min(t.x, z.x), track.top + h, std::max(t.x, z.x), track.bottom - h);
+        if (!bipolar) fill.left = track.left + h;
     }
-    rt->FillRoundedRectangle(rr(rect(track.left, track.top + 1, track.right, track.bottom + 1), th / 2),
-                             c.solid(white(0.07f)));
-    rt->FillRoundedRectangle(rr(track, th / 2), c.solid(rgb(0x05080B)));
-    if (bipolar) {
-        // Centre tick.
+    if (vertical && !bipolar) fill.bottom = track.bottom - h;
+    draw_track(c, track);
+    if (bipolar) {   // centre tick
         if (vertical)
-            rt->FillRectangle(rect(track.left - 3, z.y - 0.5f, track.right + 3, z.y + 0.5f), c.solid(white(0.18f)));
+            rt->FillRectangle(snapr(rt, rect(track.left - 3, z.y - 0.5f, track.right + 3, z.y + 0.5f)), c.solid(white(0.18f)));
         else
-            rt->FillRectangle(rect(z.x - 0.5f, track.top - 3, z.x + 0.5f, track.bottom + 3), c.solid(white(0.18f)));
+            rt->FillRectangle(snapr(rt, rect(z.x - 0.5f, track.top - 3, z.x + 0.5f, track.bottom + 3)), c.solid(white(0.18f)));
     }
     const bool en = st != BtnState::Disabled;
-    if ((vertical ? height(fill) : width(fill)) > 0.1f) {
-        ID2D1Brush* fb = vertical ? static_cast<ID2D1Brush*>(c.vgrad(track.bottom, track.top, p.accent_deep, p.accent))
-                                  : static_cast<ID2D1Brush*>(c.linear(P(track.left, 0), P(track.right, 0),
-                                                                      p.accent_deep, p.accent));
-        if (!en) fb = c.solid(rgb(0x3A4450));
-        rt->FillRoundedRectangle(rr(fill, th / 2), fb);
-        if (en) {
-            const D2D1_RECT_F hl = vertical ? rect(fill.left + 0.5f, fill.top, fill.left + 1.5f, fill.bottom)
-                                            : rect(fill.left, fill.top + 0.5f, fill.right, fill.top + 1.5f);
-            rt->FillRectangle(hl, c.solid(white(0.30f)));
-        }
-    }
-    rt->DrawRoundedRectangle(rr(track, th / 2), c.solid(black(0.6f)), 1.0f);
-    draw_thumb(c, t.x, t.y, tr, st);
+    if ((vertical ? height(fill) : width(fill)) > 0.1f)
+        rt->FillRectangle(snapr(rt, fill), c.solid(en ? p.accent : rgb(0x3A4450)));
+    draw_thumb(c, t.x, t.y, vertical ? thumb_cross(r, true) : thumb_along(r, false),
+               vertical ? thumb_along(r, true) : thumb_cross(r, false), st);
 }
 
 void draw_seekbar(Canvas& c, const D2D1_RECT_F& r, float value, float hover, bool hot, bool enabled) {
@@ -686,40 +719,36 @@ void draw_seekbar(Canvas& c, const D2D1_RECT_F& r, float value, float hover, boo
     if (!rt) return;
     const Palette& p = g_palette;
     value = std::clamp(value, 0.0f, 1.0f);
-    const float th = hot ? 5.0f : 4.0f;
+    const float th = 6.0f;
+    const float h = hair(rt);
     const float cy = (r.top + r.bottom) * 0.5f;
-    const float kr = std::min(6.0f, height(r) * 0.5f);
-    const D2D1_RECT_F track = rect(r.left + 1, cy - th / 2, r.right - 1, cy + th / 2);
-    rt->FillRoundedRectangle(rr(rect(track.left, track.top + 1, track.right, track.bottom + 1), th / 2),
-                             c.solid(white(0.07f)));
-    rt->FillRoundedRectangle(rr(track, th / 2), c.solid(rgb(0x05080B)));
+    const D2D1_RECT_F track = snapr(rt, rect(r.left + 1, cy - th / 2, r.right - 1, cy + th / 2));
+    draw_track(c, track);
     const float x = track.left + value * width(track);
-    if (enabled && x > track.left + 0.2f) {
-        const D2D1_RECT_F fill = rect(track.left, track.top, x, track.bottom);
-        rt->FillRoundedRectangle(rr(inflate(fill, 1.5f, 2.0f), th), c.solid(alpha(p.accent, 0.16f)));
-        rt->FillRoundedRectangle(rr(fill, th / 2), c.linear(P(track.left, 0), P(std::max(x, track.left + 1), 0),
-                                                            p.accent_deep, p.accent));
-        rt->FillRectangle(rect(fill.left + 1, fill.top + 0.5f, fill.right - 1, fill.top + 1.5f), c.solid(white(0.35f)));
+    if (enabled && x > track.left + h) {
+        rt->FillRectangle(snapr(rt, rect(track.left + h, track.top + h, std::min(x, track.right - h), track.bottom - h)),
+                          c.solid(p.accent));
     }
-    rt->DrawRoundedRectangle(rr(track, th / 2), c.solid(black(0.6f)), 1.0f);
     if (enabled && hover >= 0) {
-        const float hx = track.left + std::clamp(hover, 0.0f, 1.0f) * width(track);
-        rt->FillRectangle(rect(hx - 0.5f, track.top - 3, hx + 0.5f, track.bottom + 3), c.solid(white(0.6f)));
+        const float hx = snap(rt, track.left + std::clamp(hover, 0.0f, 1.0f) * width(track));
+        rt->FillRectangle(rect(hx, track.top - 3, hx + h, track.bottom + 3), c.solid(white(0.6f)));
     }
-    if (enabled && hot) draw_thumb(c, std::clamp(x, track.left + kr - 1, track.right - kr + 1), cy, kr, BtnState::Hover);
+    if (enabled && hot) {
+        const float hw = 4.0f, hh = std::min(6.0f, height(r) * 0.5f);
+        draw_thumb(c, std::clamp(x, track.left + hw, track.right - hw), cy, hw, hh, BtnState::Hover);
+    }
 }
 
 void draw_scrollbar(Canvas& c, const D2D1_RECT_F& track, const D2D1_RECT_F& thumb, BtnState st) {
     ID2D1RenderTarget* rt = c.rt();
     if (!rt) return;
     const Palette& p = g_palette;
-    const float rad = std::min(width(track), height(track)) * 0.5f;
-    rt->FillRoundedRectangle(rr(track, rad), c.solid(black(0.28f)));
-    D2D1_COLOR_F tc = white(0.20f);
-    if (st == BtnState::Hover) tc = white(0.32f);
-    if (st == BtnState::Pressed) tc = alpha(p.accent, 0.75f);
-    if (st == BtnState::Disabled) tc = white(0.08f);
-    rt->FillRoundedRectangle(rr(thumb, std::min(width(thumb), height(thumb)) * 0.5f), c.solid(tc));
+    rt->FillRectangle(snapr(rt, track), c.solid(black(0.22f)));
+    D2D1_COLOR_F tc = p.scroll_thumb;
+    if (st == BtnState::Hover) tc = mix(p.scroll_thumb, white(1), 0.12f);
+    if (st == BtnState::Pressed) tc = mix(p.scroll_thumb, white(1), 0.22f);
+    if (st == BtnState::Disabled) tc = white(0.06f);
+    rt->FillRectangle(snapr(rt, thumb), c.solid(tc));
 }
 
 void draw_row(Canvas& c, const D2D1_RECT_F& r, bool selected, bool hover, bool focused, bool alternate) {
@@ -727,29 +756,29 @@ void draw_row(Canvas& c, const D2D1_RECT_F& r, bool selected, bool hover, bool f
     if (!rt) return;
     const Palette& p = g_palette;
     if (selected) {
-        rt->FillRectangle(r, c.vgrad(r.top, r.bottom, p.sel_top, p.sel_bottom));
-        rt->FillRectangle(rect(r.left, r.top, r.right, r.top + 1), c.solid(white(0.18f)));
-        rt->FillRectangle(rect(r.left, r.bottom - 1, r.right, r.bottom), c.solid(black(0.25f)));
+        rt->FillRectangle(r, c.solid(p.sel));
         if (hover) rt->FillRectangle(r, c.solid(white(0.05f)));
     } else {
-        if (alternate) rt->FillRectangle(r, c.solid(white(0.022f)));
+        if (alternate) rt->FillRectangle(r, c.solid(white(0.02f)));
         if (hover) rt->FillRectangle(r, c.solid(p.hover));
     }
-    if (focused) rt->DrawRectangle(inflate(r, -0.5f, -0.5f), c.solid(white(0.28f)), 1.0f);
+    if (focused) edges(c, snapr(rt, r), white(0.28f), white(0.28f));
 }
 
 void draw_separator(Canvas& c, D2D1_POINT_2F a, D2D1_POINT_2F b) {
     ID2D1RenderTarget* rt = c.rt();
     if (!rt) return;
+    const Palette& p = g_palette;
+    const float h = hair(rt);
     const bool vertical = std::fabs(a.x - b.x) < std::fabs(a.y - b.y);
     if (vertical) {
         const float x = snap(rt, a.x);
-        rt->FillRectangle(rect(x, a.y, x + 1, b.y), c.solid(black(0.5f)));
-        rt->FillRectangle(rect(x + 1, a.y, x + 2, b.y), c.solid(white(0.06f)));
+        rt->FillRectangle(rect(x, a.y, x + h, b.y), c.solid(p.divider));
+        rt->FillRectangle(rect(x + h, a.y, x + 2 * h, b.y), c.solid(white(0.04f)));
     } else {
         const float y = snap(rt, a.y);
-        rt->FillRectangle(rect(a.x, y, b.x, y + 1), c.solid(black(0.5f)));
-        rt->FillRectangle(rect(a.x, y + 1, b.x, y + 2), c.solid(white(0.06f)));
+        rt->FillRectangle(rect(a.x, y, b.x, y + h), c.solid(p.divider));
+        rt->FillRectangle(rect(a.x, y + h, b.x, y + 2 * h), c.solid(white(0.04f)));
     }
 }
 
@@ -757,20 +786,20 @@ D2D1_COLOR_F draw_tab(Canvas& c, const D2D1_RECT_F& r, bool active, bool hover) 
     ID2D1RenderTarget* rt = c.rt();
     const Palette& p = g_palette;
     if (!rt) return p.text2;
+    const D2D1_RECT_F R = snapr(rt, r);
+    const float h = hair(rt);
     if (active) {
-        rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED);
-        const D2D1_RECT_F s = rect(r.left, r.top, r.right, r.bottom + 6);
-        rt->FillRoundedRectangle(rr(s, 4.0f), c.vgrad(r.top, r.bottom, rgb(0x3C4651), rgb(0x262C33)));
-        rt->DrawRoundedRectangle(rr(inflate(s, -1.5f, -1.5f), 3.0f), c.solid(white(0.08f)), 1.0f);
-        rt->DrawRoundedRectangle(rr(inflate(s, -0.5f, -0.5f), 4.0f), c.solid(p.border), 1.0f);
-        rt->FillRectangle(rect(r.left + 3, r.top + 1, r.right - 3, r.top + 2.5f), c.solid(p.accent));
-        rt->PopAxisAlignedClip();
+        rt->FillRectangle(R, c.vgrad(R.top, R.bottom, p.face_top, p.face_bottom));
+        ID2D1Brush* b = c.solid(p.border);
+        rt->FillRectangle(rect(R.left, R.top, R.right, R.top + h), b);
+        rt->FillRectangle(rect(R.left, R.top, R.left + h, R.bottom), b);
+        rt->FillRectangle(rect(R.right - h, R.top, R.right, R.bottom), b);
+        rt->FillRectangle(rect(R.left + h, R.top + 3 * h, R.left + 2 * h, R.bottom), c.solid(white(kBevelLight)));
+        rt->FillRectangle(rect(R.left + h, R.top + h, R.right - h, R.top + 3 * h), c.solid(p.accent));
         return p.text;
     }
     if (hover) {
-        rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED);
-        rt->FillRoundedRectangle(rr(rect(r.left, r.top, r.right, r.bottom + 6), 4.0f), c.solid(white(0.07f)));
-        rt->PopAxisAlignedClip();
+        rt->FillRectangle(R, c.solid(p.hover));
         return p.text;
     }
     return p.text2;
@@ -922,31 +951,22 @@ float draw_7seg(Canvas& c, const D2D1_RECT_F& r, std::wstring_view text, const D
     rt->GetTransform(&old);
     // Unit cell → slanted (lean right) → scaled → placed.
     const D2D1_MATRIX_3X2_F skew = D2D1::Matrix3x2F(1, 0, -kSlant, 1, kSlant, 0);
-    const D2D1_GRADIENT_STOP ls[3] = {{0.0f, mix(lit, white(1), 0.35f)}, {0.5f, lit}, {1.0f, mix(lit, black(1), 0.12f)}};
-    ID2D1Brush* glow = c.solid(alpha(lit, 0.16f));
+    // Flat segments (matte look: no glow, no gradient).
+    ID2D1Brush* on = c.solid(lit);
     ID2D1Brush* off = c.solid(unlit);
     for (wchar_t ch : text) {
         const D2D1_MATRIX_3X2_F m = skew * D2D1::Matrix3x2F::Scale(h, h) * D2D1::Matrix3x2F::Translation(x, y) * old;
         rt->SetTransform(m);
-        ID2D1Brush* on = c.linear(P(0, 0), P(0, 1), ls, 3);   // unit space
         if (ch == L':' || ch == L';') {
             if (s.colon) {
-                if (ch == L':') {
-                    rt->DrawGeometry(s.colon.Get(), glow, 0.07f);
-                    rt->FillGeometry(s.colon.Get(), on);
-                } else {
-                    rt->FillGeometry(s.colon.Get(), off);
-                }
+                rt->FillGeometry(s.colon.Get(), ch == L':' ? on : off);
             }
         } else if (ch == L'.') {
             if (s.dot) rt->FillGeometry(s.dot.Get(), on);
         } else {
             const int mask = seg_mask(ch);
             if (ID2D1PathGeometry* u = seg_group(~mask & 0x7F)) rt->FillGeometry(u, off);
-            if (ID2D1PathGeometry* l = seg_group(mask)) {
-                rt->DrawGeometry(l, glow, 0.08f);
-                rt->FillGeometry(l, on);
-            }
+            if (ID2D1PathGeometry* l = seg_group(mask)) rt->FillGeometry(l, on);
         }
         x += advance(ch) * h;
     }

@@ -1,13 +1,15 @@
 #pragma once
 // AlbumsView (ViewKind::Albums): the album-cover grid of the library.
 //
-//   header (48 DIPs): "Albums  128"          [▶ Play all] [⤮ Shuffle]  [⇅ Artist ▾]
-//   body: responsive grid of 168-DIP tiles (cover + title + artist), centred,
-//         virtualised (only visible tiles are drawn and request covers),
-//         smooth wheel scrolling, own draggable scrollbar.
+//   header (44 DIPs, matte toolbar): "Albums [128]"  [▶ Play all] [⤮ Shuffle]  [⇅ Artist ▾]
+//   body: grid of 128-DIP square covers (1-px dark frame, no rounding or
+//         shadow) + one-line title + artist; columns fill the width, left-
+//         aligned with the header; virtualised (only visible tiles are drawn
+//         and request covers), smooth wheel scrolling, own draggable scrollbar.
 //
-// Mouse: click a tile → App::navigate({Album, key}); hover shows a glossy play
-// button on the cover → App::play_album(key, false); right click → App::
+// Mouse: click a tile → App::navigate({Album, key}); hover frames the cover
+// in the accent colour and shows a small rectangular play button in its
+// bottom-right corner → App::play_album(key, false); right click → App::
 // show_track_menu with the album's tracks. Keyboard: arrows move a focus ring,
 // Enter opens, PgUp/PgDn/Home/End. Search (App::search()) filters with
 // Library::search_albums, keeping the chosen sort order. The sort order is

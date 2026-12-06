@@ -129,7 +129,14 @@ App& App::get() {
 }
 
 App::App() : x_(std::make_unique<Extra>()) {}
-App::~App() = default;
+App::~App() {
+    // Worker threads call back into App (x_ / upcoming_): stop them before
+    // any member is destroyed, also when quit() never ran.
+    engine_.shutdown();
+    library_.cancel_scan();
+    tag_loader_.reset();
+    if (covers_) covers_->shutdown();
+}
 
 HWND App::main_hwnd() const { return main_ ? main_->hwnd() : nullptr; }
 
@@ -343,7 +350,7 @@ void App::command(AppCommand c) {
         case AppCommand::ShowNowPlaying:
             restore_from_tray();
             if (mini_) set_mini_mode(false);
-            navigate(ViewRef{ViewKind::NowPlaying});
+            navigate(ViewRef{ViewKind::NowPlaying, {}, -1});
             break;
         case AppCommand::OpenFiles: open_files_dialog(main_hwnd()); break;
         case AppCommand::Search:
@@ -395,7 +402,7 @@ void App::set_search(const std::string& utf8) {
     // Now Playing / album pages have nothing to filter: search the songs.
     if (!search_.empty() && (view_.kind == ViewKind::NowPlaying || view_.kind == ViewKind::Album)) {
         history_.push_back(view_);
-        show_view_(ViewRef{ViewKind::Songs});
+        show_view_(ViewRef{ViewKind::Songs, {}, -1});
     }
     notify(AppEvent::SearchChanged);
 }
@@ -563,7 +570,7 @@ void App::delete_playlist(int i) {
         if (fix(r) && !(h.size() && h.back() == r)) h.push_back(r);
     history_.swap(h);
     if (queue_src_.kind == QueueSource::Kind::Playlist) {
-        if (queue_src_.playlist == i) queue_src_ = QueueSource{QueueSource::Kind::Files};
+        if (queue_src_.playlist == i) queue_src_ = QueueSource{QueueSource::Kind::Files, {}, -1};
         else if (queue_src_.playlist > i) --queue_src_.playlist;
     }
     ViewRef cur = view_;
@@ -700,8 +707,8 @@ void App::play_id_(uint64_t id, double offset) {
     if (!t) return;
     queue_.set_current(id);
     x_->resume_pending = false;
+    update_upcoming_();   // before play(): the decode thread may ask right away
     engine_.play(to_engine(*t), offset);
-    update_upcoming_();
     announce_track_();
     notify(AppEvent::PlayStateChanged);
 }
@@ -781,7 +788,7 @@ void App::play_pause() {
             } else if (queue_.size()) {
                 play_id_(queue_.at(0).id, 0);
             } else if (!library_.tracks().empty()) {
-                play_tracks(library_.tracks(), 0, QueueSource{QueueSource::Kind::Songs});
+                play_tracks(library_.tracks(), 0, QueueSource{QueueSource::Kind::Songs, {}, -1});
             }
             return;
     }
@@ -860,7 +867,7 @@ void App::open_paths(const std::vector<std::string>& utf8_paths) {
     if (utf8_paths.empty()) return;
     auto entries = expand_paths(utf8_paths);
     if (entries.empty()) return;
-    play_tracks(enrich_(entries), 0, QueueSource{QueueSource::Kind::Files});
+    play_tracks(enrich_(entries), 0, QueueSource{QueueSource::Kind::Files, {}, -1});
 }
 
 void App::open_files_dialog(HWND owner) {
@@ -969,7 +976,7 @@ void App::restore_session_() {
     queue_src_.playlist = settings_.get_int("session.source.playlist", -1);
     if (queue_src_.kind == QueueSource::Kind::Playlist &&
         (queue_src_.playlist < 0 || queue_src_.playlist >= playlist_count()))
-        queue_src_ = QueueSource{QueueSource::Kind::Files};
+        queue_src_ = QueueSource{QueueSource::Kind::Files, {}, -1};
     if (idx >= 0 && idx < static_cast<int>(queue_.size())) {
         queue_.set_current(queue_.at(static_cast<size_t>(idx)).id);
         x_->resume_pending = true;
@@ -1111,7 +1118,7 @@ void App::show_track_menu(HWND owner, POINT pt, const std::vector<TrackInfo>& tr
     HMENU menu = CreatePopupMenu();
     HMENU add = CreatePopupMenu();
     for (int i = 0; i < playlist_count(); ++i) {
-        std::wstring name = W(playlist(i).name);
+        std::wstring name = W(lists_[static_cast<size_t>(i)]->name);
         for (size_t p = 0; (p = name.find(L'&', p)) != std::wstring::npos; p += 2) name.insert(p, 1, L'&');
         AppendMenuW(add, MF_STRING | (i == playlist ? MF_GRAYED : 0), kAddTo + static_cast<UINT>(i), name.c_str());
     }
@@ -1132,7 +1139,7 @@ void App::show_track_menu(HWND owner, POINT pt, const std::vector<TrackInfo>& tr
     switch (cmd) {
         case 0: break;
         case kPlay: {
-            QueueSource src{QueueSource::Kind::Songs};
+            QueueSource src{QueueSource::Kind::Songs, {}, -1};
             if (playlist >= 0) {
                 src = QueueSource{QueueSource::Kind::Playlist, {}, playlist};
             } else {

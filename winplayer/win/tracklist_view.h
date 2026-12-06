@@ -1,15 +1,19 @@
 #pragma once
 // TrackListView: the three track-list pages (one instance per kind).
 //
-//   ViewKind::Songs     fixed header "Songs  N"            [▶ Play all] [⤮ Shuffle]
+//   ViewKind::Songs     fixed header "Songs [N]"           [▶ Play all] [⤮ Shuffle]
 //                       every library track (album order), grouped under album
-//                       header rows (cover 52, title, "artist · year · N songs").
-//   ViewKind::Album     big scrolling album header (cover 168 with gloss and
-//                       shadow, title, artist, "year · N songs · time",
+//                       header rows (square cover 48, title, "artist · year · N songs").
+//   ViewKind::Album     big scrolling album header (square cover 160 with a 1-px
+//                       frame, title, artist, "year · N songs · time",
 //                       [▶ Play] [⤮ Shuffle]) + the album's tracks, no groups.
 //   ViewKind::Playlist  fixed header "name   N songs · time"  [▶ Play] [⤮ Shuffle] [⋯]
 //                       (⋯ = Rename (inline EDIT) / Export .m3u8… / Delete),
 //                       consecutive tracks of one album grouped like Songs.
+//
+// Look ("dark 2010, matte"): flat toolbar header with a divider, square
+// covers with a 1-px dark frame (no rounding, gloss or shadow), flat 28-DIP
+// rows (alternate shading, flat selection fill), rectangular buttons.
 //
 // Rows are virtualised (precomputed y offsets, binary search, O(visible)
 // painting, per-row text cached in a small ring). App::search() filters every

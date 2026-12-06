@@ -20,23 +20,22 @@ namespace {
 using skin::BtnState;
 using skin::Icon;
 
-constexpr float kHeaderH = 48;
-constexpr float kTile = 168;       // tile width = cover edge
-constexpr float kGapMin = 20, kGapMax = 40;
-constexpr float kSide = 24;        // minimum side margin
-constexpr float kTop = 18;         // body padding above the first row
-constexpr float kBottom = 28;      // below the last row
-constexpr float kTextTop = 9;      // cover → title
-constexpr float kTitleH = 20, kArtistH = 18;
-constexpr float kRowGap = 22;
+constexpr float kHeaderH = 44;
+constexpr float kTile = 128;       // tile width = cover edge (square)
+constexpr float kGapMin = 14, kGapMax = 28;
+constexpr float kSide = 20;        // side margin (grid is left-aligned with the header)
+constexpr float kTop = 16;         // body padding above the first row
+constexpr float kBottom = 24;      // below the last row
+constexpr float kTextTop = 6;      // cover → title
+constexpr float kTitleH = 18, kArtistH = 16;
+constexpr float kRowGap = 14;
 constexpr float kPitch = kTile + kTextTop + kTitleH + kArtistH + kRowGap;
-constexpr float kRadius = 6;
-constexpr float kLift = 3;         // hover lift
-constexpr float kPlay = 44;        // hover play button
-constexpr float kBtnH = 26;
+constexpr float kPlayW = 28, kPlayH = 22;   // hover play button (rectangular)
+constexpr float kPlayInset = 5;
+constexpr float kBtnH = 24;
 constexpr float kWheelStep = 120;  // DIPs per wheel notch (×1 line setting / 3)
 
-constexpr uint32_t kContentBg = 0x14181C;
+constexpr uint32_t kHeaderBg = 0x1C2025;
 
 const char* sort_setting(AlbumSort s) {
     switch (s) {
@@ -65,8 +64,6 @@ const wchar_t* sort_label(AlbumSort s) {
     }
 }
 
-D2D1_ROUNDED_RECT rr(const D2D1_RECT_F& r, float radius) { return D2D1_ROUNDED_RECT{r, radius, radius}; }
-
 uint32_t fnv(std::string_view s) {
     uint32_t h = 2166136261u;
     for (unsigned char c : s) {
@@ -76,7 +73,7 @@ uint32_t fnv(std::string_view s) {
     return h;
 }
 
-// Placeholder gradients (top, bottom): muted tones that sit well on the dark skin.
+// Placeholder tones (light, dark): muted colours that sit well on the dark skin.
 constexpr uint32_t kPlaceholder[][2] = {
     {0x3B6290, 0x1A2A40}, {0x2F706B, 0x153431}, {0x5D4C8E, 0x281F44}, {0x7E3F55, 0x371A25},
     {0x5F6B3B, 0x2A2F18}, {0x4B5664, 0x20262E}, {0x8C5C2F, 0x3B2612}, {0x2E5E86, 0x14283C},
@@ -340,31 +337,32 @@ void AlbumsView::ensure_layout() {
     laid_rect_ = rect;
     laid_lang_ = lang;
 
+    // Columns fill the width (the gap stretches a little), left-aligned with
+    // the header title; whole DIPs so cover edges stay on pixels.
     const float cl = rect.left + kSide, cr = rect.right - kSide;
     const float avail = std::max(kTile, cr - cl);
     cols_ = std::max(1, static_cast<int>((avail + kGapMin) / (kTile + kGapMin)));
-    gap_ = cols_ > 1 ? std::clamp((avail - cols_ * kTile) / (cols_ - 1), kGapMin, kGapMax) : 0;
-    const float total = cols_ * kTile + (cols_ - 1) * gap_;
-    x0_ = cl + std::max(0.0f, (avail - total) * 0.5f);
+    gap_ = cols_ > 1 ? std::floor(std::clamp((avail - cols_ * kTile) / (cols_ - 1), kGapMin, kGapMax)) : 0;
+    x0_ = std::round(cl);
 
     // Header buttons, right to left.
     const gfx::TextStyle bs(gfx::pt(9));
-    const float y = rect.top + (kHeaderH - kBtnH) * 0.5f;
+    const float y = std::round(rect.top + (kHeaderH - 2 - kBtnH) * 0.5f);
     float x = rect.right - kSide;
-    float w = 12 + 16 + 5 + gfx::measure_text(sort_label(sort_), bs).width + 4 + 10 + 8;
+    float w = std::ceil(12 + 16 + 5 + gfx::measure_text(sort_label(sort_), bs).width + 4 + 10 + 8);
     btn_sort_ = skin::rect(x - w, y, x, y + kBtnH);
-    x = btn_sort_.left - 12;
-    w = 12 + 14 + 5 + gfx::measure_text(T(L"Shuffle", L"随机播放"), bs).width + 12;
+    x = btn_sort_.left - 10;
+    w = std::ceil(10 + 13 + 6 + gfx::measure_text(T(L"Shuffle", L"随机播放"), bs).width + 12);
     btn_shuffle_ = skin::rect(x - w, y, x, y + kBtnH);
-    x = btn_shuffle_.left - 6;
-    w = 12 + 14 + 5 + gfx::measure_text(T(L"Play all", L"播放全部"), bs).width + 12;
+    x = btn_shuffle_.left - 4;
+    w = std::ceil(10 + 13 + 6 + gfx::measure_text(T(L"Play all", L"播放全部"), bs).width + 12);
     btn_play_ = skin::rect(x - w, y, x, y + kBtnH);
-    title_w_ = gfx::measure_text(T(L"Albums", L"专辑"), gfx::TextStyle(gfx::pt(14), DWRITE_FONT_WEIGHT_SEMI_BOLD)).width;
+    title_w_ = gfx::measure_text(T(L"Albums", L"专辑"), gfx::TextStyle(gfx::pt(13), DWRITE_FONT_WEIGHT_SEMI_BOLD)).width;
 
     const D2D1_RECT_F b = body();
     w = std::max(180.0f, gfx::measure_text(T(L"Add music folder", L"添加音乐文件夹"), bs).width + 56);
     const float cx = (b.left + b.right) * 0.5f, cy = (b.top + b.bottom) * 0.5f;
-    btn_add_ = skin::rect(cx - w * 0.5f, cy + 28, cx + w * 0.5f, cy + 28 + 32);
+    btn_add_ = skin::rect(std::round(cx - w * 0.5f), std::round(cy + 28), std::round(cx + w * 0.5f), std::round(cy + 28) + 28);
 
     // Column count changed: keep the first visible row's album in view.
     if (resized && old_cols != cols_ && old_cols > 0) {
@@ -386,14 +384,13 @@ D2D1_RECT_F AlbumsView::tile_rect(int item) const {
 }
 
 D2D1_RECT_F AlbumsView::cover_rect(int item) const {
-    D2D1_RECT_F t = tile_rect(item);
-    const bool hot = hover_.index == item && (hover_.part == Part::Tile || hover_.part == Part::TilePlay);
-    const float lift = hot ? kLift : 0;
-    return skin::rect(t.left, t.top - lift, t.right, t.top + kTile - lift);
+    const D2D1_RECT_F t = tile_rect(item);
+    return skin::rect(t.left, t.top, t.right, t.top + kTile);
 }
 
 D2D1_RECT_F AlbumsView::play_rect(const D2D1_RECT_F& c) const {
-    return skin::rect(c.right - 10 - kPlay, c.bottom - 10 - kPlay, c.right - 10, c.bottom - 10);
+    return skin::rect(c.right - kPlayInset - kPlayW, c.bottom - kPlayInset - kPlayH, c.right - kPlayInset,
+                      c.bottom - kPlayInset);
 }
 
 float AlbumsView::content_height() const {
@@ -410,9 +407,9 @@ bool AlbumsView::scroll_thumb(D2D1_RECT_F& track, D2D1_RECT_F& thumb) const {
     const float ms = max_scroll();
     if (ms <= 0) return false;
     const D2D1_RECT_F b = body();
-    track = skin::rect(rect.right - 11, b.top + 4, rect.right - 4, b.bottom - 4);
+    track = skin::rect(rect.right - 10, b.top + 2, rect.right - 3, b.bottom - 2);
     const float th_total = skin::height(track);
-    const float th = std::min(th_total, std::max(28.0f, th_total * skin::height(b) / content_height()));
+    const float th = std::min(th_total, std::max(24.0f, th_total * skin::height(b) / content_height()));
     const float t = track.top + (th_total - th) * std::clamp(offset_ / ms, 0.0f, 1.0f);
     thumb = skin::rect(track.left, t, track.right, t + th);
     return true;
@@ -445,19 +442,17 @@ AlbumsView::Hit AlbumsView::hit(float x, float y) const {
     if (rx < 0) return h;
     const int col = static_cast<int>(rx / (kTile + gap_));
     if (col >= cols_ || rx - col * (kTile + gap_) >= kTile) return h;
-    const float ry = y - b.top - kTop + offset_ + kLift;   // the lifted tile still owns its top edge
+    const float ry = y - b.top - kTop + offset_;
     if (ry < 0) return h;
     const int row = static_cast<int>(ry / kPitch);
-    if (ry - row * kPitch >= kTile + kTextTop + kTitleH + kArtistH + kLift) return h;
+    if (ry - row * kPitch >= kTile + kTextTop + kTitleH + kArtistH) return h;
     const int item = row * cols_ + col;
     if (item >= static_cast<int>(items_.size())) return h;
     h.part = Part::Tile;
     h.index = item;
-    // Play button (circle) on the cover; it only exists while the tile is hovered,
+    // Play button on the cover; it only exists while the tile is hovered,
     // but testing it always makes the first hover over it react at once.
-    const D2D1_RECT_F p = play_rect(cover_rect(item));
-    const float cx = (p.left + p.right) * 0.5f, cy = (p.top + p.bottom) * 0.5f, r = kPlay * 0.5f + 1;
-    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) h.part = Part::TilePlay;
+    if (skin::contains(skin::inflate(play_rect(cover_rect(item)), 1, 1), x, y)) h.part = Part::TilePlay;
     return h;
 }
 
@@ -468,7 +463,7 @@ void AlbumsView::invalidate_hit(const Hit& h) {
         case Part::Tile:
         case Part::TilePlay:
             if (h.index >= 0 && h.index < static_cast<int>(items_.size())) {
-                D2D1_RECT_F r = skin::inflate(tile_rect(h.index), 16, 16);
+                D2D1_RECT_F r = skin::inflate(tile_rect(h.index), 4, 4);   // focus frame sits 3 DIPs out
                 r.top = std::max(r.top, rect.top + kHeaderH);
                 r.bottom = std::min(r.bottom, rect.bottom);
                 if (r.bottom > r.top) w->invalidate(r);
@@ -659,7 +654,7 @@ void AlbumsView::paint(ID2D1RenderTarget* rt, const SkinState& s) {
         cover_brush_.Reset();
         brush_rt_ = rt;
     }
-    rt->FillRectangle(rect, c.solid(skin::rgb(kContentBg)));
+    rt->FillRectangle(rect, c.solid(skin::palette().content_bg));
 
     const D2D1_RECT_F b = body();
     const D2D1_RECT_F clip = window() ? window()->paint_clip() : rect;
@@ -668,8 +663,8 @@ void AlbumsView::paint(ID2D1RenderTarget* rt, const SkinState& s) {
         covers_pending_ = false;
     if (!items_.empty() && skin::intersects(b, clip)) {
         rt->PushAxisAlignedClip(b, D2D1_ANTIALIAS_MODE_ALIASED);
-        const float y0 = std::max(b.top, clip.top) - b.top + offset_ - kTop - 2 * kPlay;
-        const float y1 = std::min(b.bottom, clip.bottom) - b.top + offset_ - kTop + 2 * kPlay;
+        const float y0 = std::max(b.top, clip.top) - b.top + offset_ - kTop - 8;
+        const float y1 = std::min(b.bottom, clip.bottom) - b.top + offset_ - kTop + 8;
         const int r0 = std::max(0, static_cast<int>(std::floor(y0 / kPitch)));
         const int r1 = static_cast<int>(std::floor(y1 / kPitch));
         const int n = static_cast<int>(items_.size());
@@ -677,7 +672,7 @@ void AlbumsView::paint(ID2D1RenderTarget* rt, const SkinState& s) {
             for (int col = 0; col < cols_; ++col) {
                 const int item = row * cols_ + col;
                 if (item >= n) break;
-                const D2D1_RECT_F tr = skin::inflate(tile_rect(item), 16, 16);
+                const D2D1_RECT_F tr = skin::inflate(tile_rect(item), 4, 4);
                 if (skin::intersects(tr, clip) && skin::intersects(tr, b)) paint_tile(rt, c, item);
             }
         }
@@ -700,38 +695,37 @@ void AlbumsView::paint_header_button(ID2D1RenderTarget* rt, skin::Canvas& c, con
     const BtnState st = part_state(part);
     const D2D1_COLOR_F fg = flat ? skin::draw_flat_button(c, r, st) : skin::draw_text_button(c, r, st);
     D2D1_RECT_F in = r;
-    if (st == BtnState::Pressed) in.top += 1, in.bottom += 1;
-    const float isz = flat ? 15 : 13;
-    float x = in.left + 11;
+    if (st == BtnState::Pressed) in.left += 1, in.right += 1, in.top += 1, in.bottom += 1;
+    const float isz = flat ? 14 : 13;
+    float x = in.left + (flat ? 11 : 10);
     skin::draw_icon(c, icon, skin::rect(x, in.top, x + isz, in.bottom), fg, isz);
-    x += isz + 5;
-    gfx::draw_text(rt, label, skin::rect(x, in.top, in.right - (flat ? 18 : 6), in.bottom), gfx::TextStyle(gfx::pt(9)),
+    x += isz + (flat ? 5 : 6);
+    gfx::draw_text(rt, label, skin::rect(x, in.top, in.right - (flat ? 18 : 4), in.bottom), gfx::TextStyle(gfx::pt(9)),
                    c.solid(fg));
     if (flat) skin::draw_icon(c, Icon::Menu, skin::rect(in.right - 19, in.top, in.right - 7, in.bottom), fg, 10);
 }
 
 void AlbumsView::paint_header(ID2D1RenderTarget* rt, skin::Canvas& c) {
+    // Matte toolbar: flat fill, 1-px top highlight, divider underneath.
     const D2D1_RECT_F h = skin::rect(rect.left, rect.top, rect.right, rect.top + kHeaderH);
-    rt->FillRectangle(h, c.vgrad(h.top, h.bottom, skin::rgb(0x232930), skin::rgb(0x191D22)));
-    rt->FillRectangle(skin::rect(h.left, h.top, h.right, h.top + kHeaderH * 0.45f),
-                      c.vgrad(h.top, h.top + kHeaderH * 0.45f, skin::white(0.045f), skin::white(0.0f)));
+    rt->FillRectangle(h, c.solid(skin::rgb(kHeaderBg)));
+    rt->FillRectangle(skin::rect(h.left, h.top, h.right, h.top + 1), c.solid(skin::white(0.03f)));
     skin::draw_separator(c, D2D1_POINT_2F{h.left, h.bottom - 2}, D2D1_POINT_2F{h.right, h.bottom - 2});
 
     const skin::Palette& p = skin::palette();
     const float x = rect.left + kSide;
     const D2D1_RECT_F title_box = skin::rect(x, h.top, x + title_w_ + 2, h.bottom - 2);
-    gfx::draw_text(rt, T(L"Albums", L"专辑"), title_box, gfx::TextStyle(gfx::pt(14), DWRITE_FONT_WEIGHT_SEMI_BOLD),
+    gfx::draw_text(rt, T(L"Albums", L"专辑"), title_box, gfx::TextStyle(gfx::pt(13), DWRITE_FONT_WEIGHT_SEMI_BOLD),
                    c.solid(p.text));
-    // Count pill.
+    // Count in a small sunken box.
     if (!count_text_.empty() && (!items_.empty() || searching_)) {
-        const gfx::TextStyle cs = gfx::TextStyle(gfx::pt(8.5f), DWRITE_FONT_WEIGHT_SEMI_BOLD).center();
-        const float cw = std::max(22.0f, gfx::measure_text(count_text_, cs).width + 14);
-        const float cy = (h.top + h.bottom - 2) * 0.5f + 1;
-        const D2D1_RECT_F pill = skin::rect(title_box.right + 10, cy - 9, title_box.right + 10 + cw, cy + 9);
-        if (pill.right < btn_play_.left - 8) {
-            rt->FillRoundedRectangle(rr(pill, 9), c.solid(skin::black(0.35f)));
-            rt->DrawRoundedRectangle(rr(skin::inflate(pill, -0.5f, -0.5f), 8.5f), c.solid(skin::white(0.07f)), 1.0f);
-            gfx::draw_text(rt, count_text_, pill, cs, c.solid(searching_ ? p.accent : p.text2));
+        const gfx::TextStyle cs = gfx::TextStyle(gfx::pt(8), DWRITE_FONT_WEIGHT_SEMI_BOLD).center();
+        const float cw = std::ceil(std::max(22.0f, gfx::measure_text(count_text_, cs).width + 12));
+        const float cy = std::round((h.top + h.bottom - 2) * 0.5f);
+        const D2D1_RECT_F box = skin::rect(std::round(title_box.right + 8), cy - 8, std::round(title_box.right + 8) + cw, cy + 8);
+        if (box.right < btn_play_.left - 8) {
+            skin::draw_sunken(c, box, skin::rgb(0x121417));
+            gfx::draw_text(rt, count_text_, box, cs, c.solid(searching_ ? p.accent : p.text2));
         }
     }
     if (!items_.empty()) {
@@ -743,18 +737,14 @@ void AlbumsView::paint_header(ID2D1RenderTarget* rt, skin::Canvas& c) {
 }
 
 void AlbumsView::paint_placeholder(ID2D1RenderTarget* rt, skin::Canvas& c, const D2D1_RECT_F& r, const Strings& st) {
+    // Matte: a flat muted tone (barely-there vertical shading), letter + note.
     const uint32_t* g = kPlaceholder[st.hue % kPlaceholderCount];
-    const D2D1_GRADIENT_STOP stops[2] = {{0.0f, skin::rgb(g[0])}, {1.0f, skin::rgb(g[1])}};
-    rt->FillRoundedRectangle(rr(r, kRadius),
-                             c.linear(D2D1_POINT_2F{r.left, r.top}, D2D1_POINT_2F{r.right, r.bottom}, stops, 2));
-    // Soft light from the top-left.
-    const D2D1_GRADIENT_STOP glow[2] = {{0.0f, skin::white(0.10f)}, {1.0f, skin::white(0.0f)}};
-    const float gr = kTile * 0.9f;
-    rt->FillRoundedRectangle(rr(r, kRadius), c.radial(D2D1_POINT_2F{r.left + kTile * 0.25f, r.top + kTile * 0.2f},
-                                                      D2D1_POINT_2F{0, 0}, gr, gr, glow, 2));
+    const D2D1_COLOR_F top = skin::mix(skin::rgb(g[0]), skin::rgb(g[1]), 0.35f);
+    const D2D1_COLOR_F bottom = skin::mix(skin::rgb(g[0]), skin::rgb(g[1]), 0.60f);
+    rt->FillRectangle(r, c.vgrad(r.top, r.bottom, top, bottom));
     // Big initial.
-    gfx::draw_text(rt, st.letter, skin::rect(r.left, r.top - 6, r.right, r.bottom - 6),
-                   gfx::TextStyle(gfx::pt(44), DWRITE_FONT_WEIGHT_SEMI_BOLD).center().no_ellipsis(),
+    gfx::draw_text(rt, st.letter, skin::rect(r.left, r.top - 4, r.right, r.bottom - 4),
+                   gfx::TextStyle(gfx::pt(34), DWRITE_FONT_WEIGHT_SEMI_BOLD).center().no_ellipsis(),
                    c.solid(skin::white(0.30f)));
     // Music note, bottom-left.
     if (!note_) {
@@ -795,8 +785,8 @@ void AlbumsView::paint_placeholder(ID2D1RenderTarget* rt, skin::Canvas& c, const
     if (note_) {
         D2D1_MATRIX_3X2_F old;
         rt->GetTransform(&old);
-        const float k = 26.0f / 16.0f;
-        rt->SetTransform(D2D1::Matrix3x2F::Scale(k, k) * D2D1::Matrix3x2F::Translation(r.left + 10, r.bottom - 12 - 26) * old);
+        const float k = 20.0f / 16.0f;
+        rt->SetTransform(D2D1::Matrix3x2F::Scale(k, k) * D2D1::Matrix3x2F::Translation(r.left + 8, r.bottom - 8 - 20) * old);
         rt->FillGeometry(note_.Get(), c.solid(skin::white(0.34f)));
         rt->SetTransform(old);
     }
@@ -811,19 +801,10 @@ void AlbumsView::paint_tile(ID2D1RenderTarget* rt, skin::Canvas& c, int item) {
     const Strings& st = strings_[ai];
     const skin::Palette& p = skin::palette();
     const bool hot = hover_.index == item && (hover_.part == Part::Tile || hover_.part == Part::TilePlay);
-    const D2D1_RECT_F cv = cover_rect(item);
+    const D2D1_RECT_F cv = skin::snap_rect(c, cover_rect(item));
     const D2D1_RECT_F tr = tile_rect(item);
 
-    // Soft shadow: stacked translucent rounded rects (no blur effect in D2D 1.0).
-    const int layers = 4;
-    for (int i = layers; i >= 1; --i) {
-        const float d = i * (hot ? 2.2f : 1.6f);
-        const float dy = (hot ? 3.5f : 2.0f) + i * 0.6f;
-        rt->FillRoundedRectangle(rr(skin::rect(cv.left - d, cv.top - d + dy, cv.right + d, cv.bottom + d + dy), kRadius + d),
-                                 c.solid(skin::black(hot ? 0.085f : 0.075f)));
-    }
-
-    // Cover art.
+    // Cover art: square, no rounding, no shadow, no gloss.
     const float px = kTile * (window() ? window()->scale() : 1.0f);
     ID2D1Bitmap* bmp = al.cover_path.empty() ? nullptr : app.covers().get(rt, al.cover_path, px);
     if (bmp) {
@@ -838,11 +819,12 @@ void AlbumsView::paint_tile(ID2D1RenderTarget* rt, skin::Canvas& c, int item) {
     }
     if (bmp && cover_brush_) {
         const D2D1_SIZE_F bs = bmp->GetSize();
-        const float k = std::max(kTile / std::max(1.0f, bs.width), kTile / std::max(1.0f, bs.height));   // fill, crop centre
+        const float w = skin::width(cv), hgt = skin::height(cv);
+        const float k = std::max(w / std::max(1.0f, bs.width), hgt / std::max(1.0f, bs.height));   // fill, crop centre
         cover_brush_->SetTransform(D2D1::Matrix3x2F::Scale(k, k) *
-                                   D2D1::Matrix3x2F::Translation(cv.left + (kTile - bs.width * k) * 0.5f,
-                                                                 cv.top + (kTile - bs.height * k) * 0.5f));
-        rt->FillRoundedRectangle(rr(cv, kRadius), cover_brush_.Get());
+                                   D2D1::Matrix3x2F::Translation(cv.left + (w - bs.width * k) * 0.5f,
+                                                                 cv.top + (hgt - bs.height * k) * 0.5f));
+        rt->FillRectangle(cv, cover_brush_.Get());
     } else {
         if (!al.cover_path.empty()) {
             const CoverCache::State cs = app.covers().state(al.cover_path, px);
@@ -851,30 +833,24 @@ void AlbumsView::paint_tile(ID2D1RenderTarget* rt, skin::Canvas& c, int item) {
         paint_placeholder(rt, c, cv, st);
     }
 
-    // Glossy top highlight + rims.
-    const float gh = kTile * 0.42f;
-    rt->FillRoundedRectangle(rr(skin::rect(cv.left, cv.top, cv.right, cv.top + gh), kRadius),
-                             c.vgrad(cv.top, cv.top + gh, skin::white(hot ? 0.20f : 0.13f), skin::white(0.0f)));
-    if (hot) rt->FillRoundedRectangle(rr(cv, kRadius), c.solid(skin::white(0.05f)));
-    rt->DrawRoundedRectangle(rr(skin::inflate(cv, -0.5f, -0.5f), kRadius - 0.5f), c.solid(skin::white(0.10f)), 1.0f);
-    rt->DrawRoundedRectangle(rr(skin::inflate(cv, 0.5f, 0.5f), kRadius + 0.5f), c.solid(skin::black(0.55f)), 1.0f);
-
-    if (focus_visible_ && item == focus_)
-        rt->DrawRoundedRectangle(rr(skin::inflate(cv, 3.5f, 3.5f), kRadius + 3.5f), c.solid(p.accent), 2.0f);
+    // 1-px frame just outside the art: dark normally, accent on hover.
+    skin::draw_frame(c, skin::inflate(cv, 1, 1), hot ? p.accent : skin::black(0.45f));
+    if (focus_visible_ && item == focus_) skin::draw_frame(c, skin::inflate(cv, 3, 3), skin::alpha(p.accent, 0.75f));
 
     if (hot) {
         const D2D1_RECT_F pr = play_rect(cv);
-        const D2D1_COLOR_F fg = skin::draw_round_button(c, pr, part_state(Part::TilePlay, item), true);
-        const float isz = kPlay * 0.46f;
-        skin::draw_icon(c, Icon::Play, skin::rect(pr.left + isz * 0.08f, pr.top, pr.right + isz * 0.08f, pr.bottom), fg, isz);
+        const BtnState ps = part_state(Part::TilePlay, item);
+        const D2D1_COLOR_F fg = skin::draw_button(c, pr, ps, false, true);
+        const float off = ps == BtnState::Pressed ? 1.0f : 0.0f;
+        skin::draw_icon(c, Icon::Play, skin::rect(pr.left + 1 + off, pr.top + off, pr.right + 1 + off, pr.bottom + off), fg, 11);
     }
 
-    // Title + artist.
+    // Title + artist (one line each).
     const float ty = tr.top + kTile + kTextTop;
-    gfx::draw_text(rt, st.title, skin::rect(tr.left + 1, ty, tr.right, ty + kTitleH),
-                   gfx::TextStyle(gfx::pt(10.5f), DWRITE_FONT_WEIGHT_SEMI_BOLD), c.solid(hot ? skin::white(1) : p.text));
-    gfx::draw_text(rt, st.artist, skin::rect(tr.left + 1, ty + kTitleH, tr.right, ty + kTitleH + kArtistH),
-                   gfx::TextStyle(gfx::pt(9)), c.solid(p.text2));
+    gfx::draw_text(rt, st.title, skin::rect(tr.left, ty, tr.right, ty + kTitleH),
+                   gfx::TextStyle(gfx::pt(9.5f), DWRITE_FONT_WEIGHT_SEMI_BOLD), c.solid(hot ? skin::white(1) : p.text));
+    gfx::draw_text(rt, st.artist, skin::rect(tr.left, ty + kTitleH, tr.right, ty + kTitleH + kArtistH),
+                   gfx::TextStyle(gfx::pt(8.5f)), c.solid(p.text2));
 }
 
 void AlbumsView::paint_empty(ID2D1RenderTarget* rt, skin::Canvas& c) {
@@ -896,14 +872,19 @@ void AlbumsView::paint_empty(ID2D1RenderTarget* rt, skin::Canvas& c) {
         line1 = T(L"Your library is empty", L"音乐库是空的");
         line2 = T(L"Add a folder with music to see your albums here.", L"添加一个音乐文件夹，专辑会显示在这里。");
     }
-    // Disc emblem.
-    const float er = 30;
-    const D2D1_POINT_2F e{cx, cy - 62};
-    rt->FillEllipse(D2D1::Ellipse(e, er, er), c.vgrad(e.y - er, e.y + er, skin::rgb(0x2A3139), skin::rgb(0x171B20)));
-    rt->DrawEllipse(D2D1::Ellipse(e, er - 0.5f, er - 0.5f), c.solid(skin::white(0.08f)), 1.0f);
-    rt->DrawEllipse(D2D1::Ellipse(e, er * 0.62f, er * 0.62f), c.solid(skin::white(0.05f)), 1.0f);
-    rt->FillEllipse(D2D1::Ellipse(e, 6, 6), c.solid(skin::alpha(p.accent, 0.8f)));
-    rt->FillEllipse(D2D1::Ellipse(e, 2.2f, 2.2f), c.solid(skin::rgb(kContentBg)));
+    // Emblem: a square record sleeve (sunken) with a flat disc peeking out.
+    const float es = 56;
+    const D2D1_RECT_F sleeve = skin::rect(std::round(cx - es * 0.5f - 12), std::round(cy - 62 - es * 0.5f),
+                                          std::round(cx - es * 0.5f - 12) + es, std::round(cy - 62 - es * 0.5f) + es);
+    const D2D1_POINT_2F e{sleeve.right + 2, (sleeve.top + sleeve.bottom) * 0.5f};
+    const float er = es * 0.5f - 4;
+    rt->FillEllipse(D2D1::Ellipse(e, er, er), c.solid(skin::rgb(0x0F1113)));
+    rt->DrawEllipse(D2D1::Ellipse(e, er * 0.72f, er * 0.72f), c.solid(skin::white(0.07f)), 1.0f);
+    rt->DrawEllipse(D2D1::Ellipse(e, er - 0.5f, er - 0.5f), c.solid(skin::white(0.06f)), 1.0f);
+    rt->FillEllipse(D2D1::Ellipse(e, 5, 5), c.solid(p.accent_deep));
+    rt->FillRectangle(sleeve, c.solid(skin::rgb(0x262B31)));
+    skin::draw_bevel(c, sleeve, true);
+    skin::draw_frame(c, skin::inflate(sleeve, 1, 1), p.divider);
 
     gfx::draw_text(rt, line1, skin::rect(b.left + 16, cy - 22, b.right - 16, cy + 2),
                    gfx::TextStyle(gfx::pt(12), DWRITE_FONT_WEIGHT_SEMI_BOLD).center(), c.solid(p.text));
@@ -913,7 +894,7 @@ void AlbumsView::paint_empty(ID2D1RenderTarget* rt, skin::Canvas& c) {
         const BtnState st = part_state(Part::AddFolder);
         const D2D1_COLOR_F fg = skin::draw_text_button(c, btn_add_, st, true);
         D2D1_RECT_F in = btn_add_;
-        if (st == BtnState::Pressed) in.top += 1, in.bottom += 1;
+        if (st == BtnState::Pressed) in.left += 1, in.right += 1, in.top += 1, in.bottom += 1;
         const gfx::TextStyle ts(gfx::pt(9), DWRITE_FONT_WEIGHT_SEMI_BOLD);
         const wchar_t* label = T(L"Add music folder", L"添加音乐文件夹");
         const float tw = gfx::measure_text(label, ts).width;

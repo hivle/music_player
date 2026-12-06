@@ -3,22 +3,22 @@
 //
 //   wide (content ≥ 760 DIPs)                 narrow (< 760)
 //   ┌──────────────────────────────────┐      ┌──────────────────────┐
-//   │ ‹                                │      │ ‹ [cov] Title        │
+//   │ [‹]                              │      │[‹][cov] Title        │
 //   │   ┌────────┐     lyric line      │      │         Artist · Alb │
 //   │   │ cover  │   ▶ CURRENT LINE ◀  │      │      lyric line      │
 //   │   └────────┘     translation     │      │    CURRENT LINE      │
-//   │   reflection     lyric line      │      │      lyric line      │
-//   │    Title                         │      └──────────────────────┘
-//   │  Artist · Album                  │
+//   │    Title         lyric line      │      │      lyric line      │
+//   │  Artist · Album                  │      └──────────────────────┘
 //   └──────────────────────────────────┘
 //
-// Background: vertical gradient tinted from CoverCache::average_color (dark,
-// saturation limited), cross-faded over 400 ms on track change. Cover up to
-// 360 DIPs (min 160 in the wide layout) with glossy highlight, soft shadow and
-// a faded reflection (wide layout only; the narrow layout is a compact header).
+// Look ("dark 2010, matte"): flat dark background with only a faint wash of
+// CoverCache::average_color (cross-faded over 400 ms on track change); the
+// cover is square with a 1-px dark frame (up to 360 DIPs, min 160 in the wide
+// layout) and no reflection, gloss or shadow; the narrow layout is a compact
+// header.
 //
 // Lyrics (App::lyrics() at App::lyrics_time()): the current line is centred,
-// 17 pt semibold with a karaoke sweep (Lyrics::progress), other lines 14 pt
+// 16 pt semibold with a karaoke sweep (Lyrics::progress), other lines 14 pt
 // and fade with distance, translations under each line. Scrolling eases to the
 // current line (frame-rate independent). Wheel / drag browses freely (guide
 // line + time of the line under it); click a line → App::seek(line.time);

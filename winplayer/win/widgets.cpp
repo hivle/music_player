@@ -84,13 +84,7 @@ void Button::set_checked(bool c) {
     invalidate();
 }
 
-D2D1_RECT_F Button::paint_bounds() const {
-    if (style == ButtonStyle::RoundLarge) {
-        const float g = std::max(skin::width(rect), skin::height(rect)) * 0.4f + 2;
-        return skin::inflate(rect, g, g);
-    }
-    return skin::inflate(rect, led ? 8.0f : 2.0f, led ? 8.0f : 2.0f);
-}
+D2D1_RECT_F Button::paint_bounds() const { return skin::inflate(rect, 2.0f, 2.0f); }
 
 void Button::paint(ID2D1RenderTarget* rt, const SkinState& s) {
     skin::Canvas& c = s.canvas;
@@ -105,9 +99,8 @@ void Button::paint(ID2D1RenderTarget* rt, const SkinState& s) {
         case ButtonStyle::Flat:
         default: fg = skin::draw_flat_button(c, rect, st, checked); break;
     }
-    if (st == BtnState::Pressed && style != ButtonStyle::Tab) {
-        content.top += 0.5f;
-        content.bottom += 0.5f;
+    if (st == BtnState::Pressed && style != ButtonStyle::Tab) {   // classic push-in: 1 px right/down
+        content = skin::rect(content.left + 1, content.top + 1, content.right + 1, content.bottom + 1);
     }
     if (dropdown) {
         skin::draw_icon(c, skin::Icon::Menu, skin::rect(content.right - 13, content.top, content.right - 3, content.bottom),
@@ -119,8 +112,8 @@ void Button::paint(ID2D1RenderTarget* rt, const SkinState& s) {
     if (isz <= 0) {
         const float m = std::min(w, h);
         switch (style) {
-            case ButtonStyle::RoundLarge: isz = m * 0.46f; break;
-            case ButtonStyle::Round: isz = m * 0.5f; break;
+            case ButtonStyle::RoundLarge: isz = std::min(16.0f, m * 0.52f); break;
+            case ButtonStyle::Round: isz = std::min(14.0f, m * 0.50f); break;
             default: isz = std::min(16.0f, m - 4); break;
         }
     }
@@ -138,14 +131,14 @@ void Button::paint(ID2D1RenderTarget* rt, const SkinState& s) {
     } else if (icon != skin::Icon::None) {
         D2D1_RECT_F ir = content;
         if (icon == skin::Icon::Play && (style == ButtonStyle::RoundLarge || style == ButtonStyle::Round)) {
-            ir.left += isz * 0.08f;   // optical centring of the triangle
-            ir.right += isz * 0.08f;
+            ir.left += isz * 0.06f;   // optical centring of the triangle
+            ir.right += isz * 0.06f;
         }
         skin::draw_icon(c, icon, ir, fg, isz);
     } else if (!text.empty()) {
         gfx::draw_text(rt, text, skin::inflate(content, -2, 0), text_style, c.solid(fg));
     }
-    if (led) skin::draw_led(c, D2D1_POINT_2F{rect.right - 3.5f, rect.top + 3.5f}, 1.7f, checked && enabled);
+    if (led) skin::draw_led(c, D2D1_POINT_2F{rect.right - 4.0f, rect.top + 4.0f}, 1.5f, checked && enabled);
 }
 
 void Button::on_mouse_up(float x, float y, bool inside) {

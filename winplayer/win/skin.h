@@ -1,5 +1,6 @@
 #pragma once
-// skin: the "2010 glossy dark" look. Palette (with runtime accent), a
+// skin: the "dark 2010, matte, rectangular" look: flat fills, square
+// corners, depth only from 1-px bevels (light top/left, dark bottom/right). Palette (with runtime accent), a
 // per-render-target resource cache (Canvas) and drawing primitives. Every
 // coordinate is in DIPs; render targets are created with the window DPI so
 // D2D scales everything.
@@ -32,20 +33,26 @@ D2D1_COLOR_F mix(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b, float t);   // a�
 D2D1_COLOR_F alpha(const D2D1_COLOR_F& c, float a);                       // same rgb, new alpha
 
 struct Palette {
-    D2D1_COLOR_F body_top, body_bottom;        // window body gradient
-    D2D1_COLOR_F gloss;                        // top gloss start (white 16 %)
-    D2D1_COLOR_F border, inner_highlight;      // outer 1px border / inner 1px highlight
-    D2D1_COLOR_F panel;                        // recessed areas (list background)
+    D2D1_COLOR_F body_top, body_bottom;        // window body (very subtle gradient)
+    D2D1_COLOR_F gloss;                        // legacy: transparent (no gloss in this look)
+    D2D1_COLOR_F border, inner_highlight;      // outer 1px border #0C0E10 / inner bevel highlight
+    D2D1_COLOR_F panel;                        // recessed areas (sunken wells)
     D2D1_COLOR_F accent, accent_deep;
     D2D1_COLOR_F lcd_bg, lcd_lit, lcd_unlit;
     D2D1_COLOR_F text, text2, text_disabled;
-    D2D1_COLOR_F sel_top, sel_bottom, hover;
+    D2D1_COLOR_F sel_top, sel_bottom, hover;  // sel_top == sel_bottom == sel (flat)
     D2D1_COLOR_F lyric_base, lyric_sung_top, lyric_sung_bottom, lyric_inactive;
     D2D1_COLOR_F error;                        // unplayable rows
+    // Surfaces of the main window (views paint content_bg behind lists).
+    D2D1_COLOR_F title_bg, sidebar_bg, content_bg, bar_bg;
+    D2D1_COLOR_F divider;                      // #0C0E10 (+ white 4 % hairline, draw_separator)
+    D2D1_COLOR_F face_top, face_bottom;        // button face
+    D2D1_COLOR_F sel;                          // flat selection fill #1F5FA8 (white text)
+    D2D1_COLOR_F scroll_thumb;                 // #3A424B
 };
 const Palette& palette();
 // Accent as 0xAARRGGBB (alpha ignored). Derives accent_deep, LCD lit colour,
-// selection gradient and sung-lyrics gradient. 0 = default cyan #35C2FF.
+// selection colour and sung-lyrics gradient. 0 = default cyan #35C2FF.
 void set_accent(uint32_t argb_value);
 uint32_t accent_argb();
 constexpr uint32_t kDefaultAccent = 0xFF35C2FF;
@@ -113,47 +120,65 @@ inline bool intersects(const D2D1_RECT_F& a, const D2D1_RECT_F& b) {
 enum class BtnState : uint8_t { Normal, Hover, Pressed, Disabled };
 
 // ---- primitives -----------------------------------------------------------------
-// Window body: vertical gradient, top gloss (45 %), 1px inner highlight, 1px
-// outer border, rounded by `radius`.
-void draw_window_body(Canvas& c, const D2D1_RECT_F& r, float radius, bool active = true);
-// Recessed dark panel (list background etc.) with inner shadow.
-void draw_panel(Canvas& c, const D2D1_RECT_F& r, float radius = 3.0f);
-// LCD panel: dark background, physical-pixel scanlines, inner shadow, bevel.
-void draw_lcd(Canvas& c, const D2D1_RECT_F& r, float radius = 4.0f);
+// Everything is rectangular; `radius` parameters are accepted for source
+// compatibility and ignored. Edges are snapped to device pixels.
 
-// Glossy round button inscribed in r. large = chrome play button (accent glow
-// on hover; glow extends ~35 % beyond r). Returns the icon colour to use.
+// r snapped to the device pixel grid.
+D2D1_RECT_F snap_rect(Canvas& c, const D2D1_RECT_F& r);
+// 1-px (whole device pixels) frame inside r.
+void draw_frame(Canvas& c, const D2D1_RECT_F& r, const D2D1_COLOR_F& col);
+// 1-px bevel inside r: raised = light (white 8 %) top/left + dark (black
+// 45 %) bottom/right; sunken = the inverse. strength scales both alphas.
+void draw_bevel(Canvas& c, const D2D1_RECT_F& r, bool raised, float strength = 1.0f);
+// Sunken well (search box, inputs): flat fill + sunken bevel.
+void draw_sunken(Canvas& c, const D2D1_RECT_F& r, const D2D1_COLOR_F& fill);
+
+// Window body: near-flat fill, 1px border, inner 1px bevel.
+void draw_window_body(Canvas& c, const D2D1_RECT_F& r, float radius = 0, bool active = true);
+// Recessed dark panel (list background etc.): flat + sunken bevel.
+void draw_panel(Canvas& c, const D2D1_RECT_F& r, float radius = 0);
+// LCD panel: dark background, physical-pixel scanlines, sunken bevel.
+void draw_lcd(Canvas& c, const D2D1_RECT_F& r, float radius = 0);
+
+// Rectangular push button filling r: face #343B43 -> #2D333A, 1px border
+// #0C0E10, thin bevel; hover = lighter face + accent border; pressed and
+// checked (latched) = sunken. accent_glyph = play button (accent icon).
+// Returns the icon/text colour to use.
+D2D1_COLOR_F draw_button(Canvas& c, const D2D1_RECT_F& r, BtnState st, bool checked = false,
+                         bool accent_glyph = false);
+// Legacy name: now the rectangular button (large = accent glyph).
 D2D1_COLOR_F draw_round_button(Canvas& c, const D2D1_RECT_F& r, BtnState st, bool large = false,
                                bool checked = false);
-// Flat button background (transparent until hovered). Returns icon colour.
+// Flat button: transparent until hovered (raised bevel), sunken when pressed.
 D2D1_COLOR_F draw_flat_button(Canvas& c, const D2D1_RECT_F& r, BtnState st, bool checked = false);
-// Bevelled push button for text ("Add ▾"). Returns text colour.
+// Push button for text ("Add ▾"); checked = selection-blue face. Returns text colour.
 D2D1_COLOR_F draw_text_button(Canvas& c, const D2D1_RECT_F& r, BtnState st, bool checked = false);
-// LED dot (radius in DIPs); lit = accent core + glow.
+// Small square LED (half size `radius` in DIPs); lit = accent, no glow.
 void draw_led(Canvas& c, D2D1_POINT_2F center, float radius, bool lit);
 
-// Slider: track + accent fill + glossy thumb. bipolar fills from the middle
-// (EQ gains, balance). Thumb radius ~= min(thickness of rect)/2 capped at 6.
+// Slider: 5-px sunken track + flat accent fill + small rectangular thumb.
+// bipolar fills from the middle (EQ gains, balance).
 void draw_slider(Canvas& c, const D2D1_RECT_F& r, bool vertical, float value, BtnState thumb,
                  bool bipolar = false);
 // Thumb centre for a slider value (same geometry as draw_slider).
 D2D1_POINT_2F slider_thumb_pos(const D2D1_RECT_F& r, bool vertical, float value);
 float slider_value_at(const D2D1_RECT_F& r, bool vertical, float x, float y);
 
-// Seek bar: track, played fill with glow, knob when hot, hover marker (<0 = none).
+// Seek bar: 6-px sunken track, flat accent fill, rectangular thumb when hot,
+// hover marker (<0 = none).
 void draw_seekbar(Canvas& c, const D2D1_RECT_F& r, float value, float hover, bool hot, bool enabled = true);
 
-// Thin scrollbar: track rect + thumb rect.
+// Thin rectangular scrollbar: flat track + flat thumb.
 void draw_scrollbar(Canvas& c, const D2D1_RECT_F& track, const D2D1_RECT_F& thumb, BtnState st);
 
-// List row background.
+// List row background (flat selection fill).
 void draw_row(Canvas& c, const D2D1_RECT_F& r, bool selected, bool hover, bool focused = false,
               bool alternate = false);
-// Etched separator (dark line + 1px light line), horizontal or vertical.
+// Divider: #0C0E10 line + white 4 % hairline, horizontal or vertical.
 void draw_separator(Canvas& c, D2D1_POINT_2F a, D2D1_POINT_2F b);
 
-// Tab: active tabs are a raised top-rounded shape with an accent top line.
-// Returns the text colour.
+// Tab: the active tab is a raised square-cornered face with an accent top
+// line. Returns the text colour.
 D2D1_COLOR_F draw_tab(Canvas& c, const D2D1_RECT_F& r, bool active, bool hover);
 
 // 7-segment display. text may contain 0-9 : . - space and a few letters

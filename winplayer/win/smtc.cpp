@@ -42,6 +42,13 @@ enum : int { kTypeMusic = 1 };
 enum : int { kBtnPlay = 0, kBtnPause = 1, kBtnStop = 2, kBtnNext = 6, kBtnPrevious = 7 };
 
 
+}  // namespace
+
+// The interfaces must NOT live in an anonymous namespace: GCC then "knows"
+// no class implements them (nothing in this TU derives from them) and
+// devirtualises calls into __cxa_pure_virtual, which crashes at runtime.
+namespace smtc_abi {
+
 struct IMusicDisplayProperties : IInspectable {   // 6bbf0c59-d0a0-4d26-92a0-f978e1d18e7b
     virtual HRESULT STDMETHODCALLTYPE get_Title(HSTRING* value) = 0;
     virtual HRESULT STDMETHODCALLTYPE put_Title(HSTRING value) = 0;
@@ -116,6 +123,12 @@ struct ISmtc : IInspectable {   // 99fa3ff4-1742-42a6-902e-087d41f965ec
     virtual HRESULT STDMETHODCALLTYPE add_PropertyChanged(IUnknown* handler, EventRegistrationToken* token) = 0;
     virtual HRESULT STDMETHODCALLTYPE remove_PropertyChanged(EventRegistrationToken token) = 0;
 };
+
+}  // namespace smtc_abi
+
+namespace {
+
+using namespace smtc_abi;
 
 // ---- helpers ------------------------------------------------------------------------
 void log_hr(const char* what, HRESULT hr) {
