@@ -80,6 +80,10 @@ public:
         bool null_backend = false;    // tests: miniaudio null device (real-time paced)
         uint32_t sample_rate = 0;     // 0 = device native
         std::string device_key;       // empty = system default (follows default changes)
+        // Tests: no audio device at all. The device callback path runs only
+        // inside render_offline() on the caller's thread (output rate =
+        // sample_rate, or 48000 if 0); the decode thread runs normally.
+        bool offline = false;
     };
 
     AudioEngine();
@@ -119,6 +123,15 @@ public:
 
     std::vector<OutputDevice> list_devices();
     bool set_device(const std::string& key);  // empty = default; keeps playing
+
+    // Offline mode only (Options::offline): first waits (up to ~5 s) until the
+    // decode thread has handled every earlier call and is idle, then renders
+    // `frames` stereo frames of output into `out` exactly as the device
+    // callback would. Returns `frames`, or 0 (and writes silence) while the
+    // virtual device is stopped (paused / stopped). frames == 0 only waits.
+    size_t render_offline(float* out, size_t frames);
+    // Output sample rate in use (device rate, or the offline rate).
+    uint32_t output_sample_rate() const;
 
     struct Impl;
 private:

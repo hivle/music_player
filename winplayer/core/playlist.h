@@ -78,8 +78,11 @@ private:
     void rebuild_index();
     std::vector<TrackInfo> items_;
     // id → index cache, shuffle order, etc. Implementation-defined members:
-    std::vector<std::pair<uint64_t, int>> index_cache_;
-    std::vector<uint64_t> shuffle_order_;
+    std::vector<std::pair<uint64_t, int>> index_cache_;  // open-addressing table (id 0 = empty slot)
+    std::vector<uint64_t> shuffle_order_;                // permutation of all ids (current cycle)
+    unsigned index_shift_ = 64;                          // 64 - log2(index_cache_.size())
+    size_t shuffle_pos_ = 0;                             // hint: position of current_ in shuffle_order_
+    uint64_t rng_ = 0;                                   // splitmix64 state
     uint64_t current_ = 0;
     uint64_t version_ = 0;
     bool modified_ = false;
