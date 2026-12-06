@@ -1,0 +1,376 @@
+// UI framework demo (not part of the app build: the .txt extension keeps it
+// out of CMake's win/*.cpp glob). Build from a scratch directory:
+//
+//   x86_64-w64-mingw32-g++-posix -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter
+//     -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -municode
+//     -I winplayer/win -x c++ winplayer/win/uifw_demo.cpp.txt -x none
+//     winplayer/win/{gfx,skin,widgets,skin_window,dock}.cpp -o uifw_demo.exe
+//     -static -ld2d1 -ldwrite -lwindowscodecs -ldwmapi -luxtheme -lcomctl32 -lshell32
+//     -lshlwapi -lole32 -loleaut32 -luuid -lgdi32 -luser32 -lwinmm -limm32
+//   (one command line). Env: WP_FONT=<family>, WP_ACCENT=RRGGBB.
+//
+// Two windows: a main-player-like window (title row with marquee, LCD with
+// 7-segment time + spectrum, volume, LED toggles, seek bar, transport) and a
+// "gallery" window docked below it (tabs, toolbar, list rows, scrollbar, all
+// icons, EQ sliders, LEDs, text buttons). Drag the main window: the gallery
+// follows. Drag the gallery away: it undocks; bring it back: it snaps.
+
+#include "dock.h"
+#include "gfx.h"
+#include "skin.h"
+#include "skin_window.h"
+#include "widgets.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+using namespace wp;
+using skin::Icon;
+
+namespace {
+
+std::wstring fmt_time(int s) {
+    wchar_t b[16];
+    std::swprintf(b, 16, L"%02d:%02d", s / 60, s % 60);
+    return b;
+}
+
+constexpr int kTrackLen = 281;   // 4:41
+
+class DemoMain : public SkinWindow {
+public:
+    bool playing = true;
+    float pos = 205;   // seconds
+    float bars[20] = {}, peaks[20] = {};
+    float t = 0;
+
+    void build() {
+        auto* logo = add<Button>(ButtonStyle::Flat, Icon::Play);
+        logo->id = 1;
+        logo->tooltip = L"WinPlayer";
+        logo->icon_size = 11;
+        marquee = add<Marquee>(gfx::TextStyle(gfx::pt(9)).bold(DWRITE_FONT_WEIGHT_SEMI_BOLD));
+        marquee->set_text(L"周杰伦 – 晴天 · 七里香 (2004) · 日本語のテスト「夜に駆ける」 · 한국어 테스트 · Long marquee text");
+        menu = add<Button>(ButtonStyle::Flat, Icon::Menu);
+        menu->tooltip = L"Main menu";
+        mini = add<Button>(ButtonStyle::Flat, Icon::MiniMode);
+        mini->tooltip = L"Mini mode";
+        minb = add<Button>(ButtonStyle::Flat, Icon::Minimize);
+        minb->tooltip = L"Minimise";
+        minb->on_click = [this] { ShowWindow(hwnd(), SW_MINIMIZE); };
+        close = add<Button>(ButtonStyle::Flat, Icon::Close);
+        close->tooltip = L"Close";
+        close->on_click = [] { PostQuitMessage(0); };
+
+        format = add<Label>(L"MP3 · 320 kbps · 44.1 kHz · Stereo", gfx::TextStyle(gfx::pt(7.5f)));
+        format->role = skin::Role::LcdLit;
+
+        mute = add<Button>(ButtonStyle::Flat, Icon::Volume2);
+        mute->tooltip = L"Mute";
+        mute->toggle = true;
+        mute->on_click = [this] { mute->set_icon(mute->checked ? Icon::Mute : Icon::Volume2); };
+        volume = add<Slider>(false);
+        volume->set_value(0.7f);
+        volume->default_value = 0.8f;
+        volume->tooltip = L"Volume";
+        volume->on_change = [this](float v, bool) {
+            mute->set_icon(v < 0.01f ? Icon::Volume0 : v < 0.34f ? Icon::Volume1 : v < 0.67f ? Icon::Volume2 : Icon::Volume3);
+        };
+        const wchar_t* names[4] = {L"PL", L"LRC", L"EQ", nullptr};
+        const wchar_t* tips[4] = {L"Playlist", L"Lyrics", L"Equalizer", L"Desktop lyrics"};
+        for (int i = 0; i < 4; ++i) {
+            toggles[i] = add<ToggleButton>(i == 3 ? Icon::DesktopLyrics : Icon::None, names[i] ? names[i] : L"");
+            toggles[i]->tooltip = tips[i];
+            toggles[i]->text_style = gfx::TextStyle(gfx::pt(7.5f)).bold().center();
+        }
+        toggles[0]->checked = true;
+        toggles[2]->checked = true;
+
+        seek = add<SeekBar>();
+        seek->set_value(pos / kTrackLen);
+        seek->format_tooltip = [](float p) { return fmt_time(static_cast<int>(p * kTrackLen)); };
+        seek->on_seek = [this](float p) { pos = p * kTrackLen; invalidate(time_rect()); };
+
+        open = add<Button>(ButtonStyle::Flat, Icon::Open);
+        open->tooltip = L"Open files";
+        prev = add<Button>(ButtonStyle::Round, Icon::Prev);
+        prev->tooltip = L"Previous";
+        play = add<Button>(ButtonStyle::RoundLarge, Icon::Pause);
+        play->tooltip = L"Play / Pause";
+        play->on_click = [this] {
+            playing = !playing;
+            play->set_icon(playing ? Icon::Pause : Icon::Play);
+            marquee->set_active(playing);
+            if (playing) start_animation(); else stop_animation();
+            invalidate(lcd_rect());
+        };
+        next = add<Button>(ButtonStyle::Round, Icon::Next);
+        next->tooltip = L"Next";
+        stop = add<Button>(ButtonStyle::Round, Icon::Stop);
+        stop->tooltip = L"Stop";
+        mode = add<Button>(ButtonStyle::Flat, Icon::RepeatAll);
+        mode->tooltip = L"Play mode: repeat all";
+        mode->on_click = [this] {
+            static const Icon cyc[4] = {Icon::Sequential, Icon::RepeatAll, Icon::RepeatOne, Icon::Shuffle};
+            static int k = 1;
+            k = (k + 1) % 4;
+            mode->set_icon(cyc[k]);
+            invalidate(lcd_rect());
+        };
+        start_animation();
+    }
+
+    D2D1_RECT_F lcd_rect() const { return skin::rect(8, 25, 252, 86); }
+    D2D1_RECT_F time_rect() const { return skin::rect(30, 31, 112, 59); }
+    D2D1_RECT_F spec_rect() const { return skin::rect(122, 34, 244, 62); }
+
+    void layout(float w, float h) override {
+        auto* logo = widgets()[0].get();
+        logo->set_rect(6, 3, 18, 18);
+        marquee->set_rect(skin::rect(28, 3, w - 92, 21));
+        menu->set_rect(w - 88, 3, 20, 18);
+        mini->set_rect(w - 66, 3, 20, 18);
+        minb->set_rect(w - 44, 3, 20, 18);
+        close->set_rect(w - 22, 3, 18, 18);
+        format->set_rect(skin::rect(16, 66, 248, 82));
+        mute->set_rect(258, 27, 20, 20);
+        volume->set_rect(skin::rect(280, 28, w - 8, 46));
+        for (int i = 0; i < 4; ++i) toggles[i]->set_rect(258 + i * 29.0f, 56, 27, 22);
+        seek->set_rect(skin::rect(8, 89, w - 8, 101));
+        open->set_rect(12, 107, 24, 24);
+        prev->set_rect(126, 108, 26, 26);
+        play->set_rect(173, 104, 34, 34);
+        next->set_rect(228, 108, 26, 26);
+        stop->set_rect(270, 108, 26, 26);
+        mode->set_rect(w - 36, 107, 24, 24);
+    }
+
+    void paint(ID2D1RenderTarget* rt) override {
+        paint_body(rt);
+        skin::Canvas& c = canvas();
+        const skin::Palette& p = skin::palette();
+        if (skin::intersects(paint_clip(), skin::inflate(lcd_rect(), 2, 2))) {
+            skin::draw_lcd(c, lcd_rect());
+            skin::draw_icon(c, playing ? Icon::Play : Icon::Pause, skin::rect(14, 36, 26, 48), p.lcd_lit, 11);
+            skin::draw_7seg(c, time_rect(), fmt_time(static_cast<int>(pos)), p.lcd_lit, p.lcd_unlit, 0);
+            skin::draw_icon(c, mode->icon, skin::rect(228, 66, 244, 82), skin::alpha(p.lcd_lit, 0.8f), 12);
+            skin::draw_spectrum(c, spec_rect(), bars, peaks, 20, 1.0f);
+        }
+        skin::draw_separator(c, D2D1::Point2F(8, 23), D2D1::Point2F(size_w() - 8, 23));
+        paint_widgets(rt);
+    }
+
+    float size_w() const { return client_size().width; }
+
+    void on_tick(float dt) override {
+        if (!playing) return;
+        t += dt;
+        const int before = static_cast<int>(pos);
+        pos += dt;
+        if (pos >= kTrackLen) pos = 0;
+        if (static_cast<int>(pos) != before) {
+            invalidate(time_rect());
+            seek->set_value(pos / kTrackLen);
+        }
+        for (int i = 0; i < 20; ++i) {
+            const float base = 0.85f - i * 0.03f;
+            float v = base * (0.55f + 0.45f * std::sin(t * (2.1f + i * 0.37f) + i * 1.7f)) *
+                      (0.75f + 0.25f * std::sin(t * 5.3f + i));
+            v = std::fmax(0.0f, std::fmin(1.0f, v));
+            bars[i] = v > bars[i] ? v : bars[i] - dt * 1.6f;
+            if (bars[i] < 0) bars[i] = 0;
+            peaks[i] = bars[i] > peaks[i] ? bars[i] : peaks[i] - dt * 0.35f;
+        }
+        invalidate(spec_rect());
+    }
+
+    LRESULT handle(UINT msg, WPARAM wp, LPARAM lp, bool& handled) override {
+        if (msg == WM_CLOSE) {
+            PostQuitMessage(0);
+            handled = true;
+        }
+        return 0;
+    }
+
+    Marquee* marquee = nullptr;
+    Button *menu = nullptr, *mini = nullptr, *minb = nullptr, *close = nullptr, *mute = nullptr;
+    Label* format = nullptr;
+    Slider* volume = nullptr;
+    ToggleButton* toggles[4] = {};
+    SeekBar* seek = nullptr;
+    Button *open = nullptr, *prev = nullptr, *play = nullptr, *next = nullptr, *stop = nullptr, *mode = nullptr;
+};
+
+class DemoGallery : public SkinWindow {
+public:
+    void build() {
+        const wchar_t* tabs[3] = {L"默认列表", L"Favourites", L"日本語"};
+        for (int i = 0; i < 3; ++i) {
+            tab[i] = add<Button>(ButtonStyle::Tab, Icon::None, tabs[i]);
+            tab[i]->on_click = [this, i] {
+                for (int k = 0; k < 3; ++k) tab[k]->set_checked(k == i);
+            };
+        }
+        tab[0]->checked = true;
+        plus = add<Button>(ButtonStyle::Flat, Icon::Plus);
+        plus->tooltip = L"New playlist";
+        add_b = add<Button>(ButtonStyle::Text, Icon::Plus, L"Add");
+        add_b->dropdown = true;
+        rem_b = add<Button>(ButtonStyle::Text, Icon::Minus, L"Remove");
+        sort_b = add<Button>(ButtonStyle::Text, Icon::Sort, L"Sort");
+        list_b = add<Button>(ButtonStyle::Text, Icon::None, L"List");
+        list_b->dropdown = true;
+        dis_b = add<Button>(ButtonStyle::Text, Icon::None, L"Disabled");
+        dis_b->enabled = false;
+        scroll = add<ScrollBar>(true);
+        scroll->set(120, 6, 30);
+        for (int i = 0; i < static_cast<int>(Icon::Count) - 1; ++i) {
+            icons[i] = add<Button>(ButtonStyle::Flat, static_cast<Icon>(i + 1));
+            icons[i]->tooltip = skin::icon_name(static_cast<Icon>(i + 1));
+        }
+        for (int i = 0; i < 11; ++i) {
+            eq[i] = add<Slider>(true);
+            eq[i]->bipolar = true;
+            eq[i]->set_value(i == 0 ? 0.5f : 0.5f + 0.4f * std::sin(i * 0.8f));
+            eq[i]->tooltip = L"Double-click resets";
+        }
+        bal = add<Slider>(false);
+        bal->bipolar = true;
+        bal->set_value(0.62f);
+        bal->tooltip = L"Balance";
+        led_on = add<ToggleButton>(Icon::None, L"ON");
+        led_on->checked = true;
+        led_on->text_style = gfx::TextStyle(gfx::pt(7.5f)).bold().center();
+        round_dis = add<Button>(ButtonStyle::Round, Icon::Stop);
+        round_dis->enabled = false;
+        footer = add<Label>(L"6 首 · 23:41 · filter: 0", gfx::TextStyle(gfx::pt(8)));
+        footer->role = skin::Role::Text2;
+        hint = add<Label>(L"Hover / drag / wheel anything", gfx::TextStyle(gfx::pt(8)).right());
+        hint->role = skin::Role::TextDisabled;
+        set_min_size(300, 300);
+    }
+
+    D2D1_RECT_F list_rect() const { return skin::rect(8, 58, client_size().width - 8, 58 + 6 * 22 + 2); }
+
+    void layout(float w, float h) override {
+        float x = 8;
+        for (int i = 0; i < 3; ++i) {
+            const float tw = gfx::measure_text(tab[i]->text, tab[i]->text_style).width + 18;
+            tab[i]->set_rect(x, 6, tw, 22);
+            x += tw + 2;
+        }
+        plus->set_rect(x + 2, 7, 20, 20);
+        add_b->set_rect(8, 32, 62, 22);
+        rem_b->set_rect(74, 32, 74, 22);
+        sort_b->set_rect(152, 32, 58, 22);
+        list_b->set_rect(214, 32, 54, 22);
+        dis_b->set_rect(272, 32, w - 280, 22);
+        const D2D1_RECT_F lr = list_rect();
+        scroll->set_rect(skin::rect(lr.right - 9, lr.top + 2, lr.right - 2, lr.bottom - 2));
+        const int n = static_cast<int>(Icon::Count) - 1;
+        const float iy = lr.bottom + 6;
+        for (int i = 0; i < n; ++i) icons[i]->set_rect(8 + (i % 17) * 21.6f, iy + (i / 17) * 22, 21, 21);
+        const float ey = iy + 48;
+        for (int i = 0; i < 11; ++i) eq[i]->set_rect(10 + i * 22.0f + (i ? 10 : 0), ey, 16, h - ey - 26);
+        bal->set_rect(skin::rect(272, ey + 4, w - 10, ey + 20));
+        led_on->set_rect(272, ey + 30, 34, 22);
+        round_dis->set_rect(316, ey + 28, 26, 26);
+        footer->set_rect(skin::rect(10, h - 22, 200, h - 4));
+        hint->set_rect(skin::rect(160, h - 22, w - 10, h - 4));
+    }
+
+    void paint(ID2D1RenderTarget* rt) override {
+        paint_body(rt);
+        skin::Canvas& c = canvas();
+        const skin::Palette& p = skin::palette();
+        const float w = client_size().width;
+        skin::draw_separator(c, D2D1::Point2F(4, 28), D2D1::Point2F(w - 4, 28));
+        const D2D1_RECT_F lr = list_rect();
+        if (skin::intersects(paint_clip(), skin::inflate(lr, 2, 2))) {
+            skin::draw_panel(c, lr);
+            static const wchar_t* rows[6][2] = {
+                {L"1. 周杰伦 – 晴天", L"04:29"},       {L"2. YOASOBI – 夜に駆ける", L"04:21"},
+                {L"3. IU – 밤편지 (Through the Night)", L"04:13"}, {L"4. Adele – Someone Like You", L"04:45"},
+                {L"5. 王菲 – 红豆", L"04:18"},          {L"6. missing file.mp3", L"--:--"}};
+            gfx::TextStyle ts(gfx::pt(10));
+            gfx::TextStyle tr = gfx::TextStyle(gfx::pt(10)).right();
+            for (int i = 0; i < 6; ++i) {
+                const D2D1_RECT_F r = skin::rect(lr.left + 1, lr.top + 1 + i * 22, lr.right - 11, lr.top + 1 + (i + 1) * 22);
+                const bool sel = i == 2, hov = i == 4, playing = i == 1;
+                skin::draw_row(c, r, sel, hov, sel, i % 2 == 1);
+                D2D1_COLOR_F col = sel ? skin::white(1) : playing ? p.accent : (i == 5 ? p.error : p.text);
+                gfx::TextStyle s = ts;
+                if (playing) s.weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+                gfx::draw_text(rt, rows[i][0], skin::rect(r.left + 6, r.top, r.right - 52, r.bottom), s, c.solid(col));
+                gfx::draw_text(rt, rows[i][1], skin::rect(r.right - 50, r.top, r.right - 6, r.bottom), tr,
+                               c.solid(sel ? skin::white(1) : p.text2));
+            }
+        }
+        const float ey = lr.bottom + 6 + 44;
+        skin::draw_separator(c, D2D1::Point2F(8, ey), D2D1::Point2F(w - 8, ey));
+        skin::draw_separator(c, D2D1::Point2F(262, ey + 6), D2D1::Point2F(262, client_size().height - 28));
+        skin::draw_led(c, D2D1::Point2F(354, ey + 41), 2.2f, true);
+        skin::draw_led(c, D2D1::Point2F(364, ey + 41), 2.2f, false);
+        // 7-seg sampler.
+        skin::draw_lcd(c, skin::rect(272, ey + 62, w - 10, ey + 84), 3);
+        skin::draw_7seg(c, skin::rect(278, ey + 66, w - 16, ey + 80), L"-12.5", p.lcd_lit, p.lcd_unlit, 2);
+        paint_widgets(rt);
+    }
+
+    Button* tab[3] = {};
+    Button *plus = nullptr, *add_b = nullptr, *rem_b = nullptr, *sort_b = nullptr, *list_b = nullptr, *dis_b = nullptr;
+    ScrollBar* scroll = nullptr;
+    Button* icons[64] = {};
+    Slider* eq[11] = {};
+    Slider* bal = nullptr;
+    ToggleButton* led_on = nullptr;
+    Button* round_dis = nullptr;
+    Label *footer = nullptr, *hint = nullptr;
+};
+
+}  // namespace
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    using SetCtx = BOOL(WINAPI*)(HANDLE);
+    if (HMODULE u = GetModuleHandleW(L"user32.dll")) {
+        FARPROC p = GetProcAddress(u, "SetProcessDpiAwarenessContext");
+        SetCtx fn = nullptr;
+        std::memcpy(&fn, &p, sizeof(fn));
+        if (fn) fn(reinterpret_cast<HANDLE>(-4));   // PER_MONITOR_AWARE_V2
+    }
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    {
+        DockManager dock;
+        DemoMain main;
+        DemoGallery gallery;
+        const wchar_t* env = _wgetenv(L"WP_ACCENT");
+        if (env && *env) skin::set_accent(static_cast<uint32_t>(wcstoul(env, nullptr, 16)));
+        // Widgets may be added before create(); layout() runs on the first WM_SIZE.
+        main.build();
+        gallery.build();
+        if (!main.create(L"WinPlayer UI demo", RECT{120, 80, 120 + 380, 80 + 136}, nullptr, false, false)) return 1;
+        const RECT mr = main.window_rect();
+        const float gh = 340;
+        if (!gallery.create(L"Gallery", RECT{mr.left, mr.bottom, mr.left + 380, mr.bottom + static_cast<LONG>(gh)},
+                            main.hwnd(), true, false))
+            return 1;
+        // Created at 96-dpi px; re-place directly below the main window.
+        gallery.move_to(mr.left, mr.bottom);
+        dock.set_main(&main);
+        dock.add(&gallery);
+        main.show();
+        gallery.show(false);
+        dock.update_docking();
+        MSG msg;
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    skin::shutdown();
+    gfx::shutdown();
+    CoUninitialize();
+    return 0;
+}

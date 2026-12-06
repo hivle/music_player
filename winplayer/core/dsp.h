@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -51,17 +52,32 @@ public:
     void process(float* interleaved, uint32_t frames) noexcept;
     void reset() noexcept;  // clear filter state (audio thread, e.g. after seek)
 private:
-    struct Coeffs { float b0, b1, b2, a1, a2; };
+    // b1/b2 hold (b1 - a1*b0) and (b2 - a2*b0): see dsp.cpp (exact identity
+    // for 0 dB bands, less cancellation for low bands).
+    struct Coeffs { float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0; };
     struct Params {
         bool active = false;
         float preamp = 1.0f;
         Coeffs c[kEqBands];
+        uint32_t channels = 0;     // 0 = invalid format → process() is a no-op
+        uint32_t band_mask = 0;    // bands whose filter is not the identity
+        uint32_t ramp_frames = 1;  // preamp ramp length (~10 ms)
     };
     void rebuild();
+    void publish(const Params& p);
+    void acquire() noexcept;
     EqSettings settings_;
     uint32_t rate_ = 44100, channels_ = 2;
     Params params_[2];
-    std::atomic<int> current_{0};
+    std::atomic<int> current_{0};   // publication sequence; params_[current_ & 1] is live
+    std::mutex write_mutex_;        // serialises writers; never taken by process()
+    std::atomic<int> reading_{-1};  // slot the audio thread is copying (hazard)
+    // Audio-thread state.
+    Params live_;
+    int seen_ = -1;
+    float gain_ = 1.0f, gain_step_ = 0.0f, gain_target_ = 1.0f;
+    uint32_t ramp_left_ = 0;
+    uint32_t state_mask_ = 0;  // bands that may hold non-zero filter state
     float z1_[8][kEqBands] = {}, z2_[8][kEqBands] = {};
 };
 
