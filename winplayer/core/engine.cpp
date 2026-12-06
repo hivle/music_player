@@ -239,6 +239,10 @@ struct Slot {
     StreamInfo info;
 };
 
+// Seconds from the API / playlist: NaN, infinities, negatives and absurd
+// values (llround overflow) become something safe.
+double sane_seconds(double s) { return std::isfinite(s) && s > 0 ? std::min(s, 1e7) : 0.0; }
+
 uint64_t next_pow2(uint64_t v) {
     uint64_t p = 1;
     while (p < v) p <<= 1;
@@ -296,7 +300,7 @@ struct AudioEngine::Impl {
     bool inited = false;
 
     std::thread thread;
-    std::thread::id thread_id;
+    std::atomic<std::thread::id> thread_id{};  // set by the decode thread itself
     Wakeup wake;
 
     // ------------------------------------------------------------------
@@ -999,8 +1003,10 @@ struct AudioEngine::Impl {
         cur.info = cur.dec->info();
         cur.instance = ++instance_counter;
         const double rate = cur.info.sample_rate;
-        cur.start_frame = t.start > 0 ? uint64_t(std::llround(t.start * rate)) : 0;
-        cur.end_frame = t.end > t.start && t.end > 0 ? uint64_t(std::llround(t.end * rate)) : 0;
+        const double start = sane_seconds(t.start), stop = sane_seconds(t.end);
+        offset = sane_seconds(offset);
+        cur.start_frame = uint64_t(std::llround(start * rate));
+        cur.end_frame = stop > start ? uint64_t(std::llround(stop * rate)) : 0;
         cur.pos = 0;
         const uint64_t len = cur.info.length_frames;
         if (len > 0 && cur.start_frame >= len) {
@@ -1211,13 +1217,13 @@ struct AudioEngine::Impl {
         last_play_track = req.track;
         last_play_gen = gen;
         last_play_instance = 0;
-        if (open_chain(req.track, std::max(0.0, req.offset), gen, false) && cur.dec) last_play_instance = cur.instance;
+        if (open_chain(req.track, sane_seconds(req.offset), gen, false) && cur.dec) last_play_instance = cur.instance;
     }
 
     void handle_seek(double pos, uint64_t captured_seq, uint64_t gen) {
         prod_gen = gen;
         eos_pending = false;
-        pos = std::max(0.0, pos);
+        pos = sane_seconds(pos);
         // The track to seek in: the one audible when seek() was called...
         Slot target;
         bool have = false;
@@ -1381,6 +1387,7 @@ struct AudioEngine::Impl {
     }
 
     void thread_main() {
+        thread_id.store(std::this_thread::get_id());
 #ifdef _WIN32
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
@@ -1431,13 +1438,18 @@ struct AudioEngine::Impl {
                 // Out of memory somewhere in the producer: drop the source.
                 close_source();
             }
-            int timeout = update_device();
-            if (!device_running) {
-                consumer_sync();
-                drain_activations();
-                check_finish();
+            int timeout = -1;
+            try {
+                timeout = update_device();
+                if (!device_running) {
+                    consumer_sync();
+                    drain_activations();
+                    check_finish();
+                }
+                emit_state();
+            } catch (...) {
+                close_source();
             }
-            emit_state();
             if (cmd_seq.load() != snapshot_seq || !actq.empty() || device_lost.load()) continue;
             producer_idle.store(true);
             if (!wake.pending()) wake.wait(timeout);
@@ -1530,6 +1542,15 @@ struct AudioEngine::Impl {
     }
 
     void stop_all() {
+        if (thread.joinable() && std::this_thread::get_id() == thread_id.load()) {
+            // shutdown() from inside on_event/next_track: cannot join
+            // ourselves. Ask the thread to quit; the owner's later
+            // shutdown()/destructor (on another thread) joins it.
+            std::lock_guard<std::mutex> lock(cmd_mutex);
+            quit = true;
+            cmd_seq.fetch_add(1);
+            return;
+        }
         if (thread.joinable()) {
             {
                 std::lock_guard<std::mutex> lock(cmd_mutex);
@@ -1611,7 +1632,6 @@ bool AudioEngine::init(Callbacks cb, const Options& opt, std::string* error) {
         I.eq.set_format(rate, kOutChannels);
         I.inited = true;
         I.thread = std::thread([&I] { I.thread_main(); });
-        I.thread_id = I.thread.get_id();
         return true;
     } catch (const std::exception& e) {
         if (error) *error = e.what();
@@ -1632,7 +1652,7 @@ void AudioEngine::play(const EngineTrack& t, double offset) {
     {
         std::lock_guard<std::mutex> lock(I.cmd_mutex);
         try {
-            I.req_play = Impl::PlayReq{t, offset};
+            I.req_play = Impl::PlayReq{t, sane_seconds(offset)};
         } catch (...) {
             return;
         }
@@ -1696,8 +1716,8 @@ void AudioEngine::stop() {
 
 void AudioEngine::seek(double seconds) {
     Impl& I = *impl_;
-    if (!I.inited || !(seconds == seconds)) return;  // NaN
-    seconds = std::max(0.0, seconds);
+    if (!I.inited || std::isnan(seconds)) return;
+    seconds = sane_seconds(seconds);
     {
         std::lock_guard<std::mutex> lock(I.cmd_mutex);
         if (I.get_state() == PlayState::Stopped) return;
@@ -1806,7 +1826,7 @@ bool AudioEngine::set_device(const std::string& key) {
     uint64_t id = ++I.device_req_id;
     I.cmd_seq.fetch_add(1);
     I.wake.post();
-    if (std::this_thread::get_id() == I.thread_id) return true;  // from on_event: can't wait
+    if (std::this_thread::get_id() == I.thread_id.load()) return true;  // from on_event: can't wait
     I.device_cv.wait_for(lock, std::chrono::seconds(5), [&] { return I.device_done_id >= id || I.quit; });
     return I.device_done_id >= id && I.device_result;
 }

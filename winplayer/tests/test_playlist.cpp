@@ -337,6 +337,50 @@ TEST(sort_is_stable_and_folds_cjk) {
     CHECK_NEAR(cue.at(2).start, 200, 1e-9);
 }
 
+TEST(sort_order_matches_natural_compare) {
+    // Random titles from a nasty alphabet (digit runs with leading zeros,
+    // fullwidth digits and letters, case, CJK, kana, punctuation) must come
+    // out ordered by text::natural_compare on the folded strings.
+    const char* atoms[] = {"0", "1", "2", "9", "00", "007", "10", "a", "A", "b", "Z", " ", "-", ".", "_",
+                           "\xEF\xBC\x91",        // fullwidth 1
+                           "\xEF\xBC\xA1",        // fullwidth A
+                           "\xE4\xB8\x83",        // 七
+                           "\xE3\x82\xB5",        // サ
+                           "\xE3\x81\x95",        // さ
+                           "\xC3\x89", "\xC3\xA9",  // É é
+                           "~", "9999999999999999999999"};
+    const size_t na = sizeof atoms / sizeof atoms[0];
+    uint64_t seed = 12345;
+    auto rnd = [&](size_t n) {
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        return size_t((seed >> 33) % n);
+    };
+    std::vector<PlaylistEntry> v;
+    for (int i = 0; i < 3000; ++i) {
+        std::string t;
+        const size_t len = 1 + rnd(6);
+        for (size_t k = 0; k < len; ++k) t += atoms[rnd(na)];
+        v.push_back(E("/m/" + std::to_string(i) + ".mp3", t));
+    }
+    Playlist pl;
+    pl.add(v);
+    for (const bool desc : {false, true}) {
+        pl.sort(SortKey::Title, desc);
+        int bad = 0;
+        for (size_t i = 1; i < pl.size(); ++i) {
+            const int c = text::natural_compare(text::fold_case(pl.at(i - 1).title), text::fold_case(pl.at(i).title));
+            if (desc ? c < 0 : c > 0) ++bad;
+        }
+        CHECK_EQ(bad, 0);
+    }
+    pl.sort(SortKey::Path);
+    int bad = 0;
+    for (size_t i = 1; i < pl.size(); ++i)
+        if (text::natural_compare(text::fold_case(pl.at(i - 1).path), text::fold_case(pl.at(i).path)) > 0) ++bad;
+    CHECK_EQ(bad, 0);
+    CHECK(index_consistent(pl));
+}
+
 TEST(clear_remove_missing_and_duplicates) {
     Playlist pl;
     pl.add({
@@ -347,10 +391,11 @@ TEST(clear_remove_missing_and_duplicates) {
         E("/m/A.mp3"),                                  // case differs
     });
     const uint64_t first_a = pl.at(0).id;
-    CHECK_EQ(pl.remove_duplicates(), 5);
 #ifdef _WIN32
+    CHECK_EQ(pl.remove_duplicates(), 6);  // case-insensitive file system
     CHECK_EQ(pl.size(), size_t(5));
 #else
+    CHECK_EQ(pl.remove_duplicates(), 5);
     CHECK_EQ(pl.size(), size_t(6));
 #endif
     CHECK_EQ(pl.at(0).id, first_a);  // keeps the first
@@ -747,7 +792,12 @@ TEST(perf_20k_items) {
     for (size_t i = 0; i < n; ++i) {
         const size_t k = (i * 7919) % n;  // scrambled numbering
         std::string title = (k % 3 == 0) ? "\xE6\xAD\x8C\xE6\x9B\xB2 " + std::to_string(k) : "Song " + std::to_string(k);
-        entries.push_back(E("/music/album " + std::to_string(k % 500) + "/" + std::to_string(k) + " track.mp3", title,
+#ifdef _WIN32
+        const std::string dir = "C:\\music\\album " + std::to_string(k % 500) + "\\";
+#else
+        const std::string dir = "/music/album " + std::to_string(k % 500) + "/";
+#endif
+        entries.push_back(E(dir + std::to_string(k) + " track.mp3", title,
                             artists[k % 5], "Album " + std::to_string(k % 500), int(k % 12) + 1, 180 + double(k % 60)));
     }
     Playlist pl;

@@ -10,7 +10,6 @@
 #include <iterator>
 #include <map>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 namespace wp {
@@ -70,7 +69,9 @@ std::string_view ext_view(std::string_view path) {
     return path.substr(dot);
 }
 
-// Directory part of a native absolute path, lexically ("" if none).
+// Directory part of a native path, lexically, without the trailing separator
+// (so "/a.mp3" gives ""). Only for grouping list_files() results; use
+// paths::parent() for a directory that relative names are resolved against.
 std::string_view parent_view(std::string_view path) {
     size_t i = path.size();
     while (i > 0 && !is_sep(path[i - 1])) --i;
@@ -231,7 +232,7 @@ bool file_url_to_path(std::string_view url, std::string& out) {
     } else {
         percent_decode(rest, p);
     }
-    if (p.empty()) return false;
+    if (p.empty() || p.find('\0') != std::string::npos) return false;  // "%00"
     // Percent-encoded bytes are UTF-8 by RFC 3986; very old tools encoded the
     // ANSI code page instead.
     if (!text::is_valid_utf8(p)) p = text::decode_auto(p);
@@ -244,12 +245,60 @@ bool file_url_to_path(std::string_view url, std::string& out) {
     return true;
 }
 
+#ifdef _WIN32
+// "\\server\share\..." (also "\\?\..."). MinGW's std::filesystem does not
+// parse UNC root names, so paths::absolute()/parent() would turn these into
+// drive-relative paths; they are normalised lexically here instead.
+bool is_unc(std::string_view p) { return p.size() > 2 && is_sep(p[0]) && is_sep(p[1]) && !is_sep(p[2]); }
+
+std::string normalize_unc(std::string_view p) {
+    std::vector<std::string_view> parts;
+    size_t i = 2;
+    while (i <= p.size()) {
+        size_t j = i;
+        while (j < p.size() && !is_sep(p[j])) ++j;
+        const std::string_view c = p.substr(i, j - i);
+        if (c == "..") {
+            if (parts.size() > 2) parts.pop_back();  // never above \\server\share
+        } else if (!c.empty() && c != ".") {
+            parts.push_back(c);
+        }
+        i = j + 1;
+    }
+    std::string out = "\\\\";
+    for (size_t k = 0; k < parts.size(); ++k) {
+        if (k) out += '\\';
+        out += parts[k];
+    }
+    return out;
+}
+#endif
+
+// paths::absolute() that keeps UNC paths intact on Windows.
+std::string absolute_path(std::string_view p) {
+#ifdef _WIN32
+    if (is_unc(p)) return normalize_unc(p);
+#endif
+    return paths::absolute(p);
+}
+
+// Folder of an absolute path ("/" or "C:\" at a root).
+std::string parent_dir(std::string_view abs) {
+#ifdef _WIN32
+    if (is_unc(abs)) {
+        const std::string_view d = parent_view(abs);
+        return std::string(d.size() > 2 ? d : abs);
+    }
+#endif
+    return paths::parent(abs);
+}
+
 // Turns a playlist path entry into an absolute UTF-8 path. False for URLs
 // that are not local files and for empty entries.
 bool resolve_entry_path(std::string_view raw, std::string_view base_dir, std::string& out) {
     raw = trim_sv(raw);
     if (raw.size() >= 2 && raw.front() == '"' && raw.back() == '"') raw = trim_sv(raw.substr(1, raw.size() - 2));
-    if (raw.empty()) return false;
+    if (raw.empty() || raw.find('\0') != std::string_view::npos) return false;
     std::string p;
     if (istarts_with(raw, "file:")) {
         if (!file_url_to_path(raw, p)) return false;
@@ -265,6 +314,19 @@ bool resolve_entry_path(std::string_view raw, std::string_view base_dir, std::st
     // entry shows as missing rather than as a bogus path under base_dir).
     if (p.size() >= 2 && is_alpha(p[0]) && p[1] == ':') {
         out = std::move(p);
+        return true;
+    }
+#endif
+#ifdef _WIN32
+    if (is_unc(p)) {
+        out = normalize_unc(p);
+        return true;
+    }
+    if (is_unc(base_dir) && !is_sep(p[0]) && !(p.size() >= 2 && p[1] == ':')) {
+        std::string joined(base_dir);
+        joined += '\\';
+        joined += p;
+        out = normalize_unc(joined);
         return true;
     }
 #endif
@@ -384,6 +446,14 @@ std::string stem_lexical(std::string_view path) {
     return std::string(path);
 }
 
+bool is_absolute_dir(const std::string& dir) {
+#ifdef _WIN32
+    return !dir.empty();  // paths::absolute() output
+#else
+    return !dir.empty() && dir[0] == '/';  // not a Windows "C:/..." kept as written
+#endif
+}
+
 class CueFileResolver {
 public:
     CueFileResolver(std::string cue_dir, std::string cue_stem) : cue_dir_(std::move(cue_dir)), cue_stem_(std::move(cue_stem)) {}
@@ -392,11 +462,23 @@ public:
         std::string p;
         if (!resolve_entry_path(name, cue_dir_, p)) return {};
         if (paths::is_file(p)) return p;
-        const std::string dir = std::string(parent_view(p));
         const std::string stem = stem_lexical(p);
-        if (!dir.empty() && !stem.empty()) {
-            std::string found = find_stem(dir, stem, ext_view(p));
-            if (!found.empty()) return found;
+        const std::string_view ext = ext_view(p);
+        if (!stem.empty()) {
+            // Same folder as written, other extensions / letter case.
+            const std::string dir = parent_dir(p);
+            if (is_absolute_dir(dir)) {
+                std::string found = find_stem(dir, stem, ext);
+                if (!found.empty()) return found;
+            }
+            // FILE with a folder that no longer applies ("C:\CD\image.wav",
+            // "..\rip\image.wav"): look next to the sheet.
+            if (!cue_dir_.empty() && !paths::same_path(dir, cue_dir_)) {
+                std::string here = paths::join(cue_dir_, stem + std::string(ext));
+                if (paths::is_file(here)) return here;
+                here = find_stem(cue_dir_, stem, ext);
+                if (!here.empty()) return here;
+            }
         }
         // A one-file sheet usually belongs to the audio file named like the
         // sheet itself ("Album.cue" + "Album.ape" while FILE says "CDImage.wav").
@@ -466,12 +548,12 @@ void append_moved(V& out, V&& in) {
 
 // One directory's files (natural order): cue sheets replace the audio files
 // they reference, at the position of the first such file (or of the sheet).
-void expand_dir_files(const std::vector<std::string>& files, size_t begin, size_t end,
-                      std::vector<PlaylistEntry>& out) {
+// Consumes (moves from) files[begin, end).
+void expand_dir_files(std::vector<std::string>& files, size_t begin, size_t end, std::vector<PlaylistEntry>& out) {
     bool any_cue = false;
     for (size_t i = begin; i < end && !any_cue; ++i) any_cue = is_cue_path(files[i]);
     if (!any_cue) {
-        for (size_t i = begin; i < end; ++i) out.push_back(file_entry(files[i]));
+        for (size_t i = begin; i < end; ++i) out.push_back(file_entry(std::move(files[i])));
         return;
     }
 
@@ -521,12 +603,12 @@ void expand_dir_files(const std::vector<std::string>& files, size_t begin, size_
             out.insert(out.end(), std::make_move_iterator(t.begin()), std::make_move_iterator(t.end()));
             ++next;
         }
-        if (!is_cue_path(files[i]) && !hidden[i - begin]) out.push_back(file_entry(files[i]));
+        if (!is_cue_path(files[i]) && !hidden[i - begin]) out.push_back(file_entry(std::move(files[i])));
     }
 }
 
 void expand_folder(const std::string& dir, std::vector<PlaylistEntry>& out) {
-    const std::vector<std::string> files =
+    std::vector<std::string> files =
         paths::list_files(dir, true, [](std::string_view p) { return is_cue_path(p) || is_supported_audio(p); });
     // list_files emits each directory's files contiguously.
     size_t i = 0;
@@ -710,8 +792,8 @@ std::vector<PlaylistEntry> parse_cue(std::string_view utf8, const std::string& c
         }
         if (usable.empty()) return out;
 
-        const std::string abs_cue = cue_path.empty() ? std::string() : paths::absolute(cue_path);
-        CueFileResolver resolver(abs_cue.empty() ? std::string() : std::string(parent_view(abs_cue)),
+        const std::string abs_cue = cue_path.empty() ? std::string() : absolute_path(cue_path);
+        CueFileResolver resolver(abs_cue.empty() ? std::string() : parent_dir(abs_cue),
                                  abs_cue.empty() ? std::string() : stem_lexical(abs_cue));
         std::vector<std::string> resolved(files.size());
         std::vector<char> done(files.size(), 0);
@@ -754,7 +836,7 @@ std::vector<PlaylistEntry> parse_cue(std::string_view utf8, const std::string& c
 std::vector<PlaylistEntry> load_playlist_file(const std::string& utf8_path, std::string* error) {
     if (error) error->clear();
     try {
-        const std::string abs = paths::absolute(utf8_path);
+        const std::string abs = absolute_path(utf8_path);
         int64_t size = 0, mtime = 0;
         if (abs.empty() || !paths::file_stat(abs, size, mtime)) {
             set_error(error, "playlist file not found");
@@ -778,6 +860,7 @@ std::vector<PlaylistEntry> load_playlist_file(const std::string& utf8_path, std:
             std::string().swap(data);
         }
 
+        const std::string base = parent_dir(abs);
         Kind kind;
         if (iequals(ext, ".pls")) kind = Kind::Pls;
         else if (iequals(ext, ".cue")) kind = Kind::Cue;
@@ -785,11 +868,11 @@ std::vector<PlaylistEntry> load_playlist_file(const std::string& utf8_path, std:
         else kind = sniff_kind(decoded);
 
         switch (kind) {
-        case Kind::Pls: return parse_pls(decoded, std::string(parent_view(abs)));
+        case Kind::Pls: return parse_pls(decoded, base);
         case Kind::Cue: return parse_cue(decoded, abs);
         case Kind::M3u: break;
         }
-        return parse_m3u(decoded, std::string(parent_view(abs)));
+        return parse_m3u(decoded, base);
     } catch (...) {
         set_error(error, "out of memory");
         return {};
@@ -800,12 +883,12 @@ bool save_m3u8(const std::string& utf8_path, const std::vector<TrackInfo>& track
                std::string* error) {
     if (error) error->clear();
     try {
-        const std::string abs = paths::absolute(utf8_path);
+        const std::string abs = absolute_path(utf8_path);
         if (abs.empty()) {
             set_error(error, "invalid playlist path");
             return false;
         }
-        const std::string dir(parent_view(abs));
+        const std::string dir = parent_dir(abs);
         std::string prefix = dir;
         if (prefix.empty() || prefix.back() != kSep) prefix += kSep;
 
@@ -876,7 +959,7 @@ std::vector<PlaylistEntry> expand_paths(const std::vector<std::string>& utf8_pat
     try {
         for (const std::string& raw : utf8_paths) {
             if (raw.empty()) continue;
-            std::string p = paths::absolute(raw);
+            std::string p = absolute_path(raw);
             if (p.empty()) continue;
             if (paths::is_dir(p)) {
                 expand_folder(p, out);

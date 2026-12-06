@@ -179,7 +179,7 @@ TEST(wav_decodes_exactly) {
     if (!d) return;
     CHECK_EQ(d->info().codec, std::string("WAV"));
     CHECK_EQ(d->info().length_frames, uint64_t(kFrames));
-    CHECK_EQ(d->info().bitrate_kbps, 1411);
+    CHECK_NEAR(d->info().bitrate_kbps, 1411, 2);  // file size incl. header
     auto all = decode_all(*d);
     CHECK_EQ(all.size(), size_t(kFrames) * 2);
     CHECK(d->seek(12345));
@@ -189,7 +189,7 @@ TEST(wav_decodes_exactly) {
 }
 
 TEST(flac_length_and_seek_exact) { check_format("t.flac", "-c:a flac", "FLAC", 0, 0.0); }
-TEST(mp3_gapless_length_and_seek) { check_format("t.mp3", "-c:a libmp3lame -b:a 192k", "MP3", 1, 2e-3); }
+TEST(mp3_gapless_length_and_seek) { check_format("t.mp3", "-c:a libmp3lame -b:a 192k", "MP3", 0, 1e-4); }
 TEST(ogg_vorbis_length_and_seek) { check_format("t.ogg", "-c:a libvorbis -q:a 4", "OGG", 1, 1e-3); }
 
 TEST(mp3_cbr_without_info_tag_and_bitrate) {
@@ -331,11 +331,13 @@ TEST(registry_priority_and_fallback) {
     auto x = open_decoder(xyz, &err);
     CHECK(x != nullptr);
     CHECK_EQ(fake_calls.load(), 1);
-    // Re-registering a name replaces it instead of adding a duplicate.
+    // Re-registering a name replaces it (no longer claims .wav, so the
+    // built-in decoder opens the file without trying it).
     register_decoder("fake-xyz", &failing_factory, {".xyz"}, 500);
     fake_calls = 0;
     d = open_decoder(source_wav());
-    CHECK_EQ(fake_calls.load(), 1);
+    CHECK(d != nullptr);
+    CHECK_EQ(fake_calls.load(), 0);
     register_builtin_decoders();  // idempotent
 }
 

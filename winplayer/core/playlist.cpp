@@ -77,11 +77,17 @@ std::string_view stem_view(std::string_view path) {
 // trip per item when deduplicating large lists.
 bool looks_normalized(std::string_view p) {
 #ifdef _WIN32
+    // "C:\..." or UNC "\\server\share\..." (which paths::absolute() would
+    // not keep intact).
     const char sep = '\\';
-    const bool drive = (p.size() >= 4) && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z'));
-    if (!drive || p[1] != ':' || p[2] != sep || p.find('/') != std::string_view::npos)
+    if (p.find('/') != std::string_view::npos) return false;
+    size_t i;
+    if (p.size() >= 4 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':' && p[2] == sep)
+        i = 3;
+    else if (p.size() >= 3 && p[0] == sep && p[1] == sep)
+        i = 2;
+    else
         return false;
-    size_t i = 3;
 #else
     const char sep = '/';
     if (p.size() < 2 || p[0] != sep) return false;
@@ -256,6 +262,33 @@ void release_slack(std::vector<T>& v) {
 int cmp_int(long long a, long long b) { return a < b ? -1 : (a > b ? 1 : 0); }
 int cmp_double(double a, double b) { return a < b ? -1 : (a > b ? 1 : 0); }
 
+// Appends a byte string whose plain (unsigned) comparison orders exactly like
+// text::natural_compare on the already-folded input: every run of digits
+// becomes '0', its count of significant digits (one byte), then those digits.
+// '0' keeps the run's order relative to non-digits; equal-length numbers then
+// compare digit by digit, and leading zeros vanish ("01" == "1").
+void append_natural_key(std::string& out, std::string_view folded) {
+    out.reserve(out.size() + folded.size() + 4);
+    const size_t n = folded.size();
+    size_t i = 0;
+    while (i < n) {
+        const char c = folded[i];
+        if (c < '0' || c > '9') {
+            out.push_back(c);
+            ++i;
+            continue;
+        }
+        size_t j = i;
+        while (j < n && folded[j] == '0') ++j;
+        size_t k = j;
+        while (k < n && folded[k] >= '0' && folded[k] <= '9') ++k;
+        out.push_back('0');
+        out.push_back(char(std::min<size_t>(k - j, 255)));
+        out.append(folded, j, k - j);
+        i = k;
+    }
+}
+
 }  // namespace
 
 const char* play_mode_name(PlayMode m) {
@@ -348,8 +381,11 @@ int Playlist::add(const std::vector<PlaylistEntry>& entries, int insert_at) {
             fresh.push_back(std::move(t));
         }
         pos = (insert_at < 0 || size_t(insert_at) >= items_.size()) ? items_.size() : size_t(insert_at);
-        items_.insert(items_.begin() + ptrdiff_t(pos), std::make_move_iterator(fresh.begin()),
-                      std::make_move_iterator(fresh.end()));
+        if (items_.empty())
+            items_.swap(fresh);
+        else
+            items_.insert(items_.begin() + ptrdiff_t(pos), std::make_move_iterator(fresh.begin()),
+                          std::make_move_iterator(fresh.end()));
     } catch (...) {
         return -1;  // nothing changed
     }
@@ -463,11 +499,12 @@ void Playlist::sort(SortKey key, bool descending) {
         } else if (key == SortKey::Random) {
             shuffle_vector(items_, rng_);
         } else {
-            // Fold each key once; text::natural_compare then only compares.
-            std::vector<std::string> primary, secondary;
-            auto fold_all = [&](std::vector<std::string>& v, auto get) {
-                v.reserve(n);
-                for (const TrackInfo& t : items_) v.push_back(text::fold_case(get(t)));
+            // Each key is folded and turned into a natural sort key once, so
+            // the O(n log n) comparisons are plain byte compares.
+            std::vector<std::string> primary, secondary, path_key;
+            auto keys_of = [&](std::vector<std::string>& v, auto get) {
+                v.resize(n);
+                for (size_t i = 0; i < n; ++i) append_natural_key(v[i], text::fold_case(get(items_[i])));
             };
             auto title_of = [](const TrackInfo& t) {
                 return t.title.empty() ? stem_view(t.path) : std::string_view(t.title);
@@ -476,50 +513,46 @@ void Playlist::sort(SortKey key, bool descending) {
             auto album_of = [](const TrackInfo& t) { return std::string_view(t.album); };
             auto path_of = [](const TrackInfo& t) { return std::string_view(t.path); };
             switch (key) {
-            case SortKey::Title:
-                fold_all(primary, title_of);
-                fold_all(secondary, album_of);
-                break;
-            case SortKey::Artist:
-                fold_all(primary, artist_of);
-                fold_all(secondary, album_of);
-                break;
-            case SortKey::Album: fold_all(primary, album_of); break;
-            case SortKey::Path: fold_all(primary, path_of); break;
+            case SortKey::Title: keys_of(primary, title_of); keys_of(secondary, album_of); break;
+            case SortKey::Artist: keys_of(primary, artist_of); keys_of(secondary, album_of); break;
+            case SortKey::Album:
+            case SortKey::TrackNo: keys_of(secondary, album_of); break;
             default: break;
             }
+            keys_of(path_key, path_of);  // final tie-breaker for every key
 
             const std::vector<TrackInfo>& it = items_;
-            // track_no → path → CUE start
-            auto tail = [&](uint32_t a, uint32_t b) {
-                int c = cmp_int(it[a].track_no, it[b].track_no);
-                if (c == 0) c = text::natural_compare(it[a].path, it[b].path);
-                if (c == 0) c = cmp_double(it[a].start, it[b].start);
-                return c;
+            auto cmp_key = [](const std::string& a, const std::string& b) {
+                const int c = a.compare(b);
+                return c < 0 ? -1 : (c > 0 ? 1 : 0);
+            };
+            // path → CUE start
+            auto by_path = [&](uint32_t a, uint32_t b) {
+                const int c = cmp_key(path_key[a], path_key[b]);
+                return c != 0 ? c : cmp_double(it[a].start, it[b].start);
+            };
+            // album → track_no → path → start
+            auto by_album = [&](uint32_t a, uint32_t b) {
+                int c = cmp_key(secondary[a], secondary[b]);
+                if (c == 0) c = cmp_int(it[a].track_no, it[b].track_no);
+                return c != 0 ? c : by_path(a, b);
             };
             auto compare = [&](uint32_t a, uint32_t b) -> int {
                 int c = 0;
                 switch (key) {
                 case SortKey::Title:
                 case SortKey::Artist:
-                    c = text::natural_compare(primary[a], primary[b]);
-                    if (c == 0) c = text::natural_compare(secondary[a], secondary[b]);
-                    return c != 0 ? c : tail(a, b);
-                case SortKey::Album:
-                    c = text::natural_compare(primary[a], primary[b]);
-                    return c != 0 ? c : tail(a, b);
-                case SortKey::Path:
-                    c = text::natural_compare(primary[a], primary[b]);
-                    return c != 0 ? c : cmp_double(it[a].start, it[b].start);
+                    c = cmp_key(primary[a], primary[b]);
+                    return c != 0 ? c : by_album(a, b);
+                case SortKey::Album: return by_album(a, b);
+                case SortKey::Path: return by_path(a, b);
                 case SortKey::Duration:
                     c = cmp_double(it[a].duration, it[b].duration);
-                    if (c == 0) c = text::natural_compare(it[a].path, it[b].path);
-                    return c != 0 ? c : cmp_double(it[a].start, it[b].start);
+                    return c != 0 ? c : by_path(a, b);
                 case SortKey::TrackNo:
                     c = cmp_int(it[a].track_no, it[b].track_no);
-                    if (c == 0) c = text::natural_compare(it[a].album, it[b].album);
-                    if (c == 0) c = text::natural_compare(it[a].path, it[b].path);
-                    return c != 0 ? c : cmp_double(it[a].start, it[b].start);
+                    if (c == 0) c = cmp_key(secondary[a], secondary[b]);
+                    return c != 0 ? c : by_path(a, b);
                 default: return 0;
                 }
             };

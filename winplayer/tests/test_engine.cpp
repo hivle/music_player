@@ -841,6 +841,111 @@ TEST(realtime_null_backend_plays_and_finishes) {
     CHECK(!h.eng.set_device("no-such-device"));
 }
 
+TEST(callbacks_may_call_back_into_the_engine) {
+    std::string a = index_file("cb_a.wav", 4800);
+    std::string b = index_file("cb_b.wav", 4800, 10000);
+    AudioEngine eng;
+    std::atomic<int> started{0}, finished{0};
+    std::atomic<double> dur{0};
+    AudioEngine::Callbacks cb;
+    cb.next_track = [&](uint64_t finished_id, EngineTrack& next) {
+        (void)eng.position();  // re-entrant queries must not deadlock
+        (void)eng.state();
+        if (finished_id != 1) return false;
+        next = trk(2, b);
+        return true;
+    };
+    cb.on_event = [&](const EngineEvent& e) {
+        if (e.type == Type::TrackStarted) {
+            ++started;
+            dur = eng.duration();
+            (void)eng.stream_info();
+            (void)eng.current_id();
+        }
+        if (e.type == Type::PlaybackFinished) {
+            ++finished;
+            eng.shutdown();  // from the decode thread: must not self-join
+        }
+    };
+    AudioEngine::Options o;
+    o.offline = true;
+    o.sample_rate = kRate;
+    CHECK(eng.init(cb, o));
+    eng.play(trk(1, a));
+    std::vector<float> buf(2 * 2400);
+    for (int i = 0; i < 20 && finished == 0; ++i) {
+        eng.render_offline(buf.data(), 2400);
+        eng.render_offline(nullptr, 0);
+    }
+    CHECK_EQ(started.load(), 2);
+    CHECK_EQ(finished.load(), 1);
+    CHECK_NEAR(dur.load(), 0.1, 1e-9);
+    eng.shutdown();  // joins the thread that asked itself to quit
+}
+
+TEST(non_finite_and_absurd_inputs_are_harmless) {
+    std::string f = index_file("nf.wav", kRate);
+    Harness h;
+    CHECK(h.init());
+    h.eng.play(trk(1, f), std::nan(""));
+    auto v = h.render(2400);
+    CHECK_EQ(idx(v, 1000), 1000L);
+    h.eng.seek(std::nan(""));
+    h.eng.seek(-5.0);
+    auto w = h.render(2400);
+    CHECK(idx(w, 2000) >= 0 && idx(w, 2000) < 2400);  // seek(-5) -> 0
+    h.eng.set_volume(std::nanf(""));
+    h.eng.set_balance(std::nanf(""));
+    h.eng.set_volume(7.0f);
+    CHECK_EQ(h.eng.volume(), 1.0f);
+    h.eng.seek(HUGE_VAL);  // past the end -> finished (no next track)
+    h.render_to_end(2400);
+    CHECK_EQ(h.count(Type::PlaybackFinished), 1);
+    EngineTrack bad = trk(2, f, -1.0, std::nan(""));
+    h.eng.play(bad, 1e300);  // offset beyond the end: nothing to play
+    h.render_to_end(2400);
+    CHECK_EQ(h.count(Type::PlaybackFinished), 2);
+}
+
+TEST(mp3_through_the_engine_is_gapless_and_resampled) {
+    if (std::system("ffmpeg -version >/dev/null 2>&1") != 0) {
+        std::printf("    (skipped: ffmpeg unavailable)\n");
+        return;
+    }
+    std::string src = sine_file("mp3src.wav", 44100, 2, 1000.0, 0.5, 0.5f);
+    std::string mp3 = tmp("e.mp3");
+    std::string cmd = "ffmpeg -nostdin -loglevel error -y -i '" + src + "' -c:a libmp3lame -b:a 192k '" + mp3 + "'";
+    CHECK(std::system(cmd.c_str()) == 0);
+    Harness h;
+    CHECK(h.init());
+    h.enqueue(trk(1, mp3));
+    h.enqueue(trk(2, mp3));
+    h.eng.play(trk(1, mp3));
+    h.settle();
+    StreamInfo si = h.eng.stream_info();
+    CHECK_EQ(si.codec, std::string("MP3"));
+    CHECK_NEAR(si.duration, 0.5, 1e-9);
+    auto out = h.render_to_end(4800);
+    size_t first = 0, last = 0;
+    bool any = false;
+    for (size_t k = 0; k < out.size() / 2; ++k) {
+        if (std::fabs(out[2 * k]) > 1e-3f) {
+            if (!any) first = k;
+            any = true;
+            last = k;
+        }
+    }
+    // Two 0.5 s tracks back to back = 1 s at 48 kHz, no gap in between.
+    CHECK_NEAR(double(last - first + 1), 48000.0, 60.0);
+    size_t quiet_run = 0, max_quiet = 0;
+    for (size_t k = first; k <= last; ++k) {
+        quiet_run = std::fabs(out[2 * k]) < 1e-3f ? quiet_run + 1 : 0;
+        max_quiet = std::max(max_quiet, quiet_run);
+    }
+    CHECK(max_quiet < 4);  // a 1 kHz sine at 48 kHz never stays near 0 longer
+    CHECK_EQ(h.count(Type::TrackStarted, 2), 1);
+}
+
 // Last test: remove the temporary tree.
 TEST(zz_cleanup) {
     std::error_code ec;

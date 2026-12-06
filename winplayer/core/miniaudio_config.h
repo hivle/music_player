@@ -37,14 +37,18 @@
 #ifdef __cplusplus
 #include <cstdint>
 namespace wp::ma_ext {
-// For a decoder whose backend is miniaudio's built-in MP3 decoder: scan the
-// file's frame headers (I/O only, no decoding) and bind a seek table with up
-// to `max_points` entries, so later seeks decode at most one table interval
-// instead of everything from the start. Returns the table, which the caller
-// frees with free_mp3_seek_table() AFTER ma_decoder_uninit(); nullptr when not
-// applicable or on failure (seeking then stays brute force). The decoder's
-// read position is undefined afterwards: seek before reading.
-void* build_mp3_seek_table(ma_decoder* decoder, uint32_t max_points);
-void free_mp3_seek_table(void* table);
+// Sample-accurate fast seeking for miniaudio's built-in MP3 decoder (its own
+// seek-table path is inaccurate because its leading frames are parsed
+// without being decoded, leaving the bit reservoir empty).
+//
+// build_mp3_seek_index() scans the frame headers once (I/O only, no
+// decoding; ~4 bytes of memory per frame) and returns an index, or nullptr
+// if `decoder` is not an MP3 decoder or the stream is unsuitable. The
+// decoder's position is undefined afterwards: seek before reading.
+// mp3_seek() positions `decoder` at `frame` by decoding ~10 frames before it;
+// returns false if that was not possible (then use ma_decoder_seek).
+void* build_mp3_seek_index(ma_decoder* decoder);
+bool mp3_seek(ma_decoder* decoder, void* index, uint64_t frame);
+void free_mp3_seek_index(void* index);
 }  // namespace wp::ma_ext
 #endif

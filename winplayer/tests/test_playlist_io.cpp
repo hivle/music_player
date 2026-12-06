@@ -4,6 +4,7 @@
 // per-process sub-directory that is removed at the end.
 #include "playlist_io.h"
 
+#include "decoder.h"
 #include "paths.h"
 #include "text.h"
 #include "track.h"
@@ -54,7 +55,24 @@ std::string fresh_dir(const char* name) {
     return d;
 }
 
+// is_supported_audio() only knows registered formats: make every extension
+// these tests use count as audio (the factory is never called).
+std::unique_ptr<Decoder> no_decoder(const std::string&, std::string*) { return nullptr; }
+const bool g_registered = [] {
+    register_decoder("test-playlist-io", &no_decoder, {".mp3", ".flac", ".wav", ".ogg", ".ape"}, -1000);
+    return true;
+}();
+
 std::string J(const std::string& a, const std::string& b) { return paths::join(a, b); }
+
+// Expected absolute path, written POSIX-style ("/m/a.mp3" → "C:\\m\\a.mp3" on Windows).
+std::string A(const char* posix) { return paths::absolute(posix); }
+
+#ifdef _WIN32
+const std::string kSep = "\\";
+#else
+const std::string kSep = "/";
+#endif
 
 void put(const std::string& path, std::string_view data) {
     CHECK(paths::create_dirs(paths::parent(path)));
@@ -135,29 +153,29 @@ TEST(m3u_extinf_hints_bom_crlf) {
     const auto v = parse_m3u(text, "/music/lists");
     CHECK_EQ(v.size(), size_t(5));
     if (v.size() != 5) return;
-    CHECK_EQ(v[0].path, std::string("/music/lists/a.mp3"));
+    CHECK_EQ(v[0].path, A("/music/lists/a.mp3"));
     CHECK_EQ(v[0].artist, std::string("Jay Chou"));
     CHECK_EQ(v[0].title, std::string("Qi Li Xiang"));
     CHECK_EQ(v[0].album, std::string("Common Jasmine Orange"));
     CHECK_NEAR(v[0].duration, 215, 1e-9);
     CHECK(!v[0].cue);
 
-    CHECK_EQ(v[1].path, std::string("/music/lists/sub/b.flac"));
+    CHECK_EQ(v[1].path, A("/music/lists/sub/b.flac"));
     CHECK_EQ(v[1].title, std::string("Just A Title"));  // no " - ": no artist
     CHECK_EQ(v[1].artist, std::string());
     CHECK_EQ(v[1].album, std::string());
     CHECK_NEAR(v[1].duration, -1, 1e-9);
 
-    CHECK_EQ(v[2].path, std::string("/music/lists/c.ogg"));  // hints don't leak
+    CHECK_EQ(v[2].path, A("/music/lists/c.ogg"));  // hints don't leak
     CHECK_EQ(v[2].title, std::string());
     CHECK_NEAR(v[2].duration, -1, 1e-9);
 
-    CHECK_EQ(v[3].path, std::string("/abs/d.wav"));
+    CHECK_EQ(v[3].path, A("/abs/d.wav"));
     CHECK_EQ(v[3].artist, std::string("A"));
     CHECK_EQ(v[3].title, std::string("B - C"));  // split at the first " - "
     CHECK_NEAR(v[3].duration, 12.5, 1e-9);
 
-    CHECK_EQ(v[4].path, std::string("/music/lists/e.mp3"));
+    CHECK_EQ(v[4].path, A("/music/lists/e.mp3"));
     CHECK_EQ(v[4].title, std::string());
     CHECK_NEAR(v[4].duration, 30, 1e-9);
 }
@@ -208,18 +226,19 @@ TEST(m3u_windows_paths_and_urls) {
         "rtsp://example.com/live\n"
         "mms://example.com/live\n"
         "\"quoted name.mp3\"\n"
+        "file:///tmp/nul%00byte.mp3\n"
         "/abs/./dir//g.flac\n";
     const auto v = parse_m3u(text, "/home/u/lists");
     CHECK_EQ(v.size(), size_t(7));
     if (v.size() != 7) return;
-    CHECK_EQ(v[0].path, std::string("/home/u/Music/a.mp3"));
-    CHECK_EQ(v[1].path, std::string("/home/u/lists/b.mp3"));
-    CHECK_EQ(v[2].path, std::string("/home/u/\xE5\x91\xA8\xE6\x9D\xB0\xE4\xBC\xA6/\xE6\x99\xB4\xE5\xA4\xA9.mp3"));
-    CHECK_EQ(v[3].path, std::string("/tmp/a b%2x.mp3"));  // invalid escape kept literally
-    CHECK_EQ(v[4].path, std::string("/home/u/lists/f.mp3"));
+    CHECK_EQ(v[0].path, A("/home/u/Music/a.mp3"));
+    CHECK_EQ(v[1].path, A("/home/u/lists/b.mp3"));
+    CHECK_EQ(v[2].path, A("/home/u/\xE5\x91\xA8\xE6\x9D\xB0\xE4\xBC\xA6/\xE6\x99\xB4\xE5\xA4\xA9.mp3"));
+    CHECK_EQ(v[3].path, A("/tmp/a b%2x.mp3"));  // invalid escape kept literally
+    CHECK_EQ(v[4].path, A("/home/u/lists/f.mp3"));
     CHECK_EQ(v[4].title, std::string());  // the skipped URL consumed the #EXTINF
-    CHECK_EQ(v[5].path, std::string("/home/u/lists/quoted name.mp3"));
-    CHECK_EQ(v[6].path, std::string("/abs/dir/g.flac"));
+    CHECK_EQ(v[5].path, A("/home/u/lists/quoted name.mp3"));
+    CHECK_EQ(v[6].path, A("/abs/dir/g.flac"));
 
 #ifndef _WIN32
     // Windows absolute paths cannot be resolved on Linux: kept as written
@@ -229,6 +248,28 @@ TEST(m3u_windows_paths_and_urls) {
     if (w.size() == 2) {
         CHECK_EQ(w[0].path, std::string("C:/Music/c.mp3"));
         CHECK_EQ(w[1].path, std::string("/C:/Music/e.mp3"));
+    }
+#else
+    const auto w = parse_m3u("C:/Music/c.mp3\nfile:///C:/Music/%E6%99%B4.mp3\nfile:///D|/x.mp3\n"
+                             "file://server/share/y.mp3\n\\Music\\root.mp3\n",
+                             "E:\\lists");
+    CHECK_EQ(w.size(), size_t(5));
+    if (w.size() == 5) {
+        CHECK_EQ(w[0].path, std::string("C:\\Music\\c.mp3"));
+        CHECK_EQ(w[1].path, std::string("C:\\Music\\\xE6\x99\xB4.mp3"));
+        CHECK_EQ(w[2].path, std::string("D:\\x.mp3"));
+        CHECK_EQ(w[3].path, std::string("\\\\server\\share\\y.mp3"));
+        CHECK_EQ(w[4].path, std::string("E:\\Music\\root.mp3"));  // root-relative: the list's drive
+    }
+    // UNC paths survive (std::filesystem on MinGW does not parse them).
+    const auto u = parse_m3u("\\\\nas\\music\\a\\..\\b.mp3\nsub\\c.mp3\n..\\..\\..\\x.mp3\n//nas/music/./d.mp3\n",
+                             "\\\\nas\\music\\lists");
+    CHECK_EQ(u.size(), size_t(4));
+    if (u.size() == 4) {
+        CHECK_EQ(u[0].path, std::string("\\\\nas\\music\\b.mp3"));
+        CHECK_EQ(u[1].path, std::string("\\\\nas\\music\\lists\\sub\\c.mp3"));
+        CHECK_EQ(u[2].path, std::string("\\\\nas\\music\\x.mp3"));  // never above the share
+        CHECK_EQ(u[3].path, std::string("\\\\nas\\music\\d.mp3"));
     }
 #endif
 }
@@ -282,14 +323,14 @@ TEST(pls_keys_in_any_order) {
     const auto v = parse_pls(text, "/p/lists");
     CHECK_EQ(v.size(), size_t(3));
     if (v.size() != 3) return;
-    CHECK_EQ(v[0].path, std::string("/p/lists/a.mp3"));
+    CHECK_EQ(v[0].path, A("/p/lists/a.mp3"));
     CHECK_NEAR(v[0].duration, 61, 1e-9);
     CHECK_EQ(v[0].title, std::string());
-    CHECK_EQ(v[1].path, std::string("/p/b.mp3"));
+    CHECK_EQ(v[1].path, A("/p/b.mp3"));
     CHECK_EQ(v[1].artist, std::string("Second Artist"));
     CHECK_EQ(v[1].title, std::string("Second"));
     CHECK_NEAR(v[1].duration, -1, 1e-9);
-    CHECK_EQ(v[2].path, std::string("/p/lists/c.mp3"));  // N order: 1, 2, 10
+    CHECK_EQ(v[2].path, A("/p/lists/c.mp3"));  // N order: 1, 2, 10
     CHECK_EQ(v[2].title, std::string("Ten"));
 }
 
@@ -318,7 +359,7 @@ TEST(cue_single_file_tracks) {
     const double t2 = 240 + 37 / 75.0, t3 = 450 + 74 / 75.0;
     for (const auto& e : v) {
         CHECK(e.cue);
-        CHECK_EQ(e.path, std::string("/nonexistent_wp_dir/cues/image.wav"));  // missing: kept
+        CHECK_EQ(e.path, A("/nonexistent_wp_dir/cues/image.wav"));  // missing: kept
         CHECK_EQ(e.album, std::string("The Album"));
     }
     CHECK_EQ(v[0].title, std::string("One"));
@@ -362,15 +403,15 @@ TEST(cue_multi_file_and_gap_layout) {
     const auto v = parse_cue(text, "/nonexistent_wp_dir/live.cue");
     CHECK_EQ(v.size(), size_t(4));  // the data track is skipped
     if (v.size() == 4) {
-        CHECK_EQ(v[0].path, std::string("/nonexistent_wp_dir/cd1.flac"));
+        CHECK_EQ(v[0].path, A("/nonexistent_wp_dir/cd1.flac"));
         CHECK_NEAR(v[0].end, 300, 1e-9);
-        CHECK_EQ(v[1].path, std::string("/nonexistent_wp_dir/cd1.flac"));
+        CHECK_EQ(v[1].path, A("/nonexistent_wp_dir/cd1.flac"));
         CHECK_NEAR(v[1].start, 300, 1e-9);
         CHECK_NEAR(v[1].end, 0, 1e-9);  // next track is in another FILE
-        CHECK_EQ(v[2].path, std::string("/nonexistent_wp_dir/cd2.flac"));
+        CHECK_EQ(v[2].path, A("/nonexistent_wp_dir/cd2.flac"));
         CHECK_NEAR(v[2].start, 0, 1e-9);
         CHECK_NEAR(v[2].end, 120, 1e-9);
-        CHECK_EQ(v[3].path, std::string("/nonexistent_wp_dir/cd2.flac"));
+        CHECK_EQ(v[3].path, A("/nonexistent_wp_dir/cd2.flac"));
         CHECK_NEAR(v[3].end, 0, 1e-9);
         CHECK_EQ(v[3].title, std::string("Track 04"));  // no TITLE
         CHECK_EQ(v[3].artist, std::string("Band"));
@@ -392,9 +433,9 @@ TEST(cue_multi_file_and_gap_layout) {
     const auto g = parse_cue(gap, "/nonexistent_wp_dir/x.cue");
     CHECK_EQ(g.size(), size_t(2));
     if (g.size() == 2) {
-        CHECK_EQ(g[0].path, std::string("/nonexistent_wp_dir/01.wav"));
+        CHECK_EQ(g[0].path, A("/nonexistent_wp_dir/01.wav"));
         CHECK_NEAR(g[0].end, 0, 1e-9);
-        CHECK_EQ(g[1].path, std::string("/nonexistent_wp_dir/02.wav"));
+        CHECK_EQ(g[1].path, A("/nonexistent_wp_dir/02.wav"));
         CHECK_EQ(g[1].title, std::string("Second"));
         CHECK_NEAR(g[1].start, 0, 1e-9);
     }
@@ -421,7 +462,7 @@ TEST(cue_file_resolution_on_disk) {
         "FILE \"cdimage.WAV\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n";
     v = parse_cue(cue2, J(d, "b.cue"));
     CHECK_EQ(v.size(), size_t(1));
-    if (!v.empty()) CHECK_EQ(v[0].path, J(d, "CDImage.flac"));
+    if (!v.empty()) CHECK(paths::same_path(v[0].path, J(d, "CDImage.flac")));  // any case on Windows
 
     // FILE names something else entirely; the audio is named like the sheet.
     const std::string d2 = fresh_dir("cue_resolve2");
@@ -432,6 +473,19 @@ TEST(cue_file_resolution_on_disk) {
     v = parse_cue(cue3, J(d2, "Album.cue"));
     CHECK_EQ(v.size(), size_t(2));
     for (const auto& e : v) CHECK_EQ(e.path, J(d2, "Album.ape"));
+
+    // FILE with a folder that no longer applies: found next to the sheet.
+    const std::string d3 = fresh_dir("cue_resolve3");
+    touch_file(J(d3, "image.flac"));
+    touch_file(J(d3, "Disc.wav"));
+    v = parse_cue("FILE \"C:\\CD\\image.wav\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n"
+                  "FILE \"..\\rip\\Disc.wav\" WAVE\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n",
+                  J(d3, "x.cue"));
+    CHECK_EQ(v.size(), size_t(2));
+    if (v.size() == 2) {
+        CHECK_EQ(v[0].path, J(d3, "image.flac"));
+        CHECK_EQ(v[1].path, J(d3, "Disc.wav"));
+    }
 
     // Existing files are used as written; nothing matches → kept as missing.
     touch_file(J(d2, "Range.wav"));
@@ -581,7 +635,7 @@ TEST(save_load_round_trip) {
     tracks[1].end = 450 + 74 / 75.0;
     tracks[1].track_no = 2;
     tracks[1].duration = tracks[1].end - tracks[1].start;
-    tracks[2].path = "/elsewhere_wp/x.mp3";
+    tracks[2].path = A("/elsewhere_wp/x.mp3");
     tracks[3].path = J(d, "#1 hit.mp3");
     tracks[3].title = "Hit";
     tracks[3].duration = 0.2;
@@ -607,12 +661,12 @@ TEST(save_load_round_trip) {
 #endif
     CHECK(text.rfind("#EXTM3U" + nl, 0) == 0);
     CHECK(text.find("\xEF\xBB\xBF") == std::string::npos);
-    CHECK(text.find("#EXTINF:300," + zhou + " - " + qlx + nl + "#EXTALB:" + qlx + nl + zhou + "/" + qlx + ".mp3" + nl) !=
+    CHECK(text.find("#EXTINF:300," + zhou + " - " + qlx + nl + "#EXTALB:" + qlx + nl + zhou + kSep + qlx + ".mp3" + nl) !=
           std::string::npos);
     CHECK(text.find("#EXTINF:210,Band - Two" + nl + "#EXTALB:Live" + nl + "#WP-CUE:240.493333,450.986667,2" + nl +
-                    "live/image.flac" + nl) != std::string::npos);
-    CHECK(text.find("#EXTINF:-1,x" + nl + "/elsewhere_wp/x.mp3" + nl) != std::string::npos);
-    CHECK(text.find("#EXTINF:0,Hit" + nl + "./#1 hit.mp3" + nl) != std::string::npos);
+                    "live" + kSep + "image.flac" + nl) != std::string::npos);
+    CHECK(text.find("#EXTINF:-1,x" + nl + tracks[2].path + nl) != std::string::npos);
+    CHECK(text.find("#EXTINF:0,Hit" + nl + "." + kSep + "#1 hit.mp3" + nl) != std::string::npos);
     CHECK(text.find("#EXTINF:-1,Multi Line" + nl + "#WP-CUE:450.986667,0,3" + nl) != std::string::npos);
     CHECK(text.find("#EXTINF:-1,only artist" + nl) != std::string::npos);
 

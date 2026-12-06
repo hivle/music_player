@@ -172,7 +172,7 @@ public:
     MaDecoder() = default;
     ~MaDecoder() override {
         if (inited_) ma_decoder_uninit(&dec_);
-        if (seek_table_) ma_ext::free_mp3_seek_table(seek_table_);
+        if (seek_index_) ma_ext::free_mp3_seek_index(seek_index_);
     }
     MaDecoder(const MaDecoder&) = delete;
     MaDecoder& operator=(const MaDecoder&) = delete;
@@ -237,15 +237,20 @@ public:
 
     bool seek(uint64_t frame) override {
         if (limit_ > 0 && frame > limit_) frame = limit_;
-        if (mp3_ && !seek_table_tried_) {
-            uint64_t dist = frame > pos_ ? frame - pos_ : pos_ - frame;
-            // Short forward hops are cheap brute force; anything else pays
-            // the one-time header scan for a ~1 s granularity table.
-            if (frame < pos_ || dist > uint64_t(info_.sample_rate) * 4) {
-                seek_table_tried_ = true;
-                uint64_t secs = (limit_ > 0 ? limit_ : uint64_t(info_.sample_rate) * 3600) / info_.sample_rate;
-                uint32_t points = uint32_t(std::clamp<uint64_t>(secs, 8, 16384));
-                seek_table_ = ma_ext::build_mp3_seek_table(&dec_, points);
+        if (mp3_) {
+            // dr_mp3 seeks by decoding everything from the start (or from
+            // the current position): ~1 ms per second of audio. Short forward
+            // hops stay brute force; anything else uses a frame index built
+            // once (header scan) and decodes only ~10 frames.
+            const bool short_hop = frame >= pos_ && frame - pos_ <= uint64_t(info_.sample_rate) * 2;
+            if (!short_hop && !seek_index_tried_) {
+                seek_index_tried_ = true;
+                seek_index_ = ma_ext::build_mp3_seek_index(&dec_);
+            }
+            if (!short_hop && seek_index_ && ma_ext::mp3_seek(&dec_, seek_index_, frame + skip_)) {
+                pos_ = frame;
+                failed_ = false;
+                return true;
             }
         }
         if (ma_decoder_seek_to_pcm_frame(&dec_, frame + skip_) != MA_SUCCESS) return false;
@@ -259,8 +264,8 @@ private:
     bool inited_ = false;
     bool mp3_ = false;
     bool failed_ = false;
-    bool seek_table_tried_ = false;
-    void* seek_table_ = nullptr;
+    bool seek_index_tried_ = false;
+    void* seek_index_ = nullptr;  // MP3 frame index (ma_ext), built on first long seek
     uint64_t skip_ = 0;   // leading frames hidden from the caller (MP3 gapless)
     uint64_t limit_ = 0;  // length in caller frames; 0 = unknown
     uint64_t pos_ = 0;    // caller frame position

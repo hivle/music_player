@@ -91,6 +91,12 @@ public:
     AudioEngine(const AudioEngine&) = delete;
     AudioEngine& operator=(const AudioEngine&) = delete;
 
+    // Fails only if no audio backend (or thread) is available. A missing or
+    // failing output device is not fatal: play() retries opening it and
+    // reports DeviceError (state becomes Paused) if that fails.
+    // Callbacks run on the decode thread; they may call any method except
+    // that shutdown() from a callback only requests the stop (the owner's
+    // shutdown()/destructor joins), and the engine must outlive them.
     bool init(Callbacks cb, const Options& opt, std::string* error = nullptr);
     void shutdown();
 
