@@ -101,6 +101,8 @@ else()
 endif()
 
 if(MSVC)
+    # A windowed program: no black console window opens behind the player.
+    target_link_options(music_player PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
     target_compile_options(music_player PRIVATE /W3 /utf-8)
     target_compile_options(imgui PRIVATE /utf-8)
 else()
