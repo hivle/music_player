@@ -1,11 +1,6 @@
-# Music Player
+# WinPlayer
 
-Two desktop music players live in this repo:
-
-- **WinPlayer** (`winplayer/`): a small, native Windows 10/11 player with a dark, matte 2010-style look, an album-art library, synced lyrics and a mini mode.
-- **Classic player** (`src/`): the original cross-platform player with a Windows XP style, built on Dear ImGui.
-
-## WinPlayer
+A small, native Windows 10/11 music player with a dark, matte 2010-style look, an album-art library, synced lyrics and a mini mode.
 
 ![Albums](docs/screenshots/albums.png)
 
@@ -19,7 +14,7 @@ Two desktop music players live in this repo:
 
 *Screenshots were taken with a generated test library, running under Wine.*
 
-### Features
+## Features
 
 - **Library:** scans your music folders and shows albums with cover art, plus a Songs list grouped by album. Search filters as you type.
 - **Playlists:** create, rename, reorder by dragging, and import or export `.m3u` / `.m3u8`.
@@ -30,11 +25,11 @@ Two desktop music players live in this repo:
 - **Mini mode:** a small strip with cover, title and play controls that can stay on top.
 - **Resume:** reopens with your library, queue and position where you left off.
 
-### Download
+## Download
 
 Get `WinPlayer.exe` from the [Releases page](../../releases). It is a single file with nothing to install. Windows may show a "Windows protected your PC" warning because the file is not signed; choose **More info**, then **Run anyway**.
 
-### Build from source
+## Build from source
 
 Cross-compile on Linux with MinGW-w64:
 
@@ -52,28 +47,6 @@ winplayer/scripts/test-linux.sh
 
 The design and code layout are described in [winplayer/DESIGN.md](winplayer/DESIGN.md).
 
-## Classic player
-
-![Classic player](docs/screenshots/classic-player.png)
-
-A simple folder-based player for Windows, Linux and macOS. It plays MP3, FLAC and WAV, reads tags and cover art, loads `.m3u` playlists, and supports drag-to-reorder and saving the queue as a playlist.
-
-Build on Linux:
-
-```bash
-sudo apt install build-essential cmake libglfw3-dev libtag1-dev
-cmake -S . -B build && cmake --build build -j
-./build/music_player
-```
-
-Build on Windows with [vcpkg](https://github.com/microsoft/vcpkg):
-
-```bash
-vcpkg install glfw3 taglib
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake
-cmake --build build --config Release
-```
-
 ## Third-party code
 
-WinPlayer uses [miniaudio](https://miniaud.io), [stb_vorbis](https://github.com/nothings/stb) and [TagLib](https://taglib.org). The classic player also uses [Dear ImGui](https://github.com/ocornut/imgui), [GLFW](https://www.glfw.org) and [stb_image](https://github.com/nothings/stb).
+WinPlayer uses [miniaudio](https://miniaud.io), [stb_vorbis](https://github.com/nothings/stb) and [TagLib](https://taglib.org).
