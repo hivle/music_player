@@ -1,0 +1,60 @@
+# Builds MusicPlayer.exe for Windows on every push and publishes it as a release,
+# so the newest build can always be downloaded from
+# https://github.com/<owner>/<repo>/releases/latest/download/MusicPlayer.exe
+name: Build MusicPlayer.exe
+
+on:
+  push:
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Static libraries, so the result is one .exe with no .dll files beside it
+      - name: Install GLFW and TagLib
+        run: vcpkg install glfw3:x64-windows-static taglib:x64-windows-static
+
+      - name: Configure
+        run: >
+          cmake -B build -A x64
+          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows-static
+          -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Collect the program
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/Release/music_player.exe dist/MusicPlayer.exe
+          Get-Item dist/MusicPlayer.exe
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusicPlayer
+          path: dist/MusicPlayer.exe
+
+      # Only builds of the main (default) branch become the public download
+      - name: Publish GitHub Release
+        if: github.ref_name == github.event.repository.default_branch
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Music Player build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          files: dist/MusicPlayer.exe
+          body: |
+            Automatic build from commit ${{ github.sha }}.
+
+            Download **MusicPlayer.exe** below and double-click it. No install needed (Windows 10/11, 64-bit).

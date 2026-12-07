@@ -114,12 +114,12 @@ Track read_track(const std::string& path) {
     TagLib::FileRef f(path.c_str());
     if (!f.isNull()) {
         if (auto* tag = f.tag()) {
-            auto title = tag->title().toCString(true);
-            auto artist = tag->artist().toCString(true);
-            auto album = tag->album().toCString(true);
-            if (title && *title) t.title = title;
-            if (artist) t.artist = artist;
-            if (album) t.album = album;
+            // to8Bit() returns a copy. (toCString() points into a temporary that is
+            // gone by the next line, which showed wrong or garbled tags.)
+            std::string title = tag->title().to8Bit(true);
+            if (!title.empty()) t.title = title;
+            t.artist = tag->artist().to8Bit(true);
+            t.album = tag->album().to8Bit(true);
         }
         if (auto* ap = f.audioProperties()) {
             t.duration_seconds = ap->lengthInMilliseconds() / 1000.0;
