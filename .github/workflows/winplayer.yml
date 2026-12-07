@@ -1,0 +1,62 @@
+# Builds WinPlayer.exe (64-bit Windows) on every push and publishes it as a release,
+# so the newest build can always be downloaded from
+# https://github.com/<owner>/<repo>/releases/latest/download/WinPlayer.exe
+#
+# It is cross-compiled on Linux with MinGW by winplayer/scripts/build-mingw.sh,
+# the same script used during development. The unit tests run first.
+name: Build WinPlayer.exe
+
+on:
+  push:
+    paths:
+      - 'winplayer/**'
+      - 'third_party/**'
+      - '.github/workflows/winplayer.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install compilers and TagLib
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64-posix cmake curl pkg-config libtag1-dev
+
+      - name: Run the unit tests
+        run: winplayer/scripts/test-linux.sh
+
+      - name: Build WinPlayer.exe
+        run: |
+          winplayer/scripts/build-mingw.sh
+          test -f winplayer/build-win/WinPlayer.exe
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinPlayer
+          path: winplayer/build-win/WinPlayer.exe
+
+      # Feature branches other than these only build; they don't replace the public download.
+      - name: Publish GitHub Release
+        if: >
+          github.ref_name == github.event.repository.default_branch ||
+          github.ref_name == 'main' ||
+          github.ref_name == 'claude/brave-thompson-NGrzk' ||
+          github.ref_name == 'claude/winplayer-build'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: WinPlayer build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          files: winplayer/build-win/WinPlayer.exe
+          body: |
+            Automatic build from commit ${{ github.sha }}.
+
+            Download **WinPlayer.exe** below and double-click it. No install needed (Windows 10/11, 64-bit).
