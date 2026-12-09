@@ -121,7 +121,13 @@ struct App::Extra {
     bool scan_saved = false;
     uint64_t index_saved_version = 0;
     bool lang_notice_shown = false;
+
+    Playlist history{"History"};   // most recent first
 };
+
+namespace {
+constexpr size_t kHistoryMax = 200;
+}
 
 App& App::get() {
     static App app;
@@ -370,7 +376,9 @@ void App::show_view_(const ViewRef& ref) {
 }
 
 void App::navigate(const ViewRef& ref) {
-    if (ref.kind == ViewKind::Playlist && (ref.playlist < 0 || ref.playlist >= playlist_count())) return;
+    if (ref.kind == ViewKind::Playlist && ref.playlist != kHistoryPlaylist &&
+        (ref.playlist < 0 || ref.playlist >= playlist_count()))
+        return;
     if (!search_.empty()) {
         search_.clear();
         if (main_) main_->set_search_text(L"");
@@ -497,6 +505,11 @@ void App::load_playlists_() {
             if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
         }
     }
+    x_->history.file = paths::join(x_->data_dir, "history.m3u8");
+    if (paths::is_file(x_->history.file)) {
+        x_->history.add_tracks(enrich_(load_playlist_file(x_->history.file)));
+        x_->history.clear_modified();
+    }
     for (const auto& id : ids) {
         auto p = std::make_unique<Playlist>(settings_.get("playlists.name." + id, id));
         p->file = paths::join(dir, id + ".m3u8");
@@ -509,9 +522,57 @@ void App::load_playlists_() {
     }
 }
 
+Playlist& App::history() { return x_->history; }
+
+void App::clear_history() {
+    if (x_->history.size() == 0) return;
+    x_->history.clear();
+    arm_playlist_save_();
+    notify(AppEvent::PlaylistContent);
+}
+
+void App::arm_playlist_save_() {
+    if (HWND h = main_hwnd()) {
+        SetTimer(h, kTimerSavePlaylists, 2000, nullptr);   // restarts the 2 s delay
+        x_->save_timer = true;
+    }
+}
+
+// The track that just became audible goes to the top of the history; a track
+// already in it moves up (keeping its row id) instead of being listed twice.
+void App::record_history_(const TrackInfo& t) {
+    Playlist& h = x_->history;
+    int found = -1;
+    for (size_t i = 0; i < h.size(); ++i) {
+        const TrackInfo& o = h.at(i);
+        if (o.start == t.start && paths::same_path(o.path, t.path)) {
+            found = static_cast<int>(i);
+            break;
+        }
+    }
+    if (found == 0) return;
+    if (found > 0) {
+        h.move({found}, 0);
+    } else {
+        h.add_tracks({t}, 0);
+        if (h.size() > kHistoryMax) {
+            std::vector<int> extra;
+            for (size_t i = kHistoryMax; i < h.size(); ++i) extra.push_back(static_cast<int>(i));
+            h.remove(extra);
+        }
+    }
+    arm_playlist_save_();
+    notify(AppEvent::PlaylistContent);
+}
+
 void App::save_dirty_playlists_() {
     if (x_->save_timer && main_hwnd()) KillTimer(main_hwnd(), kTimerSavePlaylists);
     x_->save_timer = false;
+    if (x_->history.modified()) {
+        std::string err;
+        if (save_m3u8(x_->history.file, x_->history.items(), false, &err)) x_->history.clear_modified();
+        else OutputDebugStringW((L"[app] saving history failed: " + W(err) + L"\n").c_str());
+    }
     bool made_dir = false;
     for (auto& l : lists_) {
         if (!l->modified()) continue;
@@ -610,11 +671,7 @@ void App::add_to_playlist(int i, const std::vector<TrackInfo>& tracks) {
 
 void App::playlist_changed(int i) {
     if (i < 0 || i >= playlist_count()) return;
-    HWND h = main_hwnd();
-    if (h) {
-        SetTimer(h, kTimerSavePlaylists, 2000, nullptr);   // restarts the 2 s delay
-        x_->save_timer = true;
-    }
+    arm_playlist_save_();
     notify(AppEvent::PlaylistContent);
 }
 
@@ -887,6 +944,7 @@ void App::on_engine_event_(const EngineEvent& e) {
                 if (e.id != queue_.current_id()) queue_.set_current(e.id);
                 update_upcoming_();
                 announce_track_();
+                if (const TrackInfo* t = queue_.find(e.id)) record_history_(*t);
             }
             notify(AppEvent::PlayStateChanged);
             break;
@@ -975,6 +1033,7 @@ void App::restore_session_() {
     queue_src_.album_key = settings_.get("session.source.album");
     queue_src_.playlist = settings_.get_int("session.source.playlist", -1);
     if (queue_src_.kind == QueueSource::Kind::Playlist &&
+        queue_src_.playlist != kHistoryPlaylist &&
         (queue_src_.playlist < 0 || queue_src_.playlist >= playlist_count()))
         queue_src_ = QueueSource{QueueSource::Kind::Files, {}, -1};
     if (idx >= 0 && idx < static_cast<int>(queue_.size())) {

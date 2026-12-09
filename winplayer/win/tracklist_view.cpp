@@ -150,17 +150,25 @@ TrackListView::~TrackListView() {
 
 // ---- model ---------------------------------------------------------------------------
 
+// Index of the editable user playlist shown, or -1 (other kinds, history).
 int TrackListView::playlist_index() const {
     if (kind_ != ViewKind::Playlist) return -1;
     const int i = ref_.playlist;
     return i >= 0 && i < App::get().playlist_count() ? i : -1;
 }
 
+bool TrackListView::is_history() const {
+    return kind_ == ViewKind::Playlist && ref_.playlist == kHistoryPlaylist;
+}
+
+// The playlist behind this view: a user playlist or the play history.
+int TrackListView::list_slot() const { return is_history() ? kHistoryPlaylist : playlist_index(); }
+
 const std::vector<TrackInfo>* TrackListView::source() const {
     App& app = App::get();
     if (kind_ == ViewKind::Playlist) {
-        const int i = playlist_index();
-        return i >= 0 ? &app.playlist(i).items() : nullptr;
+        const int i = list_slot();
+        return i != -1 ? &app.playlist(i).items() : nullptr;
     }
     return &app.library().tracks();
 }
@@ -181,9 +189,9 @@ bool TrackListView::stale() const {
     App& app = App::get();
     if (search_ != app.search()) return true;
     if (kind_ == ViewKind::Playlist) {
-        const int i = playlist_index();
+        const int i = list_slot();
         if (i != pl_index_) return true;
-        if (i >= 0 && app.playlist(i).version() != pl_version_) return true;
+        if (i != -1 && app.playlist(i).version() != pl_version_) return true;
     }
     return app.library().version() != lib_version_;
 }
@@ -243,8 +251,8 @@ void TrackListView::rebuild(bool keep_position) {
     artist_col_ = true;
     search_ = app.search();
     lib_version_ = lib.version();
-    pl_index_ = playlist_index();
-    pl_version_ = pl_index_ >= 0 ? app.playlist(pl_index_).version() : ~0ull;
+    pl_index_ = list_slot();
+    pl_version_ = pl_index_ != -1 ? app.playlist(pl_index_).version() : ~0ull;
 
     const std::vector<TrackInfo>* s = source();
     if (kind_ == ViewKind::Album) {
@@ -266,7 +274,7 @@ void TrackListView::rebuild(bool keep_position) {
         } else {
             src_ = lib.search_tracks(search_);
         }
-    } else if (pl_index_ >= 0) {
+    } else if (pl_index_ != -1) {
         const Playlist& pl = app.playlist(pl_index_);
         if (search_.empty()) {
             src_.resize(pl.size());
@@ -478,7 +486,8 @@ void TrackListView::refresh_header_text() {
         case ViewKind::Songs: title_ = T(L"Songs", L"歌曲"); break;
         case ViewKind::Playlist: {
             const int i = playlist_index();
-            title_ = i >= 0 ? text::widen(app.playlist(i).name) : std::wstring(T(L"Playlist", L"歌单"));
+            title_ = is_history() ? std::wstring(T(L"History", L"播放历史"))
+                     : i >= 0 ? text::widen(app.playlist(i).name) : std::wstring(T(L"Playlist", L"歌单"));
             join(meta_text_, songs_text(src_.size()));
             join(meta_text_, total_text(total));
             break;
@@ -588,6 +597,19 @@ void TrackListView::remove_selected() {
 void TrackListView::show_more_menu() {
     SkinWindow* w = window();
     const int pi = playlist_index();
+    if (w && is_history()) {   // the only action on the history
+        HMENU hm = CreatePopupMenu();
+        if (!hm) return;
+        AppendMenuW(hm, MF_STRING, 1, T(L"Clear history", L"清空播放历史"));
+        const D2D1_RECT_F hb = btn_rect(Part::More);
+        POINT hp{w->to_px(hb.right), w->to_px(hb.bottom + 2)};
+        ClientToScreen(w->hwnd(), &hp);
+        const int cmd = TrackPopupMenu(hm, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY, hp.x, hp.y, 0,
+                                       w->hwnd(), nullptr);
+        DestroyMenu(hm);
+        if (cmd == 1) App::get().clear_history();
+        return;
+    }
     if (!w || pi < 0) return;
     HMENU m = CreatePopupMenu();
     if (!m) return;
@@ -1101,7 +1123,7 @@ TrackListView::Hit TrackListView::hit(float x, float y) const {
     if (y < b.top) {
         if (has_tracks && skin::contains(b_play_, x, y)) h.part = Part::Play;
         else if (has_tracks && skin::contains(b_shuffle_, x, y)) h.part = Part::Shuffle;
-        else if (kind_ == ViewKind::Playlist && playlist_index() >= 0 && skin::contains(b_more_, x, y))
+        else if (kind_ == ViewKind::Playlist && list_slot() != -1 && skin::contains(b_more_, x, y))
             h.part = Part::More;
         return h;
     }
@@ -1555,7 +1577,7 @@ void TrackListView::paint_fixed_header(ID2D1RenderTarget* rt, skin::Canvas& c) {
                      kind_ == ViewKind::Songs ? T(L"Play all", L"播放全部") : T(L"Play", L"播放"), false);
         paint_button(rt, c, Part::Shuffle, Icon::Shuffle, T(L"Shuffle", L"随机播放"), false);
     }
-    if (kind_ == ViewKind::Playlist && playlist_index() >= 0) paint_button(rt, c, Part::More, Icon::None, nullptr, false);
+    if (kind_ == ViewKind::Playlist && list_slot() != -1) paint_button(rt, c, Part::More, Icon::None, nullptr, false);
 }
 
 void TrackListView::paint_cover(ID2D1RenderTarget* rt, skin::Canvas& c, const D2D1_RECT_F& r0, const std::string& path,

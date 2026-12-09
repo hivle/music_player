@@ -118,6 +118,8 @@ private:
     void open_group(int g);
     void remove_selected();
     void show_more_menu();
+    bool is_history() const;
+    int list_slot() const;   // playlist index, kHistoryPlaylist, or -1
     void start_rename();
     int playlist_index() const;   // -1 unless a valid Playlist view
 

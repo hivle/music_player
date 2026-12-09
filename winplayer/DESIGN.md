@@ -25,6 +25,10 @@ demand.
 * **Songs**: every track, grouped by album with a cover header per album.
 * Search box filters the current view as you type (IME works: native EDIT).
 
+**History** — the last 200 played tracks, most recent first (a track played
+again moves to the top). Sidebar entry under Library; read-only apart from
+"Clear history". Saved as `history.m3u8` in app data.
+
 **Playlists** — create / rename / delete; "Add to playlist" from any track's
 context menu; drag to reorder; remove. Stored as UTF-8 `.m3u8` in app data;
 **import and export `.m3u` / `.m3u8`** (relative paths, `#EXTINF`, legacy GBK

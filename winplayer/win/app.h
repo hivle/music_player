@@ -85,6 +85,9 @@ struct QueueSource {
     int playlist = -1;
 };
 
+// ViewRef::playlist / QueueSource::playlist value that means "play history".
+constexpr int kHistoryPlaylist = -2;
+
 class App {
 public:
     static App& get();
@@ -128,7 +131,12 @@ public:
 
     // ---- user playlists -----------------------------------------------------
     int playlist_count() const { return static_cast<int>(lists_.size()); }
-    Playlist& playlist(int i) { return *lists_[i]; }
+    Playlist& playlist(int i) { return i == kHistoryPlaylist ? history() : *lists_[i]; }
+    // Play history: most recently played first, capped, saved as history.m3u8
+    // in the app data folder. Shown by the Playlist view with index
+    // kHistoryPlaylist (read-only apart from clear_history()).
+    Playlist& history();
+    void clear_history();
     int new_playlist(const std::string& name);   // returns index
     void delete_playlist(int i);                 // asks for confirmation if non-empty
     void rename_playlist(int i, const std::string& name);
@@ -243,6 +251,8 @@ private:
     void enqueue_unloaded_(const Playlist& p);
     void load_playlists_();
     void save_dirty_playlists_();
+    void arm_playlist_save_();
+    void record_history_(const TrackInfo& t);
     void update_upcoming_();
     void load_lyrics_();
     void announce_track_();

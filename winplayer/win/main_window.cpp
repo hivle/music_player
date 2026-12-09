@@ -61,7 +61,7 @@ std::wstring group_digits(size_t n) {
 App& app() { return App::get(); }
 
 // ---- local glyphs (16-unit design box, like skin icons) --------------------------
-enum class Glyph : int { Maximize, Albums, Songs, Pin, NowPlaying, Expand, Note, Count };
+enum class Glyph : int { Maximize, Albums, Songs, Pin, NowPlaying, Expand, Note, History, Count };
 
 struct GlyphGeo {
     ComPtr<ID2D1PathGeometry> fill, stroke;
@@ -144,6 +144,11 @@ void build_glyph(Glyph g, GlyphGeo& o) {
             f.ellipse(5.2f, 12, 2.6f, 2.1f);
             f.rect(6.9f, 2.6f, 8.3f, 12);
             f.poly({8.3f, 2.6f, 13.2f, 4.4f, 13.2f, 6.4f, 8.3f, 4.8f}, true);
+            break;
+        case Glyph::History:   // clock face
+            sw = 1.4f;
+            s.ellipse(8, 8, 5.6f, 5.6f);
+            s.poly({8, 4.6f, 8, 8, 10.6f, 9.6f}, false);
             break;
         case Glyph::Pin:
             f.poly({5.2f, 1.8f, 10.8f, 1.8f, 10, 6.6f, 12.6f, 9.4f, 3.4f, 9.4f, 6, 6.6f}, true);
@@ -414,7 +419,7 @@ struct MainWindow::Impl {
 // =====================================================================================
 
 namespace {
-constexpr int kIdNone = -1, kIdAlbums = -10, kIdSongs = -11, kIdNew = -12, kIdAddFolder = -13;
+constexpr int kIdNone = -1, kIdAlbums = -10, kIdSongs = -11, kIdNew = -12, kIdAddFolder = -13, kIdHistory = -14;
 }
 
 class Sidebar : public Widget {
@@ -489,6 +494,7 @@ public:
         draw_header(c, T(L"LIBRARY", L"音乐库"), hdr1_);
         draw_item(c, kIdAlbums, T(L"Albums", L"专辑"), clip);
         draw_item(c, kIdSongs, T(L"Songs", L"歌曲"), clip);
+        draw_item(c, kIdHistory, T(L"History", L"播放历史"), clip);
         draw_header(c, T(L"PLAYLISTS", L"歌单"), hdr2_);
 
         // Playlist rows (clipped to the list region).
@@ -615,7 +621,7 @@ private:
         const float y0 = rect.top + 8;
         hdr1_ = y0;
         lib_top_ = y0 + 26;
-        hdr2_ = lib_top_ + 2 * kRowH + 10;
+        hdr2_ = lib_top_ + 3 * kRowH + 10;
         list_top_ = hdr2_ + 26;
         bottom_h_ = 8 + (scanning_ ? 26.0f : 0.0f) + (no_folders_ ? 44.0f : 0.0f);
         const float avail = std::max(0.0f, rect.bottom - bottom_h_ - list_top_ - kPlRowH - 4);
@@ -635,6 +641,7 @@ private:
         switch (id) {
             case kIdAlbums: return skin::rect(l, lib_top_, r, lib_top_ + kRowH);
             case kIdSongs: return skin::rect(l, lib_top_ + kRowH, r, lib_top_ + 2 * kRowH);
+            case kIdHistory: return skin::rect(l, lib_top_ + 2 * kRowH, r, lib_top_ + 3 * kRowH);
             case kIdNew: return skin::rect(l, list_top_ + list_h_, r, list_top_ + list_h_ + kPlRowH);
             case kIdAddFolder: {
                 const float b = rect.bottom - 8;
@@ -655,6 +662,7 @@ private:
         if (x < rect.left + 8 || x >= rect.right - 8) return kIdNone;
         if (skin::contains(item_rect(kIdAlbums), x, y)) return kIdAlbums;
         if (skin::contains(item_rect(kIdSongs), x, y)) return kIdSongs;
+        if (skin::contains(item_rect(kIdHistory), x, y)) return kIdHistory;
         if (skin::contains(item_rect(kIdNew), x, y)) return kIdNew;
         if (y >= list_top_ && y < list_top_ + list_h_) {
             const int i = static_cast<int>((y - list_top_ + scroll_) / kPlRowH);
@@ -694,7 +702,8 @@ private:
         switch (q.kind) {
             case QueueSource::Kind::Album: return kIdAlbums;
             case QueueSource::Kind::Songs: return kIdSongs;
-            case QueueSource::Kind::Playlist: return q.playlist >= 0 ? q.playlist : kIdNone;
+            case QueueSource::Kind::Playlist:
+                return q.playlist == kHistoryPlaylist ? kIdHistory : (q.playlist >= 0 ? q.playlist : kIdNone);
             default: return kIdNone;
         }
     }
@@ -729,6 +738,7 @@ private:
         switch (id) {
             case kIdAlbums: draw_glyph(c, Glyph::Albums, icon_r, sel ? ic : p.accent, 14); break;
             case kIdSongs: draw_glyph(c, Glyph::Songs, icon_r, sel ? ic : p.accent, 15); break;
+            case kIdHistory: draw_glyph(c, Glyph::History, icon_r, sel ? ic : p.accent, 15); break;
             case kIdNew: skin::draw_icon(c, Icon::Plus, icon_r, ic, 13); break;
             default: skin::draw_icon(c, Icon::Playlist, icon_r, ic, 14); break;
         }
@@ -752,6 +762,11 @@ private:
         } else if (id == kIdSongs) {
             ViewRef v;
             v.kind = ViewKind::Songs;
+            app().navigate(v);
+        } else if (id == kIdHistory) {
+            ViewRef v;
+            v.kind = ViewKind::Playlist;
+            v.playlist = kHistoryPlaylist;
             app().navigate(v);
         } else if (id == kIdNew) {
             const int i = app().new_playlist(text::narrow(T(L"New playlist", L"新建歌单")));
@@ -1468,7 +1483,7 @@ void MainWindow::navigate_to(const ViewRef& ref) {
     int id = kIdNone;
     if (s.kind == ViewKind::Albums || s.kind == ViewKind::Album) id = kIdAlbums;
     if (s.kind == ViewKind::Songs) id = kIdSongs;
-    if (s.kind == ViewKind::Playlist) id = s.playlist;
+    if (s.kind == ViewKind::Playlist) id = s.playlist == kHistoryPlaylist ? kIdHistory : s.playlist;
     d.sidebar->set_selected(id);
     d.np->set_checked(ref.kind == ViewKind::NowPlaying);
 }

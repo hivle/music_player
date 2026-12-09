@@ -17,6 +17,7 @@ A small, native Windows 10/11 music player with a dark, matte 2010-style look, a
 ## Features
 
 - **Library:** scans your music folders and shows albums with cover art, plus a Songs list grouped by album. Search filters as you type.
+- **History:** the last 200 songs you played, most recent first, in the sidebar.
 - **Playlists:** create, rename, reorder by dragging, and import or export `.m3u` / `.m3u8`.
 - **Now Playing:** large cover and synced `.lrc` lyrics with a karaoke-style highlight. Bilingual lyrics show the translation under each line. Click a line to seek.
 - **Playback:** MP3, FLAC, WAV and OGG built in; M4A/AAC, ALAC and WMA through Windows. Gapless playback, CUE sheets, and one button that cycles sequential, repeat all, repeat one and shuffle.
