@@ -1,0 +1,9 @@
+# Cross-compiling to Windows from Linux (MinGW-w64) and running the result
+# under Wine:  cargo test --target x86_64-pc-windows-gnu -p wp-core
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+runner = "scripts/wine-runner.sh"
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

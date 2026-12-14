@@ -1,0 +1,18 @@
+[package]
+name = "wp-audio"
+description = "WinPlayer audio: decoding, resampling, gapless playback engine, WASAPI output"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+wp-core = { workspace = true }
+symphonia = { workspace = true, features = ["opt-simd", "mp3", "flac", "wav", "pcm", "adpcm", "ogg", "vorbis", "isomp4", "aac", "alac"] }
+rubato = { workspace = true }
+rtrb = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }

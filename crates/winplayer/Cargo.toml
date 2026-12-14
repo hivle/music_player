@@ -1,0 +1,17 @@
+[package]
+name = "winplayer"
+description = "WinPlayer: a small Windows music player"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "WinPlayer"
+path = "src/main.rs"
+
+[dependencies]
+wp-core = { workspace = true }
+wp-audio = { workspace = true }

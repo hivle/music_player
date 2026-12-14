@@ -1,0 +1,13 @@
+[package]
+name = "wp-core"
+description = "WinPlayer portable core: text, paths, settings, tracks, lyrics, playlists, tags, library"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+encoding_rs = { workspace = true }
+lofty = { workspace = true }

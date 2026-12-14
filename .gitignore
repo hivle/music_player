@@ -7,3 +7,6 @@ compile_commands.json
 
 # winplayer build outputs
 winplayer/build-*/
+
+# Rust build output
+/target/

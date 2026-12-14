@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = ["crates/wp-core", "crates/wp-audio", "crates/winplayer"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+publish = false
+
+# Every third-party dependency is declared here once, so all crates agree on
+# versions. Keep this list short: exe size and build time are product goals.
+[workspace.dependencies]
+wp-core = { path = "crates/wp-core" }
+wp-audio = { path = "crates/wp-audio" }
+encoding_rs = "0.8"          # GBK / Big5 / Shift-JIS / windows-1252 decoding
+lofty = "0.26"               # audio tags, cover art, embedded lyrics
+symphonia = { version = "0.6", default-features = false }   # audio decoding (features chosen in wp-audio)
+rubato = "5"                 # sample-rate conversion
+rtrb = "0.4"                 # real-time-safe SPSC ring buffer
+windows = "0.101"            # Win32 / WinRT bindings (features chosen per crate)
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Tests decode and resample audio: optimise dependencies even in debug builds.
+[profile.dev.package."*"]
+opt-level = 2
+
+# panic stays "unwind" on purpose: third-party parsers run on arbitrary user
+# files and are wrapped in catch_unwind so a corrupt file cannot kill the app.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
