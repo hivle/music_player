@@ -46,6 +46,27 @@ pub struct TrackInfo {
     pub state: TrackState,
 }
 
+/// Tag and audio-property fields read from a file by `tags::read`. Applied to a
+/// [`TrackInfo`] by `Playlist::apply_tags` and by the library scan.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TagFields {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// Album artist tag (TPE2 / ALBUMARTIST / aART); empty if absent.
+    pub album_artist: String,
+    pub year: i32,
+    pub disc_no: i32,
+    pub track_no: i32,
+    /// Seconds; 0 = unknown.
+    pub duration: f64,
+    /// kbps
+    pub bitrate: i32,
+    /// Hz
+    pub sample_rate: i32,
+    pub channels: i32,
+}
+
 impl TrackInfo {
     /// False for files known to be missing or undecodable.
     pub fn playable(&self) -> bool {
