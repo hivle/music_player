@@ -3,15 +3,30 @@
 //!
 //! See `docs/ARCHITECTURE.md` for conventions and for the map from each module
 //! to the C++ code it was ported from.
+//!
+//! The cargo features (`lrc`, `playlist`, `tags`, `library`; all on by
+//! default) exist so a module group can be built and tested on its own:
+//! `cargo test -p wp-core --no-default-features --features lrc`.
 #![forbid(unsafe_code)]
 
-pub mod history;
-pub mod library;
-pub mod lrc;
+pub mod formats;
 pub mod paths;
-pub mod playlist;
-pub mod playlist_io;
 pub mod settings;
-pub mod tags;
 pub mod text;
 pub mod track;
+
+#[cfg(feature = "lrc")]
+pub mod lrc;
+
+#[cfg(feature = "playlist")]
+pub mod history;
+#[cfg(feature = "playlist")]
+pub mod playlist;
+#[cfg(feature = "playlist")]
+pub mod playlist_io;
+
+#[cfg(feature = "tags")]
+pub mod tags;
+
+#[cfg(feature = "library")]
+pub mod library;

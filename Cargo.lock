@@ -710,7 +710,6 @@ dependencies = [
  "rubato",
  "symphonia",
  "windows",
- "wp-core",
 ]
 
 [[package]]

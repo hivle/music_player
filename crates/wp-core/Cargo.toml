@@ -8,6 +8,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["lrc", "playlist", "tags", "library"]
+lrc = []
+playlist = []
+tags = []
+library = ["tags", "playlist"]
+
 [dependencies]
 encoding_rs = { workspace = true }
 lofty = { workspace = true }

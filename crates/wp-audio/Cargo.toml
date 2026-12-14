@@ -9,8 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-wp-core = { workspace = true }
-symphonia = { workspace = true, features = ["opt-simd", "mp3", "flac", "wav", "pcm", "adpcm", "ogg", "vorbis", "isomp4", "aac", "alac"] }
+symphonia = { workspace = true, features = ["opt-simd", "mp3", "flac", "wav", "pcm", "adpcm", "ogg", "vorbis", "isomp4", "aac", "alac", "aiff"] }
 rubato = { workspace = true }
 rtrb = { workspace = true }
 

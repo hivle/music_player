@@ -15,8 +15,13 @@ the same things for the user and keep their data.
 | crate | what it holds | builds on |
 |---|---|---|
 | `crates/wp-core` | text and encodings, paths, settings, tracks, lyrics, playlist files, playlist model, tags, library, history | Linux and Windows; `#![forbid(unsafe_code)]` |
-| `crates/wp-audio` | decoders, resampling, gapless playback engine; WASAPI output and Media Foundation fallback decoder on Windows | Linux (offline output, tests) and Windows |
+| `crates/wp-audio` | decoders, resampling, gapless playback engine; WASAPI output and Media Foundation fallback decoder on Windows | Linux (offline output, tests) and Windows; does not depend on `wp-core` |
 | `crates/winplayer` | the Windows app: UI, views, shell integration (`WinPlayer.exe`) | placeholder until the look is chosen |
+
+`wp-core` has cargo features (`lrc`, `playlist`, `tags`, `library`; all on by
+default) so one module group can be built and tested while another is still
+being written: `cargo test -p wp-core --no-default-features --features lrc`.
+`text`, `paths`, `settings`, `track` and `formats` are always built.
 
 ## What each Rust module is ported from
 
@@ -25,6 +30,7 @@ the same things for the user and keep their data.
 | `wp_core::text` | `core/text.h`, `text.cpp`, `text_cjk_freq.inc` | `tests/test_text.cpp` |
 | `wp_core::paths`, `wp_core::settings` | `core/paths.h/.cpp`, `core/settings.h/.cpp` | `tests/test_paths_settings.cpp` |
 | `wp_core::track` | `core/track.h/.cpp` (done) | — |
+| `wp_core::formats` | the extension lists in `core/decoder.cpp` / `core/mf_decoder.cpp` (done) | — |
 | `wp_core::lrc` | `core/lrc.h/.cpp` | `tests/test_lrc.cpp` |
 | `wp_core::playlist_io` | `core/playlist_io.h/.cpp` | `tests/test_playlist_io.cpp` |
 | `wp_core::playlist` | `core/playlist.h/.cpp` | `tests/test_playlist.cpp` |
