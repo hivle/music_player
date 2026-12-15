@@ -396,23 +396,49 @@ fn unit_len(cand: Cand, s: &[u8], i: usize) -> usize {
     }
 }
 
-/// Structurally valid units that are never looked up: the Big5 areas that
-/// CP950 treats as user-defined (lead bytes 0x81-0xA0 and 0xFA-0xFE, and the
-/// ETEN extensions C6A1-C8FE). `encoding_rs` maps them to Hong Kong
-/// supplementary characters, which Windows-era Big5 files do not contain.
+/// Structurally valid units that are never looked up, because `encoding_rs`
+/// (the WHATWG tables) maps them where the Windows code pages do not:
+///
+/// * Big5: the areas CP950 treats as user-defined (lead bytes 0x81-0xA0 and
+///   0xFA-0xFE, and the ETEN extensions C6A1-C8FE), which WHATWG fills with
+///   Hong Kong supplementary characters, and the control pictures A3C0-A3E0.
+/// * GBK: the GB18030 additions that CP936 leaves in its user-defined area
+///   (A2E3, A6D9-A6DF, A6EC, A6ED, A6F3, A8BC, A8BF, A989-A995, FE50-FEA0)
+///   and the WHATWG-only A3A0.
+///
+/// Windows-era files do not contain them, and counting them as valid would
+/// let GBK / Big5 claim bytes that are really another encoding.
 fn excluded(cand: Cand, unit: &[u8]) -> bool {
-    cand == Cand::Big5
-        && matches!(
-            (unit[0], unit.get(1).copied().unwrap_or(0)),
-            (0x81..=0xA0 | 0xFA..=0xFE, _) | (0xC6, 0xA1..=0xFF) | (0xC7 | 0xC8, _)
-        )
+    let (lead, trail) = (unit[0], unit.get(1).copied().unwrap_or(0));
+    match cand {
+        Cand::Gbk => matches!(
+            (lead, trail),
+            (0xA2, 0xE3)
+                | (0xA3, 0xA0)
+                | (0xA6, 0xD9..=0xDF | 0xEC | 0xED | 0xF3)
+                | (0xA8, 0xBC | 0xBF)
+                | (0xA9, 0x89..=0x95)
+                | (0xFE, 0x50..=0xA0)
+        ),
+        Cand::Big5 => matches!(
+            (lead, trail),
+            (0x81..=0xA0 | 0xFA..=0xFE, _)
+                | (0xA3, 0xC0..=0xE0)
+                | (0xC6, 0xA1..=0xFF)
+                | (0xC7 | 0xC8, _)
+        ),
+        Cand::Sjis => false,
+    }
 }
 
 /// The character for one decoded UTF-16 unit, or `None` if it must count as
 /// invalid: C1 controls, the Private Use Area, U+FFFD and surrogates.
-fn acceptable(unit: u16) -> Option<char> {
+fn acceptable(cand: Cand, unit: u16) -> Option<char> {
     match unit {
         0x80..=0x9F | 0xE000..=0xF8FF | 0xFFFD => None,
+        // Big5 F9FE is U+2593 in CP950; WHATWG has U+FFED (which no other
+        // Big5 code maps to).
+        0xFFED if cand == Cand::Big5 => Some('\u{2593}'),
         _ => char::from_u32(u32::from(unit)),
     }
 }
@@ -499,7 +525,7 @@ fn walk_legacy(
                 let unit = &run[pos..pos + usize::from(lens[k])];
                 pos += unit.len();
                 k += 1;
-                match acceptable(w) {
+                match acceptable(cand, w) {
                     Some(c) => emit(c, unit),
                     None => {
                         errors += 1;
