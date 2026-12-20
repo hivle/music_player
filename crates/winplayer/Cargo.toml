@@ -4,14 +4,55 @@ description = "WinPlayer: a small Windows music player"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+build = "build.rs"
 
 [lints]
 workspace = true
+
+# The controller (app/, shell/, covers.rs) is a library so the UI, the binary
+# and the examples share it; `src/lib.rs` declares the modules.
+[lib]
+name = "winplayer"
+path = "src/lib.rs"
 
 [[bin]]
 name = "WinPlayer"
 path = "src/main.rs"
 
+[[example]]
+name = "controller-smoke"
+path = "examples/controller-smoke.rs"
+
 [dependencies]
 wp-core = { workspace = true }
 wp-audio = { workspace = true }
+wp-ui = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# `#[implement]` (COM / WinRT delegates) expands to `::windows_core` paths.
+windows-core = "0.101"
+windows = { workspace = true, features = [
+    "Foundation",
+    "Media",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }

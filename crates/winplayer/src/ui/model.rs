@@ -1,0 +1,531 @@
+//! The narrow view model the screens are drawn from, and the commands they
+//! send back.
+//!
+//! The screens never reach into the player, the library or the settings:
+//! they read the plain data below from a [`ViewModel`] and send
+//! [`Command`]s. The app implements the trait on its controller; the demo
+//! uses [`super::fake::FakeModel`].
+//!
+//! Rules for an implementation:
+//! * Reads are cheap: `player()` is called on every animation tick while
+//!   playing; `list()` should hand out the same `Rc` until the rows change.
+//! * The screens hold an `Rc` of each list / lyrics / cover they draw, so the
+//!   model may rebuild its own copy at any time.
+//! * [`ViewModel::command`] is always called from the UI thread's message
+//!   loop, never from inside a window procedure of the screens, so it may
+//!   open modal dialogs. After it returns the screens re-read the model.
+//! * When state changes for any other reason (engine events, scan results,
+//!   a decoded cover), call [`super::Screens::refresh`].
+
+use std::rc::Rc;
+
+pub use wp_core::lrc::Lyrics;
+
+/// Play / pause state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PlayState {
+    /// Nothing loaded (or stopped).
+    #[default]
+    Stopped,
+    /// Playing.
+    Playing,
+    /// Paused.
+    Paused,
+}
+
+/// The Repeat toggle (off → all → one → off).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Repeat {
+    /// Play to the end of the queue.
+    #[default]
+    Off,
+    /// Repeat the queue.
+    All,
+    /// Repeat the current song.
+    One,
+}
+
+impl Repeat {
+    /// The state after one click.
+    pub fn next(self) -> Repeat {
+        match self {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        }
+    }
+}
+
+/// The four tabs under the play bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Tab {
+    /// The playlist shown in the picker.
+    #[default]
+    Playlist,
+    /// Library albums (and an opened album).
+    Albums,
+    /// Every song, A–Z.
+    Songs,
+    /// Play history, newest first, grouped by day.
+    History,
+}
+
+impl Tab {
+    /// All tabs in strip order.
+    pub const ALL: [Tab; 4] = [Tab::Playlist, Tab::Albums, Tab::Songs, Tab::History];
+
+    /// Position in the strip.
+    pub fn index(self) -> usize {
+        match self {
+            Tab::Playlist => 0,
+            Tab::Albums => 1,
+            Tab::Songs => 2,
+            Tab::History => 3,
+        }
+    }
+}
+
+/// UI language setting (`ui.language`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Language {
+    /// Follow the Windows display language.
+    #[default]
+    Auto,
+    /// English.
+    English,
+    /// Simplified Chinese.
+    Chinese,
+}
+
+/// Identifies a cover image; chosen by the model (0 = no cover).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
+pub struct CoverId(pub u64);
+
+impl CoverId {
+    /// No cover: the placeholder is drawn.
+    pub const NONE: CoverId = CoverId(0);
+}
+
+/// A decoded cover: premultiplied BGRA, tightly packed rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CoverImage {
+    /// Width in pixels.
+    pub w: u32,
+    /// Height in pixels.
+    pub h: u32,
+    /// `w * h * 4` bytes, premultiplied BGRA.
+    pub bgra: Vec<u8>,
+}
+
+/// What the window chrome shows; compared by value to find changes.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ViewState {
+    /// The selected tab.
+    pub tab: Tab,
+    /// The Lyrics view is open (it replaces the tabs and the list).
+    pub lyrics: bool,
+    /// Albums tab: the title of the opened album page (`None` = album list).
+    pub album: Option<String>,
+    /// The playlist shown on the Playlist tab ([`PlaylistEntry::id`]).
+    pub playlist: u64,
+    /// Search text of the list on screen ("" = none).
+    pub search: String,
+    /// Mini mode is on.
+    pub mini: bool,
+    /// No music in the library and nothing playing: the empty state.
+    pub empty_library: bool,
+}
+
+/// Transport, volume and modes; read on every tick while playing.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Player {
+    /// Play state.
+    pub state: PlayState,
+    /// Position in seconds.
+    pub position: f64,
+    /// Length of the current song in seconds (0 = unknown / none).
+    pub duration: f64,
+    /// 0..=1.
+    pub volume: f32,
+    /// Muted (the volume level is kept).
+    pub muted: bool,
+    /// Shuffle toggle.
+    pub shuffle: bool,
+    /// Repeat toggle.
+    pub repeat: Repeat,
+    /// Something can be played (queue or library not empty): enables the
+    /// transport buttons.
+    pub can_play: bool,
+}
+
+/// The song loaded in the engine.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct NowPlaying {
+    /// Title (the file name when untagged).
+    pub title: String,
+    /// Artist.
+    pub artist: String,
+    /// Album.
+    pub album: String,
+    /// Year (0 = unknown).
+    pub year: i32,
+    /// Its cover.
+    pub cover: CoverId,
+    /// The lyrics file the app looks for next to the song
+    /// (`<file stem>.lrc`), shown when there are no lyrics.
+    pub lrc_name: String,
+    /// Name of the list the queue came from ("Chill 放松").
+    pub from: String,
+    /// 1-based position of the song in the queue.
+    pub index: usize,
+    /// Number of songs in the queue.
+    pub count: usize,
+}
+
+/// One row of the list under the toolbar.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    /// Album group header (Playlist tab, album page): 22px cover, bold title,
+    /// "artist · year". Double click plays the album from here.
+    Group {
+        /// Album title.
+        title: String,
+        /// Album artist.
+        artist: String,
+        /// Year (0 = unknown).
+        year: i32,
+        /// Cover.
+        cover: CoverId,
+    },
+    /// History day header ("Today · 4 songs").
+    Day {
+        /// "Today", "Yesterday", "Thursday, 17 Dec" (already localised).
+        label: String,
+        /// Songs played that day.
+        count: usize,
+    },
+    /// A song.
+    Track {
+        /// Number shown in the first column (Playlist / album page): the
+        /// position inside its album group, 1-based.
+        number: u32,
+        /// Title.
+        title: String,
+        /// Artist (Songs / History column).
+        artist: String,
+        /// Length in seconds (0 = unknown).
+        seconds: u32,
+        /// Cover (Songs / History first column).
+        cover: CoverId,
+        /// History: the clock time it was played ("21:40").
+        played_at: String,
+    },
+    /// An album of the Albums list.
+    Album {
+        /// Title.
+        title: String,
+        /// Artist.
+        artist: String,
+        /// Year (0 = unknown).
+        year: i32,
+        /// Number of songs.
+        songs: usize,
+        /// Cover.
+        cover: CoverId,
+    },
+}
+
+impl Row {
+    /// Headers are not selectable.
+    pub fn is_header(&self) -> bool {
+        matches!(self, Row::Group { .. } | Row::Day { .. })
+    }
+}
+
+/// How the list on screen is laid out and what it allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ListKind {
+    /// A user playlist: album groups, numbers; reorder, remove.
+    #[default]
+    Playlist,
+    /// Library albums (44px rows).
+    Albums,
+    /// An opened album: one group, numbers.
+    Album,
+    /// Every song: cover, title, artist, time.
+    Songs,
+    /// Play history: day headers, cover, title, artist, clock time.
+    History,
+}
+
+/// The counts in the bottom strip.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Summary {
+    /// Nothing ("").
+    #[default]
+    None,
+    /// "13 songs · 54:08".
+    Songs {
+        /// Songs.
+        songs: usize,
+        /// Total length in seconds.
+        seconds: u64,
+    },
+    /// "128 albums · 1,204 songs".
+    Albums {
+        /// Albums.
+        albums: usize,
+        /// Songs.
+        songs: usize,
+    },
+    /// "1,204 songs · A–Z".
+    Library {
+        /// Songs.
+        songs: usize,
+    },
+    /// "212 plays · last 30 days".
+    History {
+        /// Plays.
+        plays: usize,
+        /// Days covered.
+        days: u32,
+    },
+}
+
+/// The rows of the list on screen (current tab, playlist, album, search).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ListData {
+    /// Changes whenever the rows change; row commands quote it so the model
+    /// can ignore a command meant for rows that are gone.
+    pub id: u64,
+    /// Layout and allowed actions.
+    pub kind: ListKind,
+    /// The rows.
+    pub rows: Vec<Row>,
+    /// The row of the song playing now (a `Track`, or the `Album` holding it).
+    pub playing: Option<usize>,
+    /// Bottom-strip counts.
+    pub summary: Summary,
+}
+
+/// A user playlist (picker drop-down).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PlaylistEntry {
+    /// Stable id.
+    pub id: u64,
+    /// Name.
+    pub name: String,
+    /// Number of songs.
+    pub songs: usize,
+    /// The queue was started from this playlist.
+    pub playing: bool,
+}
+
+/// One song of the Up next popup.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct UpNextRow {
+    /// Title.
+    pub title: String,
+    /// Artist.
+    pub artist: String,
+    /// Length in seconds.
+    pub seconds: u32,
+    /// Cover.
+    pub cover: CoverId,
+}
+
+/// The songs after the current one, in play order (follows Shuffle; songs
+/// added with Play next come first).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct UpNext {
+    /// Where the queue came from ("Chill 放松").
+    pub source: String,
+    /// The next songs; at least the first 5 (more are fine).
+    pub rows: Vec<UpNextRow>,
+    /// Number of songs still to come.
+    pub total: usize,
+}
+
+/// Settings shown in the settings menu.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SettingsState {
+    /// Music folders.
+    pub folders: Vec<String>,
+    /// A library scan is running (Rescan is disabled).
+    pub scanning: bool,
+    /// Close button minimises to the tray.
+    pub close_to_tray: bool,
+    /// Resume the last song on start.
+    pub resume: bool,
+    /// UI language.
+    pub language: Language,
+}
+
+/// Rows of the list on screen (indices into [`ListData::rows`]).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Rows {
+    /// [`ListData::id`] of the list they belong to.
+    pub list: u64,
+    /// Row indices, ascending.
+    pub rows: Vec<usize>,
+}
+
+/// Where "Add to playlist" goes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// An existing playlist ([`PlaylistEntry::id`]).
+    Playlist(u64),
+    /// A new playlist with this name.
+    New(String),
+}
+
+/// Sort order for a playlist (picker right-click → Sort by).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortKey {
+    /// By title.
+    Title,
+    /// By artist, then album.
+    Artist,
+    /// By album, then track number.
+    Album,
+}
+
+/// What the screens ask the app to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    // ---- transport ----
+    /// Play / pause (Space, the Play button).
+    PlayPause,
+    /// Previous song (restart if more than 3 s in).
+    Prev,
+    /// Next song.
+    Next,
+    /// Seek to seconds.
+    Seek(f64),
+    /// Seek by seconds (Left / Right: ±5).
+    SeekBy(f64),
+    /// Volume 0..=1.
+    SetVolume(f32),
+    /// Volume change (Up / Down, wheel: ±0.05).
+    VolumeBy(f32),
+    /// Mute on / off.
+    SetMuted(bool),
+    /// Shuffle on / off.
+    SetShuffle(bool),
+    /// Repeat mode.
+    SetRepeat(Repeat),
+
+    // ---- navigation ----
+    /// Show a tab (closes the Lyrics view and any album page).
+    SetTab(Tab),
+    /// Open / close the Lyrics view.
+    SetLyrics(bool),
+    /// Albums tab: open the album of this row (album page).
+    OpenAlbum(Rows),
+    /// Leave the album page (back to the album list).
+    CloseAlbum,
+    /// Search text of the list on screen changed (as you type).
+    Search(String),
+    /// Mini mode on / off.
+    SetMini(bool),
+
+    // ---- list rows ----
+    /// Play these rows (double click / Enter / Play): a single row plays the
+    /// list from there; several rows play just them. A `Group` row plays
+    /// its album; an `Album` row plays the album.
+    Play(Rows),
+    /// Queue these songs right after the current one.
+    PlayNext(Rows),
+    /// Add the songs to a playlist.
+    AddToPlaylist(Rows, Target),
+    /// Remove rows from the playlist (Playlist tab) or from the history.
+    Remove(Rows),
+    /// Move rows of the shown playlist so they start before row `to` (an
+    /// index into the same rows; `rows.len()` = the end). Drag reorder.
+    Move(Rows, usize),
+    /// Open Explorer with the file selected.
+    ShowInFolder(Rows),
+    /// Clear the play history (the app asks first).
+    ClearHistory,
+
+    // ---- playlists ----
+    /// Show this playlist on the Playlist tab.
+    ShowPlaylist(u64),
+    /// Create a playlist (and show it).
+    NewPlaylist(String),
+    /// Rename a playlist.
+    RenamePlaylist(u64, String),
+    /// Delete a playlist (the app asks first if it is not empty).
+    DeletePlaylist(u64),
+    /// Sort a playlist.
+    SortPlaylist(u64, SortKey),
+    /// Import a .m3u / .m3u8 as a new playlist (file dialog).
+    ImportPlaylist,
+    /// Export a playlist as .m3u8 (file dialog).
+    ExportPlaylist(u64),
+
+    // ---- Up next ----
+    /// Play the n-th song of Up next now.
+    UpNextPlay(usize),
+    /// Remove the n-th song from Up next.
+    UpNextRemove(usize),
+    /// Move the n-th song of Up next to position `to`.
+    UpNextMove(usize, usize),
+
+    // ---- library, files, settings ----
+    /// Add a music folder (folder dialog).
+    AddMusicFolder,
+    /// Remove the n-th music folder.
+    RemoveMusicFolder(usize),
+    /// Rescan the library.
+    Rescan,
+    /// Open the folder of the song playing now (no-lyrics view).
+    OpenSongFolder,
+    /// Files / folders dropped from Explorer: play them.
+    OpenPaths(Vec<String>),
+    /// The theme choice changed (save it as `theme=`); the screens already
+    /// show it.
+    ThemeChanged(wp_ui::theme::Mode),
+    /// UI language (the app saves it; it applies after a restart).
+    SetLanguage(Language),
+    /// Close button minimises to the tray.
+    SetCloseToTray(bool),
+    /// Resume the last song on start.
+    SetResume(bool),
+    /// Show the About box.
+    About,
+    /// Minimise the main window (the screens already did; e.g. to hide the
+    /// tray state).
+    Minimized,
+    /// The close button / Alt+F4: tray or exit, as the settings say. The
+    /// screens do not close anything themselves.
+    Close,
+    /// Exit the app (settings menu).
+    Exit,
+}
+
+/// The view model the screens are drawn from.
+pub trait ViewModel {
+    /// Tab, Lyrics view, album page, playlist, search, mini mode.
+    fn view(&self) -> ViewState;
+    /// Transport, position, volume and modes.
+    fn player(&self) -> Player;
+    /// The song loaded in the engine (`None` = idle).
+    fn now_playing(&self) -> Option<NowPlaying>;
+    /// Lyrics of the song playing (`None` = no lyrics found).
+    fn lyrics(&self) -> Option<Rc<Lyrics>>;
+    /// The rows of the list on screen for [`ViewModel::view`].
+    fn list(&self) -> Rc<ListData>;
+    /// The songs after the current one.
+    fn up_next(&self) -> UpNext;
+    /// User playlists, in the user's order.
+    fn playlists(&self) -> Vec<PlaylistEntry>;
+    /// Settings shown in the settings menu.
+    fn settings(&self) -> SettingsState;
+    /// A cover at about `px` pixels square. `None` while it is not decoded
+    /// yet (start decoding and call [`super::Screens::refresh`] when ready)
+    /// or when there is none.
+    fn cover(&self, id: CoverId, px: u32) -> Option<Rc<CoverImage>>;
+    /// Does what the user asked.
+    fn command(&mut self, cmd: Command);
+}
