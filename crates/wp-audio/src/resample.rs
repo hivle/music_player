@@ -23,18 +23,26 @@
 //! domain, so the passband reaches ~98.7 % of the lower Nyquist frequency
 //! (about 21.8 kHz for 44.1 to 48 kHz) with a stopband far below 16-bit
 //! noise, at O(log n) work per sample instead of the O(taps) of a
-//! time-domain sinc: about 11 ns per stereo output frame for 44.1 to 48 kHz
-//! in a release build (0.05 % of one core at 48 kHz), against about 125 ns
-//! for rubato's asynchronous sinc resampler at comparable quality. The block
+//! time-domain sinc: 10 to 14 ns per stereo output frame for 44.1 to 48 kHz
+//! in a release build (under 0.07 % of one core at 48 kHz), against 110 to
+//! 200 ns for rubato's asynchronous sinc resampler at comparable quality
+//! (measured by the ignored `bench_44k_to_48k` test). The block
 //! latency (~13 ms) does not matter for playback and is removed here; the
 //! block holds an even number of the rate pair's minimal blocks so the
-//! removal is exact. Rate pairs whose FFT block would be very large (rates
-//! with a tiny common divisor, such as 44 101 Hz) use the asynchronous sinc
-//! resampler instead, aligned to within one frame.
+//! removal is exact. Rate pairs whose FFT blocks would be very large (rates
+//! with a tiny common divisor, such as 44 101 Hz, or a large upsampling
+//! ratio such as 8 kHz to 768 kHz) use the asynchronous sinc resampler
+//! instead, aligned to within one frame. Ratios beyond 1024 either way (no
+//! real file; a damaged header) are refused rather than allocate huge
+//! buffers.
 //!
 //! The output does not depend on how the input is split into calls, and
 //! [`Converter::flush`] delivers exactly `round(input frames * out rate /
 //! in rate)` frames in total: nothing lost at the end, no padding invented.
+//!
+//! Resampled input is made safe first: NaN is converted as silence and
+//! values beyond ±10⁶ (infinities included) are clamped, because the FFT
+//! cannot transform them.
 //!
 //! All buffers are allocated when the converter is created; processing
 //! never allocates.
@@ -56,6 +64,20 @@ const BLOCK_FRAMES: usize = 1024;
 
 /// Largest FFT block (input frames) before switching to the sinc resampler.
 const MAX_FFT_BLOCK: usize = 8192;
+
+/// Largest FFT output block (frames) before switching to the sinc
+/// resampler. Large upsampling ratios with a tiny common divisor (8 kHz to
+/// 768 kHz) would otherwise need very long transforms.
+const MAX_FFT_OUT_BLOCK: usize = 65_536;
+
+/// Largest input sample magnitude fed to the resampler (far beyond any
+/// real signal, far below what overflows its transforms).
+const MAX_INPUT: f32 = 1e6;
+
+/// Largest conversion ratio, either way. Real conversions stay far below
+/// (768 kHz from 1 kHz is 768); a damaged file can declare any rate, and
+/// the resampler's buffers grow with the ratio.
+const MAX_RATIO: u32 = 1024;
 
 /// Why a converter could not be created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,10 +188,22 @@ impl Mix {
         }
     }
 
-    /// Mixes interleaved `input` into the planar halves `left` / `right`.
+    /// Mixes interleaved `input` into the planar halves `left` / `right`
+    /// (the resampler's input). NaN becomes silence and huge values (the
+    /// infinities included) are clamped to ±[`MAX_INPUT`]: rubato's FFT
+    /// panics on non-finite data, and sums of values near `f32::MAX`
+    /// overflow inside the transform.
     fn planar(&self, input: &[f32], ch: usize, left: &mut [f32], right: &mut [f32]) {
+        let finite = |v: f32| {
+            if v.is_nan() {
+                0.0
+            } else {
+                v.clamp(-MAX_INPUT, MAX_INPUT)
+            }
+        };
         for ((x, l), r) in input.chunks_exact(ch).zip(left).zip(right) {
-            (*l, *r) = self.frame(x);
+            let (a, b) = self.frame(x);
+            (*l, *r) = (finite(a), finite(b));
         }
     }
 }
@@ -198,15 +232,19 @@ struct Resampling {
 
 impl Resampling {
     fn new(in_rate: u32, out_rate: u32) -> Result<Self, ConverterError> {
+        if in_rate / out_rate > MAX_RATIO || out_rate / in_rate > MAX_RATIO {
+            return Err(ConverterError::Unsupported);
+        }
         let (inr, outr) = (in_rate as usize, out_rate as usize);
         let g = gcd(inr, outr);
         let min_block = inr / g;
-        let resampler: Box<dyn Resampler<f32>> = if min_block <= MAX_FFT_BLOCK {
-            // An even number of minimal blocks puts the filter's centre on
-            // an output frame, so dropping the delay aligns output and input
-            // exactly (an odd count would leave a fraction of a frame).
-            let k = BLOCK_FRAMES.div_ceil(min_block);
-            let k = k + (k & 1);
+        // An even number of minimal blocks puts the filter's centre on an
+        // output frame, so dropping the delay aligns output and input
+        // exactly (an odd count would leave a fraction of a frame).
+        let k = BLOCK_FRAMES.div_ceil(min_block);
+        let k = k + (k & 1);
+        let fft = min_block <= MAX_FFT_BLOCK && k * (outr / g) <= MAX_FFT_OUT_BLOCK;
+        let resampler: Box<dyn Resampler<f32>> = if fft {
             Box::new(
                 Fft::<f32>::new_custom(
                     inr,

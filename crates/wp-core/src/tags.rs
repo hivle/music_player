@@ -1589,9 +1589,10 @@ fn embedded_lyrics(path: &str) -> String {
 /// already LRC first), ID3v2 SYLT with millisecond timestamps (converted to
 /// LRC lines, syllables to enhanced-LRC word tags), Vorbis `LYRICS` /
 /// `UNSYNCEDLYRICS`, MP4 `©lyr`, APE `Lyrics`. Line ends become `\n`, legacy
-/// CJK mojibake is repaired, outer whitespace trimmed. Empty if none.
-pub fn read_embedded_lyrics(path: &str) -> String {
-    fenced(|| embedded_lyrics(path)).unwrap_or_default()
+/// CJK mojibake is repaired, outer whitespace trimmed. `None` if the file
+/// has none (or cannot be read).
+pub fn read_embedded_lyrics(path: &str) -> Option<String> {
+    fenced(|| embedded_lyrics(path)).filter(|s| !s.is_empty())
 }
 
 // ---------------------------------------------------------------------------
@@ -2081,7 +2082,9 @@ impl TagLoader {
     /// Sets the callback run on the worker thread when results become
     /// available. It is coalesced: after it fires it does not fire again
     /// until [`take_results`](Self::take_results) has been called. It runs
-    /// without any lock held, so it may call the loader. `None` removes it.
+    /// without any lock held, so it may call the loader. It must not wait for
+    /// the thread that drops the loader (dropping joins the worker): post a
+    /// message to the UI thread rather than send one. `None` removes it.
     pub fn set_notify(&self, notify: Option<Box<dyn Fn() + Send + Sync>>) {
         lock(&self.shared.state).notify = notify.map(Notify::from);
     }

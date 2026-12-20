@@ -1,7 +1,7 @@
 //! The gapless playback engine.
 //!
 //! ```text
-//!  decode thread ──────► ring buffer (≈0.5 s) ──────► output callback
+//!  decode thread ──────► ring buffer (≈0.7 s) ──────► output callback
 //!   (decoders,            f32 stereo frames at          (fades, volume
 //!    resampling,          the output rate                ramp, mute)
 //!    gapless switch,
@@ -23,7 +23,13 @@
 //! * **Failures are skipped.** A track that cannot be opened or decoded is
 //!   reported with [`EngineEvent::TrackFailed`] and the engine asks
 //!   `next_track` for the following one. After 25 consecutive failures
-//!   playback stops.
+//!   playback stops. A stream format no real file has (a sample rate
+//!   outside 1 kHz ..= 768 kHz, more than 255 channels: a damaged header)
+//!   counts as a failure.
+//! * **Bad samples are contained.** Decoded audio is made safe before it is
+//!   converted: NaN becomes silence and values beyond ±8 (+18 dBFS) are
+//!   clamped, so a damaged float file cannot break the resampler or reach
+//!   the system mixer.
 //!
 //! # Design
 //!
@@ -107,6 +113,22 @@
 //! changed, or lost and reopened), the ring is rebuilt and the audible track
 //! is decoded again from its current position.
 //!
+//! ## Order of work in the decode thread
+//!
+//! Each pass of the decode loop:
+//!
+//! 1. device events: a lost device or a new default device is reopened; a
+//!    reopen at another rate restarts the stream in a new flush generation;
+//! 2. the commands recorded since the last pass, handled in the current
+//!    generation (so a reopen in step 1 never makes them stale);
+//! 3. decoding into the ring;
+//! 4. `TrackStarted` / `PlaybackFinished` for the markers the consumer
+//!    reached;
+//! 5. starting or stopping the device to match the state. It is started
+//!    only once every command recorded so far has been handled (an API call
+//!    bumps the command sequence before it changes the state), so it starts
+//!    with the audio of the latest `play()` or `resume()`.
+//!
 //! ## Efficiency
 //!
 //! The decode thread blocks with no timeout while the ring is full or
@@ -152,9 +174,17 @@ const FADE_WAIT: Duration = Duration::from_millis(300);
 const SHUTDOWN_FADE_WAIT: Duration = Duration::from_millis(60);
 /// `render_offline` waits at most this long for the decode thread.
 const OFFLINE_IDLE_WAIT: Duration = Duration::from_secs(5);
+/// `render_offline` renders in periods of this many frames (about 21 ms at
+/// 48 kHz, like a device) and lets the decode thread catch up in between.
+const OFFLINE_PERIOD_FRAMES: usize = 1024;
 const DEFAULT_RATE: u32 = 48_000;
+/// Output rates, and source rates the engine converts from.
 const MIN_RATE: u32 = 1_000;
 const MAX_RATE: u32 = 768_000;
+/// Most source channels accepted (what Ogg and most formats can declare;
+/// WAV allows 65 535). Decoders report what the file declares; the decode
+/// buffer holds `DECODE_CHUNK` frames of them (4 MB at 255).
+const MAX_SOURCE_CHANNELS: u32 = 255;
 /// Seconds from the API or a playlist are clamped to this.
 const MAX_SECONDS: f64 = 1e7;
 const RENDER_GUARD: usize = 256;
@@ -419,9 +449,14 @@ fn slot_index(seq: u64) -> usize {
     (seq % SLOT_COUNT as u64) as usize
 }
 
-/// Ring capacity in frames: about half a second at `rate`.
+/// Ring capacity in frames: half a second at `rate`, rounded up to a power
+/// of two as in the C++ engine (0.68 s at 48 kHz, 0.74 s at 44.1 kHz). The
+/// margin matters at gapless transitions: the next file is opened when the
+/// current one has been decoded to its end, with at most this much audio
+/// left to play (a slow disk, a network share or a cold Media Foundation
+/// start must not cause a gap).
 fn ring_capacity(rate: u32) -> usize {
-    (rate as usize / 2).max(MIN_RING)
+    (rate as usize / 2).max(MIN_RING).next_power_of_two()
 }
 
 fn valid_rate(rate: u32) -> bool {
@@ -470,11 +505,23 @@ impl Wakeup {
         self.pending.store(true, Ordering::Release);
     }
 
-    /// Decode thread only: blocks until posted (or the timeout).
+    /// Decode thread only: blocks until posted (or the timeout). A return
+    /// from `park` is only a hint: a token left by a `post` the thread did
+    /// not sleep through, or a spurious return, parks again rather than run
+    /// the main loop for nothing.
     fn wait(&self, timeout: Option<Duration>) {
-        match timeout {
-            None => thread::park(),
-            Some(d) => thread::park_timeout(d),
+        let deadline = timeout.map(|d| Instant::now() + d);
+        while !self.pending() {
+            match deadline {
+                None => thread::park(),
+                Some(deadline) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return;
+                    }
+                    thread::park_timeout(deadline - now);
+                }
+            }
         }
     }
 }
@@ -578,10 +625,14 @@ pub(crate) struct Shared {
     dev_running: AtomicBool,
 
     // Device notifications.
+    /// Which `Output::open` is current (from 1; bumped by every open).
     dev_epoch: AtomicU64,
-    dev_lost: AtomicBool,
-    dev_changed: AtomicBool,
-    dev_reason: Mutex<Option<String>>,
+    /// The epoch whose device was reported lost (0 = none).
+    dev_lost: AtomicU64,
+    /// The epoch during which the default device changed (0 = none).
+    dev_changed: AtomicU64,
+    /// The reason given with `dev_lost`, and its epoch.
+    dev_reason: Mutex<Option<(u64, String)>>,
 
     slots: Mutex<[Slot; SLOT_COUNT]>,
     wake: Wakeup,
@@ -620,8 +671,8 @@ impl Shared {
             clk_time: AtomicU64::new(0),
             dev_running: AtomicBool::new(false),
             dev_epoch: AtomicU64::new(0),
-            dev_lost: AtomicBool::new(false),
-            dev_changed: AtomicBool::new(false),
+            dev_lost: AtomicU64::new(0),
+            dev_changed: AtomicU64::new(0),
             dev_reason: Mutex::new(None),
             slots: Mutex::new(std::array::from_fn(|_| Slot::default())),
             wake: Wakeup::new(),
@@ -720,6 +771,14 @@ impl Shared {
         self.read_pos.load(Ordering::Acquire)
     }
 
+    /// A device notification for the current device waits to be handled.
+    fn device_event_pending(&self) -> bool {
+        let epoch = self.dev_epoch.load(Ordering::SeqCst);
+        epoch != 0
+            && (self.dev_lost.load(Ordering::SeqCst) == epoch
+                || self.dev_changed.load(Ordering::SeqCst) == epoch)
+    }
+
     fn set_idle(&self, idle: bool) {
         let mut g = lock(&self.idle);
         g.idle = idle;
@@ -749,7 +808,14 @@ impl DeviceEvents {
     /// non-blocking.
     pub fn default_device_changed(&self) {
         if self.is_current() {
-            self.shared.dev_changed.store(true, Ordering::SeqCst);
+            // Tagged with the epoch: should the device be reopened right
+            // now, the flag is stale and ignored. `fetch_max`, not a store:
+            // a late call from the previous device (it passed the check
+            // above just before the reopen) must not overwrite the new
+            // device's notification.
+            self.shared
+                .dev_changed
+                .fetch_max(self.epoch, Ordering::SeqCst);
             self.shared.wake.post();
         }
     }
@@ -762,9 +828,12 @@ impl DeviceEvents {
     pub fn device_lost(&self, reason: &str) {
         if self.is_current() {
             if !reason.is_empty() {
-                *lock(&self.shared.dev_reason) = Some(reason.to_owned());
+                let mut r = lock(&self.shared.dev_reason);
+                if r.as_ref().is_none_or(|(e, _)| *e <= self.epoch) {
+                    *r = Some((self.epoch, reason.to_owned()));
+                }
             }
-            self.shared.dev_lost.store(true, Ordering::SeqCst);
+            self.shared.dev_lost.fetch_max(self.epoch, Ordering::SeqCst);
             self.shared.wake.post();
         }
     }
@@ -807,8 +876,9 @@ impl fmt::Debug for Renderer {
 impl Renderer {
     /// Fills `out` with interleaved stereo frames (`out.len() / 2` of them;
     /// a trailing odd sample is zeroed). Real-time safe: never blocks,
-    /// locks, allocates, logs or does I/O; its only system call is a
-    /// non-blocking wake of the decode thread. Any length, including 0.
+    /// locks, allocates, logs or does I/O; besides reading the monotonic
+    /// clock, its only system call is a non-blocking wake of the decode
+    /// thread. Any length, including 0.
     pub fn render(&mut self, out: &mut [f32]) {
         self.st.render(out);
     }
@@ -1205,6 +1275,26 @@ fn effective_end(s: &Source) -> u64 {
     }
 }
 
+/// Largest sample magnitude passed on (+18 dBFS: real masters with
+/// inter-sample overs stay untouched).
+const MAX_SAMPLE: f32 = 8.0;
+
+/// Makes decoded samples safe for the converter and the device: NaN
+/// becomes silence, infinities and absurd values are clamped. Float PCM
+/// files carry raw IEEE values, so a damaged one can hold anything; NaN
+/// would make the FFT resampler fail (and the stream end), and in a float
+/// output stream it can break the system mixer's filters. One compare per
+/// sample on the decode thread (vectorised).
+fn sanitize(samples: &mut [f32]) {
+    for v in samples {
+        *v = if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(-MAX_SAMPLE, MAX_SAMPLE)
+        };
+    }
+}
+
 fn ensure_len(buf: &mut Vec<f32>, len: usize) {
     if buf.len() < len {
         buf.resize(len, 0.0);
@@ -1212,8 +1302,16 @@ fn ensure_len(buf: &mut Vec<f32>, len: usize) {
 }
 
 /// Positions `src` at absolute frame `frame`. When the decoder cannot seek
-/// there, reopens the file and reads forward.
-fn seek_source(src: &mut Source, frame: u64, scratch: &mut Vec<f32>, shared: &Shared) -> bool {
+/// there, reopens the file and reads forward; that stops (false) as soon as
+/// generation `gen` is superseded by a newer command or the engine shuts
+/// down.
+fn seek_source(
+    src: &mut Source,
+    frame: u64,
+    scratch: &mut Vec<f32>,
+    shared: &Shared,
+    gen: u64,
+) -> bool {
     if src.dec.seek(frame) {
         src.pos = frame;
         return true;
@@ -1229,7 +1327,9 @@ fn seek_source(src: &mut Source, frame: u64, scratch: &mut Vec<f32>, shared: &Sh
     ensure_len(scratch, DECODE_CHUNK * ch);
     let mut pos = 0u64;
     while pos < frame {
-        if shared.quitting.load(Ordering::Relaxed) {
+        if shared.quitting.load(Ordering::Relaxed)
+            || shared.flush_gen.load(Ordering::Relaxed) != gen
+        {
             return false;
         }
         let want = (frame - pos).min(DECODE_CHUNK as u64) as usize;
@@ -1301,11 +1401,28 @@ enum OpenResult {
 /// The `play()` most recently handled: a `seek()` issued before it became
 /// audible refers to it.
 struct LastPlay {
+    /// The track it starts: the requested one, or the successor
+    /// `next_track` gave when that failed.
     track: EngineTrack,
-    /// Requested offset in seconds.
+    /// Offset in seconds into `track`.
     offset: f64,
     gen: u64,
+    /// The decoder playing `track`; 0 = none open yet (a newer command
+    /// interrupted the open: a seek reopens `track`).
     instance: u64,
+    /// The track and every successor failed: nothing to seek in.
+    ended: bool,
+}
+
+/// What `restart_stream` continues with on the new pipeline.
+enum Restart {
+    /// Seek to this many seconds into the track of this audible slot (0 =
+    /// the pending `play()`'s track).
+    At(f64, u64),
+    /// Nothing to continue: end the stream (PlaybackFinished).
+    Finish,
+    /// Stopped, or a pending command decides.
+    Nothing,
 }
 
 struct Worker {
@@ -1354,6 +1471,8 @@ struct Worker {
     snapshot_seq: u64,
     next_seq: u64,
     last_play: Option<LastPlay>,
+    /// The track of the latest `TrackStarted` (0 = none yet).
+    announced: u64,
 }
 
 impl Worker {
@@ -1379,8 +1498,7 @@ impl Worker {
     fn commands_pending(&self) -> bool {
         let sh = &*self.shared;
         sh.cmd_seq.load(Ordering::Relaxed) != self.snapshot_seq
-            || sh.dev_lost.load(Ordering::Relaxed)
-            || sh.dev_changed.load(Ordering::Relaxed)
+            || sh.device_event_pending()
             || sh.quitting.load(Ordering::Relaxed)
     }
 
@@ -1395,7 +1513,9 @@ impl Worker {
         if let Some(old) = self.renderer.take() {
             let (new, old) = (&mut r.st, &old.st);
             new.c_gen = old.c_gen;
-            new.gain = old.gain;
+            // A volume ramp in progress ends at its target: the new stream
+            // fades in from silence, so the jump is inaudible.
+            new.gain = old.gain_target;
             new.gain_target = old.gain_target;
             new.last_vol = old.last_vol;
             new.last_muted = old.last_muted;
@@ -1411,8 +1531,9 @@ impl Worker {
 
     fn open_output(&mut self) -> Result<(), OutputError> {
         let sh = &self.shared;
-        sh.dev_lost.store(false, Ordering::SeqCst);
-        sh.dev_changed.store(false, Ordering::SeqCst);
+        // Notifications about the device being replaced are moot now.
+        sh.dev_lost.store(0, Ordering::SeqCst);
+        sh.dev_changed.store(0, Ordering::SeqCst);
         let epoch = sh.dev_epoch.fetch_add(1, Ordering::SeqCst) + 1;
         let events = DeviceEvents {
             shared: Arc::clone(sh),
@@ -1498,6 +1619,11 @@ impl Worker {
         self.fade_deadline = None;
         match back {
             Some(r) => self.renderer = Some(r),
+            None if self.shared.quitting.load(Ordering::SeqCst) => {
+                // Shutting down: nothing to restart (and no callbacks).
+                let rate = self.ring_rate;
+                self.rebuild_pipeline(rate);
+            }
             None => {
                 // The backend lost the consumer side: start a new stream at
                 // the current position.
@@ -1534,14 +1660,29 @@ impl Worker {
         if self.offline {
             return; // the test drives the callback
         }
-        let deadline = Instant::now() + timeout;
-        while !self.shared.faded.load(Ordering::Acquire) {
-            let now = Instant::now();
-            if now >= deadline {
-                break;
-            }
+        let start = Instant::now();
+        loop {
+            // Consume first: whatever was posted before (the callback's
+            // `faded`, a shutdown) is visible below; a later post unparks.
             self.shared.wake.consume();
             if self.shared.faded.load(Ordering::Acquire) {
+                break;
+            }
+            // A failed stream no longer calls the renderer: nothing will
+            // fade.
+            let epoch = self.shared.dev_epoch.load(Ordering::SeqCst);
+            if self.shared.dev_lost.load(Ordering::SeqCst) == epoch {
+                break;
+            }
+            // Shutting down: wait no longer than the shutdown fade.
+            let limit = if self.shared.quitting.load(Ordering::SeqCst) {
+                timeout.min(SHUTDOWN_FADE_WAIT)
+            } else {
+                timeout
+            };
+            let now = Instant::now();
+            let deadline = start + limit;
+            if now >= deadline {
                 break;
             }
             self.shared.wake.wait(Some(deadline - now));
@@ -1550,12 +1691,23 @@ impl Worker {
         self.shared.wake.rearm();
     }
 
-    fn handle_device_lost(&mut self) {
-        let reason = lock(&self.shared.dev_reason).take();
-        let message = reason.unwrap_or_else(|| DEVICE_LOST_MESSAGE.to_owned());
+    fn handle_device_lost(&mut self, epoch: u64) {
+        let reason = lock(&self.shared.dev_reason)
+            .take()
+            .filter(|(e, _)| *e == epoch);
+        let message = reason.map_or_else(|| DEVICE_LOST_MESSAGE.to_owned(), |(_, r)| r);
         self.emit(EngineEvent::DeviceError { message });
         self.stop_device();
         self.close_output();
+        self.reopen_output();
+    }
+
+    /// Opens the output again after `close_output`, unless the engine is
+    /// shutting down.
+    fn reopen_output(&mut self) {
+        if self.shared.quitting.load(Ordering::SeqCst) {
+            return;
+        }
         if let Err(e) = self.open_output() {
             self.device_failed(e.message());
         }
@@ -1571,9 +1723,7 @@ impl Worker {
         }
         self.stop_device();
         self.close_output();
-        if let Err(e) = self.open_output() {
-            self.device_failed(e.message());
-        }
+        self.reopen_output();
     }
 
     /// After the device was (re)opened at `rate`: if the output rate
@@ -1588,48 +1738,63 @@ impl Worker {
     /// Device stopped: rebuilds the pipeline for `rate` (publishing it as
     /// the output rate) and restarts what was playing (or about to) from
     /// where it is.
+    ///
+    /// This starts a new flush generation. Commands not handled yet are
+    /// handled after it, with that generation (see `run`): a pending
+    /// `play()` or `stop()` replaces the restart, a pending `seek()` moves
+    /// it.
     fn restart_stream(&mut self, rate: u32) {
-        let state = self.shared.state();
-        let aseq = self.shared.audible_seq.load(Ordering::SeqCst);
-        // A play() that has not become audible yet restarts at its offset
-        // (or where a later seek() sent it); otherwise the audible track
-        // restarts at its position. The seek in handle_seek() then picks the
-        // same track by the same rule.
-        let audible_gen = self.shared.with_audible_slot(|s| s.gen);
-        let play_pending = self.last_play.as_ref().and_then(|lp| {
-            audible_gen.is_none_or(|g| lp.gen > g).then(|| {
-                if self.shared.seek_override_gen.load(Ordering::SeqCst) > lp.gen {
-                    f64::from_bits(self.shared.seek_override_pos.load(Ordering::SeqCst))
-                } else {
-                    lp.offset
+        // TrackStarted for markers activated just before the device went
+        // away; the old activation queue is replaced below.
+        self.drain_activations();
+        let (restart, gen) = {
+            // Decided under the command lock, so that no play(), seek() or
+            // stop() slips in between choosing the restart point and
+            // starting the generation (lock order: commands, then slots).
+            let cmd = lock(&self.shared.cmd);
+            let sh = &*self.shared;
+            let restart = if cmd.play.is_some() || cmd.stop || sh.state() == PlayState::Stopped {
+                // Stopped, or the pending command decides.
+                Restart::Nothing
+            } else {
+                // A play() that has not become audible yet restarts at its
+                // offset (or where a later seek() sent it); otherwise the
+                // audible track restarts at its position. handle_seek()
+                // picks the same track by the same rule.
+                let aseq = sh.audible_seq.load(Ordering::SeqCst);
+                let audible_gen = sh.with_audible_slot(|s| s.gen);
+                let override_gen = sh.seek_override_gen.load(Ordering::SeqCst);
+                let play_pending = self.last_play.as_ref().and_then(|lp| {
+                    audible_gen.is_none_or(|g| lp.gen > g).then(|| {
+                        if override_gen > lp.gen {
+                            f64::from_bits(sh.seek_override_pos.load(Ordering::SeqCst))
+                        } else {
+                            lp.offset
+                        }
+                    })
+                });
+                match play_pending {
+                    Some(off) => Restart::At(off, 0),
+                    None => match sh.current_position() {
+                        Some(p) if aseq != 0 => Restart::At(p, aseq),
+                        // Nothing audible and nothing pending.
+                        _ => Restart::Finish,
+                    },
                 }
-            })
-        });
-        let restart = if state == PlayState::Stopped {
-            None
-        } else if let Some(off) = play_pending {
-            Some((off, 0))
-        } else if aseq != 0 {
-            self.shared.current_position().map(|p| (p, aseq))
-        } else {
-            None
-        };
-        // The position above was measured at the old rate; from here on
-        // everything is at the new one.
-        self.shared.out_rate.store(rate, Ordering::SeqCst);
-        self.drain_activations(); // the old queue goes away
-        let gen = {
-            // Under the command lock, like seek(): a concurrent seek's newer
-            // override must not be replaced by this older one.
-            let _cmd = lock(&self.shared.cmd);
-            let gen = self.shared.flush_gen.fetch_add(1, Ordering::SeqCst) + 1;
-            if let Some((pos, _)) = restart {
-                self.shared
-                    .seek_override_pos
-                    .store(pos.to_bits(), Ordering::SeqCst);
-                self.shared.seek_override_gen.store(gen, Ordering::SeqCst);
+            };
+            // Still under the lock: a seek() cannot interleave its own
+            // override with this one.
+            let gen = sh.flush_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            if let Restart::At(pos, _) = restart {
+                sh.seek_override_pos.store(pos.to_bits(), Ordering::SeqCst);
+                sh.seek_override_gen.store(gen, Ordering::SeqCst);
             }
-            gen
+            // The position above was measured at the old rate; from here on
+            // everything is at the new one. (Stored after the override, so
+            // that position() never scales the old stream by the new rate.)
+            sh.out_rate.store(rate, Ordering::SeqCst);
+            drop(cmd);
+            (restart, gen)
         };
         self.ring_rate = rate;
         self.rebuild_pipeline(rate);
@@ -1651,13 +1816,12 @@ impl Worker {
         // Decode the new stream before the main loop sleeps again.
         self.shared.wake.rearm();
         match restart {
-            Some((pos, seq)) => self.handle_seek(pos, seq, gen),
-            None if state != PlayState::Stopped => {
-                // Nothing audible and nothing pending: finish cleanly.
+            Restart::At(pos, seq) => self.handle_seek(pos, seq, gen),
+            Restart::Finish => {
                 self.close_source();
                 self.eos_pending = true;
             }
-            None => self.close_source(),
+            Restart::Nothing => self.close_source(),
         }
     }
 
@@ -1724,6 +1888,14 @@ impl Worker {
         if info.sample_rate == 0 || info.channels == 0 {
             return OpenResult::Failed("invalid stream format".to_owned());
         }
+        // A damaged header can declare any rate or channel count; the
+        // converter's and the decode buffer's sizes follow them.
+        if !valid_rate(info.sample_rate) {
+            return OpenResult::Failed(format!("unsupported sample rate: {} Hz", info.sample_rate));
+        }
+        if info.channels > MAX_SOURCE_CHANNELS {
+            return OpenResult::Failed(format!("unsupported channel count: {}", info.channels));
+        }
         self.instance_counter += 1;
         let rate = f64::from(info.sample_rate);
         let start = sane_seconds(t.start);
@@ -1764,8 +1936,18 @@ impl Worker {
         if offset > 0.0 && end > 0 && target >= end {
             return OpenResult::AtEnd;
         }
-        if target > 0 && !seek_source(&mut src, target, &mut self.srcbuf, &self.shared) {
-            if offset > 0.0 && start_frame == 0 {
+        if target > 0
+            && !seek_source(
+                &mut src,
+                target,
+                &mut self.srcbuf,
+                &self.shared,
+                self.prod_gen,
+            )
+        {
+            if (offset > 0.0 && start_frame == 0) || self.superseded(self.prod_gen) {
+                // At the end, or interrupted by a newer command (the caller
+                // sees that and stops): not a broken file.
                 return OpenResult::AtEnd;
             }
             return OpenResult::Failed("seek failed".to_owned());
@@ -1968,8 +2150,10 @@ impl Worker {
                     return false;
                 };
                 let (first, _) = chunk.as_mut_slices();
-                n = src.dec.read(first.as_flattened_mut()).min(want);
+                let samples = first.as_flattened_mut();
+                n = src.dec.read(samples).min(want);
                 if n > 0 {
+                    sanitize(&mut samples[..n * OUT_CHANNELS]);
                     if src.pending {
                         if push_marker(
                             &mut self.segs,
@@ -2008,6 +2192,7 @@ impl Worker {
                 self.track_ended();
                 return true;
             }
+            sanitize(&mut self.srcbuf[..n * ch]);
             src.pos += n as u64;
             self.src_off = 0;
             self.src_len = n;
@@ -2051,9 +2236,18 @@ impl Worker {
         self.src_off += used;
         self.conv_in += used as u64;
         self.wp += written as u64;
-        // A converter that neither takes input nor gives output with free
-        // space cannot happen; never spin on it.
-        used > 0 || written > 0
+        if used == 0 && written == 0 {
+            // A converter that neither takes input nor gives output with
+            // free space has failed (cannot happen with rubato working as
+            // documented). Never spin on it, and never just return: the
+            // refill request is still raised, so nothing would wake this
+            // thread again and playback would stall in silence. Drop the
+            // converter (the next track gets a fresh one) and move on.
+            self.conv = None;
+            self.conv_in = 0;
+            self.track_ended();
+        }
+        true
     }
 
     // ------------------------------------------------------------------
@@ -2072,12 +2266,31 @@ impl Worker {
             offset,
             gen,
             instance: 0,
+            ended: false,
         });
-        if self.open_chain(req.track, offset, gen, false) {
-            let inst = self.cur.as_ref().map(|s| s.instance);
-            if let (Some(lp), Some(inst)) = (self.last_play.as_mut(), inst) {
-                lp.instance = inst;
+        let first = self.open_chain(req.track, offset, gen, false);
+        self.note_play_source(first);
+    }
+
+    /// After the open of a `play()` (or its reopen for a seek): records
+    /// which source now plays it, so that a seek before it is audible
+    /// applies there and never reopens a track that already failed.
+    fn note_play_source(&mut self, first: bool) {
+        let Some(lp) = self.last_play.as_mut() else {
+            return;
+        };
+        match self.cur.as_ref() {
+            Some(s) => {
+                lp.instance = s.instance;
+                if !first {
+                    // Failed (or started at its end): the successor plays.
+                    lp.track.clone_from(&s.track);
+                    lp.offset = 0.0;
+                }
             }
+            // Ended, or interrupted by a newer command before anything
+            // opened (then a seek reopens the track).
+            None => lp.ended = self.eos_pending,
         }
     }
 
@@ -2111,6 +2324,7 @@ impl Worker {
         let want = if use_play {
             self.last_play
                 .as_ref()
+                .filter(|lp| !lp.ended)
                 .map(|lp| (lp.instance, lp.track.clone()))
         } else if let Some((_, inst, track)) = target {
             Some((inst, track))
@@ -2149,7 +2363,7 @@ impl Worker {
             }
             return;
         }
-        if !seek_source(src, frame, &mut self.srcbuf, &self.shared) {
+        if !seek_source(src, frame, &mut self.srcbuf, &self.shared, gen) {
             // Cannot get there in this decoder: reopen and read up.
             let t = src.track.clone();
             self.reopen_at(t, pos, gen, kind, use_play);
@@ -2173,17 +2387,16 @@ impl Worker {
     fn reopen_at(&mut self, t: EngineTrack, pos: f64, gen: u64, kind: SegKind, is_play: bool) {
         self.close_source();
         self.fail_count = 0;
-        if self.open_chain(t, pos, gen, false) {
+        let first = self.open_chain(t, pos, gen, false);
+        if first {
             if let Some(s) = self.cur.as_mut() {
                 if s.pending {
                     s.pending_kind = kind;
                 }
-                if is_play {
-                    if let Some(lp) = self.last_play.as_mut() {
-                        lp.instance = s.instance;
-                    }
-                }
             }
+        }
+        if is_play {
+            self.note_play_source(first);
         }
     }
 
@@ -2207,21 +2420,32 @@ impl Worker {
         }
     }
 
+    /// Turns the markers the consumer reached into events.
+    ///
+    /// A `Seek` marker of a track other than the one last reported also
+    /// reports it: the app must always learn which track it hears. (A seek
+    /// targets the track audible when `seek()` was called. A gapless
+    /// boundary that the output callback crosses in the same instant is
+    /// reported, yet the seek continues in the track before it; and an
+    /// activation can be lost to a full queue in pathological playlists of
+    /// tiny files.)
     fn drain_activations(&mut self) {
         while let Ok(a) = self.acts.pop() {
-            match a.kind {
-                SegKind::Eos => self.finish_gen = Some(a.gen),
-                SegKind::Track => {
-                    let id = {
-                        let slots = lock(&self.shared.slots);
-                        let sl = &slots[slot_index(a.seq)];
-                        (sl.seq == a.seq).then_some(sl.track.id)
-                    };
-                    if let Some(id) = id {
-                        self.emit(EngineEvent::TrackStarted { id });
-                    }
-                }
-                SegKind::Seek => {}
+            if a.kind == SegKind::Eos {
+                self.finish_gen = Some(a.gen);
+                continue;
+            }
+            let id = {
+                let slots = lock(&self.shared.slots);
+                let sl = &slots[slot_index(a.seq)];
+                (sl.seq == a.seq).then_some(sl.track.id)
+            };
+            let Some(id) = id else {
+                continue;
+            };
+            if a.kind == SegKind::Track || id != self.announced {
+                self.announced = id;
+                self.emit(EngineEvent::TrackStarted { id });
             }
         }
     }
@@ -2275,7 +2499,14 @@ impl Worker {
         if st == PlayState::Playing {
             self.shared.run_req.store(true, Ordering::SeqCst);
             self.fade_deadline = None;
-            if !self.device_running {
+            // play() and resume() set the state before the decode thread
+            // takes their command: start the device only once the commands
+            // are handled (the main loop runs again at once), so that it
+            // starts with the new audio, and offline rendering does not
+            // depend on when the command arrived. (Read after the state:
+            // `AudioEngine::command` bumps the sequence before the state.)
+            let commands_waiting = self.shared.cmd_seq.load(Ordering::SeqCst) != self.snapshot_seq;
+            if !self.device_running && !commands_waiting {
                 self.start_device();
             }
             return None;
@@ -2313,12 +2544,6 @@ impl Worker {
         gen: u64,
     ) -> Option<Duration> {
         let sh = Arc::clone(&self.shared);
-        if sh.dev_lost.swap(false, Ordering::SeqCst) {
-            sh.dev_changed.store(false, Ordering::SeqCst);
-            self.handle_device_lost();
-        } else if sh.dev_changed.swap(false, Ordering::SeqCst) {
-            self.handle_device_changed();
-        }
         if stop {
             self.handle_stop(gen);
         }
@@ -2364,10 +2589,38 @@ impl Worker {
         }
     }
 
+    /// A lost device or a new default device: reopen the output. Runs
+    /// before the commands are taken, because a reopen at another rate
+    /// starts a new flush generation, and the commands must be handled in
+    /// it (with an older generation they would be discarded as stale).
+    /// Notifications about an earlier device (one that has been reopened
+    /// since) are dropped.
+    fn device_events(&mut self) {
+        let sh = Arc::clone(&self.shared);
+        let epoch = sh.dev_epoch.load(Ordering::SeqCst);
+        let lost = sh.dev_lost.swap(0, Ordering::SeqCst);
+        let changed = sh.dev_changed.swap(0, Ordering::SeqCst);
+        if epoch == 0 {
+            return;
+        }
+        if lost == epoch {
+            // Reopening also follows a default-device change.
+            self.handle_device_lost(epoch);
+        } else if changed == epoch {
+            self.handle_device_changed();
+        }
+    }
+
     fn run(&mut self) {
         loop {
             self.shared.wake.consume();
             self.shared.loops.fetch_add(1, Ordering::Relaxed);
+            if self.shared.quitting.load(Ordering::SeqCst) {
+                break;
+            }
+            if catch_unwind(AssertUnwindSafe(|| self.device_events())).is_err() {
+                self.recover();
+            }
             let (play, seek, stop, gen) = {
                 let mut cmd = lock(&self.shared.cmd);
                 if cmd.quit {
@@ -2391,8 +2644,7 @@ impl Worker {
             let sh = &*self.shared;
             if sh.cmd_seq.load(Ordering::SeqCst) != self.snapshot_seq
                 || !self.acts.is_empty()
-                || sh.dev_lost.load(Ordering::SeqCst)
-                || sh.dev_changed.load(Ordering::SeqCst)
+                || sh.device_event_pending()
             {
                 continue;
             }
@@ -2500,6 +2752,7 @@ fn worker_body(
         snapshot_seq: 0,
         next_seq: 1,
         last_play: None,
+        announced: 0,
     };
     let _ = ready.send(());
     drop(ready);
@@ -2572,16 +2825,27 @@ impl AudioEngine {
         })
     }
 
-    /// Records a command and wakes the decode thread. `f` runs under the
-    /// command lock and returns false to drop the command.
-    fn command(&self, f: impl FnOnce(&Shared, &mut Commands) -> bool) {
+    /// Records a command and wakes the decode thread. Under the command
+    /// lock: `accept` decides whether the command applies (from the
+    /// state), then the command sequence is bumped, then `apply` records it.
+    ///
+    /// The bump comes first: whoever sees an effect of `apply` (the new
+    /// state, the new flush generation) also sees that a command is
+    /// waiting. The decode thread relies on it: it never starts the device
+    /// for a Playing state whose command it has not handled yet.
+    fn command(
+        &self,
+        accept: impl FnOnce(&Shared) -> bool,
+        apply: impl FnOnce(&Shared, &mut Commands),
+    ) {
         let sh = &*self.shared;
         {
             let mut cmd = lock(&sh.cmd);
-            if cmd.quit || !f(sh, &mut cmd) {
+            if cmd.quit || !accept(sh) {
                 return;
             }
             sh.cmd_seq.fetch_add(1, Ordering::SeqCst);
+            apply(sh, &mut cmd);
         }
         sh.wake.post();
     }
@@ -2591,42 +2855,42 @@ impl AudioEngine {
     /// Playing at once; [`EngineEvent::TrackStarted`] follows when it is
     /// audible.
     pub fn play(&self, track: EngineTrack, offset: f64) {
-        self.command(|sh, cmd| {
-            cmd.play = Some(PlayReq {
-                track,
-                offset: sane_seconds(offset),
-            });
-            cmd.stop = false;
-            cmd.seek = None;
-            sh.flush_gen.fetch_add(1, Ordering::SeqCst);
-            sh.set_state(PlayState::Playing);
-            sh.run_req.store(true, Ordering::SeqCst);
-            true
-        });
+        self.command(
+            |_| true,
+            |sh, cmd| {
+                cmd.play = Some(PlayReq {
+                    track,
+                    offset: sane_seconds(offset),
+                });
+                cmd.stop = false;
+                cmd.seek = None;
+                sh.flush_gen.fetch_add(1, Ordering::SeqCst);
+                sh.set_state(PlayState::Playing);
+                sh.run_req.store(true, Ordering::SeqCst);
+            },
+        );
     }
 
     /// Pauses (with a short fade) if playing.
     pub fn pause(&self) {
-        self.command(|sh, _| {
-            if sh.state() != PlayState::Playing {
-                return false;
-            }
-            sh.set_state(PlayState::Paused);
-            sh.run_req.store(false, Ordering::SeqCst);
-            true
-        });
+        self.command(
+            |sh| sh.state() == PlayState::Playing,
+            |sh, _| {
+                sh.set_state(PlayState::Paused);
+                sh.run_req.store(false, Ordering::SeqCst);
+            },
+        );
     }
 
     /// Resumes (with a short fade-in) if paused.
     pub fn resume(&self) {
-        self.command(|sh, _| {
-            if sh.state() != PlayState::Paused {
-                return false;
-            }
-            sh.set_state(PlayState::Playing);
-            sh.run_req.store(true, Ordering::SeqCst);
-            true
-        });
+        self.command(
+            |sh| sh.state() == PlayState::Paused,
+            |sh, _| {
+                sh.set_state(PlayState::Playing);
+                sh.run_req.store(true, Ordering::SeqCst);
+            },
+        );
     }
 
     /// Pauses if playing, resumes if paused.
@@ -2640,15 +2904,17 @@ impl AudioEngine {
 
     /// Stops playback (with a short fade). No `PlaybackFinished` follows.
     pub fn stop(&self) {
-        self.command(|sh, cmd| {
-            cmd.play = None;
-            cmd.seek = None;
-            cmd.stop = true;
-            sh.flush_gen.fetch_add(1, Ordering::SeqCst);
-            sh.set_state(PlayState::Stopped);
-            sh.run_req.store(false, Ordering::SeqCst);
-            true
-        });
+        self.command(
+            |_| true,
+            |sh, cmd| {
+                cmd.play = None;
+                cmd.seek = None;
+                cmd.stop = true;
+                sh.flush_gen.fetch_add(1, Ordering::SeqCst);
+                sh.set_state(PlayState::Stopped);
+                sh.run_req.store(false, Ordering::SeqCst);
+            },
+        );
     }
 
     /// Seeks to `seconds` into the current track (the audible one, or the
@@ -2660,24 +2926,23 @@ impl AudioEngine {
             return;
         }
         let seconds = sane_seconds(seconds);
-        self.command(|sh, cmd| {
-            if sh.state() == PlayState::Stopped {
-                return false;
-            }
-            if let Some(p) = cmd.play.as_mut() {
-                p.offset = seconds;
-            } else {
-                cmd.seek = Some(SeekReq {
-                    pos: seconds,
-                    audible: sh.audible_seq.load(Ordering::SeqCst),
-                });
-            }
-            let gen = sh.flush_gen.fetch_add(1, Ordering::SeqCst) + 1;
-            sh.seek_override_pos
-                .store(seconds.to_bits(), Ordering::SeqCst);
-            sh.seek_override_gen.store(gen, Ordering::SeqCst);
-            true
-        });
+        self.command(
+            |sh| sh.state() != PlayState::Stopped,
+            |sh, cmd| {
+                if let Some(p) = cmd.play.as_mut() {
+                    p.offset = seconds;
+                } else {
+                    cmd.seek = Some(SeekReq {
+                        pos: seconds,
+                        audible: sh.audible_seq.load(Ordering::SeqCst),
+                    });
+                }
+                let gen = sh.flush_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                sh.seek_override_pos
+                    .store(seconds.to_bits(), Ordering::SeqCst);
+                sh.seek_override_gen.store(gen, Ordering::SeqCst);
+            },
+        );
     }
 
     /// The transport state.
@@ -2756,20 +3021,39 @@ impl AudioEngine {
     /// Offline mode only ([`EngineOutput::Offline`]): first waits (up to
     /// about 5 s) until the decode thread has handled every earlier call
     /// and is idle, then renders `out.len() / 2` stereo frames exactly as
-    /// the device callback would. Returns the frames rendered, or 0 (and
-    /// writes silence) while the virtual device is stopped (paused or
-    /// stopped). An empty `out` only waits. Outside offline mode it writes
-    /// silence and returns 0.
+    /// the device callback would, on the caller's thread. Returns the frames
+    /// rendered, or 0 (and writes silence) while the virtual device is
+    /// stopped (paused or stopped). An empty `out` only waits. Outside
+    /// offline mode it writes silence and returns 0.
+    ///
+    /// The output is deterministic: it is rendered in device-sized periods,
+    /// and between periods the decode thread handles what the previous one
+    /// asked of it (a refill, a track boundary), as it would keep up with a
+    /// real device. Once the fade-out after `pause()` or `stop()` is done,
+    /// the device stops and the rest of `out` is silence.
     pub fn render_offline(&self, out: &mut [f32]) -> usize {
         let Some(slot) = self.offline.as_ref() else {
             out.fill(0.0);
             return 0;
         };
         self.wait_idle();
-        if out.is_empty() {
-            return 0;
+        let mut running = false;
+        for (i, period) in out
+            .chunks_mut(OFFLINE_PERIOD_FRAMES * OUT_CHANNELS)
+            .enumerate()
+        {
+            if i > 0 {
+                self.wait_idle();
+            }
+            // The slot lock is not held across the wait: the decode thread
+            // takes it to stop the device.
+            running |= slot.render(period);
         }
-        slot.render(out)
+        if running {
+            out.len() / OUT_CHANNELS
+        } else {
+            0
+        }
     }
 
     /// Offline mode: waits until the decode thread has handled every

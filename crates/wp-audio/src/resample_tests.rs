@@ -12,12 +12,19 @@ struct CountingAlloc;
 
 thread_local! {
     static ALLOCS: Cell<usize> = const { Cell::new(0) };
+    /// Bytes requested (allocations and reallocations).
+    static BYTES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn count(bytes: usize) {
+    let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+    let _ = BYTES.try_with(|c| c.set(c.get() + bytes));
 }
 
 // SAFETY: forwards to the system allocator unchanged; only counts calls.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+        count(layout.size());
         // SAFETY: same contract as the caller's.
         unsafe { System.alloc(layout) }
     }
@@ -26,7 +33,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+        count(new_size);
         // SAFETY: same contract as the caller's.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -37,6 +44,10 @@ static GLOBAL: CountingAlloc = CountingAlloc;
 
 fn allocations() -> usize {
     ALLOCS.with(|c| c.get())
+}
+
+fn allocated_bytes() -> usize {
+    BYTES.with(|c| c.get())
 }
 
 // -- helpers ----------------------------------------------------------------
@@ -393,6 +404,55 @@ fn odd_rate_uses_sinc_resampler() {
     assert!((level(&out, 1, 48000, 2000.0, mid) - 0.5).abs() < 0.003);
 }
 
+/// A file may declare any sample rate. Converting 1 Hz to 48 kHz with the
+/// FFT resampler would need blocks of ~49 M frames (gigabytes): ratios far
+/// beyond any real conversion are refused, and every rate pair the engine
+/// can meet (1 kHz ..= 768 kHz on both sides) stays small and still works.
+#[test]
+fn extreme_rate_ratios_are_refused_or_stay_small() {
+    for (in_rate, out_rate) in [
+        (1u32, 48_000u32),
+        (48_000, 1),
+        (100, 768_000),
+        (768_000, 100),
+    ] {
+        let before = allocated_bytes();
+        assert_eq!(
+            Converter::new(in_rate, 2, out_rate).err(),
+            Some(ConverterError::Unsupported),
+            "{in_rate} -> {out_rate}"
+        );
+        assert!(
+            allocated_bytes() - before < 1 << 20,
+            "{in_rate} -> {out_rate}"
+        );
+    }
+    for (in_rate, out_rate) in [
+        (1000u32, 768_000u32),
+        (1013, 768_000), // prime: no common block
+        (8000, 768_000),
+        (8191, 768_000),
+        (11_025, 768_000),
+        (768_000, 1000),
+        (768_000, 1013),
+        (1000, 48_000),
+        (705_600, 44_100),
+    ] {
+        let before = allocated_bytes();
+        let mut c = Converter::new(in_rate, 2, out_rate).unwrap();
+        let bytes = allocated_bytes() - before;
+        assert!(bytes < 32 << 20, "{in_rate} -> {out_rate}: {bytes} bytes");
+        let frames = (in_rate / 10) as usize; // 0.1 s
+        let input = sine(in_rate, &[100.0, 150.0], 0.3, frames);
+        let out = convert(&mut c, &input, 997, 4096);
+        assert_eq!(
+            out.len() / 2,
+            expected_len(frames, in_rate, out_rate),
+            "{in_rate} -> {out_rate}"
+        );
+    }
+}
+
 #[test]
 fn no_allocation_while_processing() {
     for (in_rate, ch) in [
@@ -462,4 +522,21 @@ fn bench_44k_to_48k() {
         "48 kHz -> 48 kHz (pass-through): {:.1} ns per output frame",
         bench(48000, 48000)
     );
+}
+
+/// NaN or infinite input must not make the FFT resampler panic (rubato's
+/// transform refuses non-finite data); it is converted as silence, and the
+/// stream carries on.
+#[test]
+fn non_finite_input_does_not_break_the_resampler() {
+    for in_rate in [44_100u32, 44_101] {
+        let mut c = Converter::new(in_rate, 2, 48_000).unwrap();
+        let mut input = sine(in_rate, &[440.0, 440.0], 0.5, 20_000);
+        input[2 * 5000] = f32::NAN;
+        input[2 * 6000 + 1] = f32::INFINITY;
+        input[2 * 7000] = f32::NEG_INFINITY;
+        let out = convert(&mut c, &input, 1000, 1000);
+        assert_eq!(out.len() / 2, expected_len(20_000, in_rate, 48_000));
+        assert!(out.iter().all(|v| !v.is_nan()), "{in_rate}");
+    }
 }

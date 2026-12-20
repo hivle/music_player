@@ -893,3 +893,229 @@ fn mp3_without_info_header_is_counted_exactly() {
     std::fs::write(&p, bytes).unwrap();
     assert_eq!(mp3_scan(&p), Some(100 * 1152));
 }
+
+/// A 320 kbit/s 44.1 kHz stereo frame holding a Xing header without a frame
+/// count, with a LAME extension carrying `(delay, padding)` if given.
+fn xing_frame_without_count(lame: Option<(u32, u32)>) -> Vec<u8> {
+    let mut v = vec![0xFF, 0xFB, 0xE0, 0x00];
+    v.resize(4 + 32, 0); // side information, all zero
+    v.extend_from_slice(b"Xing");
+    v.extend_from_slice(&0u32.to_be_bytes()); // flags: no fields
+    if let Some((delay, padding)) = lame {
+        v.extend_from_slice(b"LAME3.100");
+        v.extend_from_slice(&[0, 0]); // revision, lowpass
+        v.extend_from_slice(&[0; 4 + 2 + 2]); // peak, radio and audiophile gain
+        v.extend_from_slice(&[0, 0]); // encoding flags, ABR rate
+        let trim = (delay << 12) | padding;
+        v.extend_from_slice(&trim.to_be_bytes()[1..]);
+        v.extend_from_slice(&[0; 1 + 1 + 2 + 4 + 2]); // misc .. music CRC
+        v.extend_from_slice(&[0, 0]); // tag CRC 0: "not checked"
+    }
+    v.resize(1044, 0);
+    v
+}
+
+#[test]
+fn mp3_xing_without_frame_count_is_counted() {
+    let tmp = TempDir::new("xing_nocount");
+    let audio = synthetic_mp3(0, 100);
+    // Plain Xing header: it is not audio, the 100 frames after it are.
+    let mut bytes = xing_frame_without_count(None);
+    bytes.extend_from_slice(&audio);
+    let p = tmp.path("xing.mp3");
+    std::fs::write(&p, &bytes).unwrap();
+    assert_eq!(mp3_scan(&p), Some(100 * 1152));
+    let mut d = open(&p).unwrap();
+    assert_eq!(d.info().length_frames, 100 * 1152);
+    assert_eq!(decode_all(d.as_mut()).len() / 2, 100 * 1152);
+    assert!(d.seek(50 * 1152));
+    let mut buf = [0f32; 200];
+    assert_eq!(d.read(&mut buf), 100);
+
+    // With a LAME extension, its delay and padding are trimmed (symphonia
+    // adds the 529-frame decoder delay to both).
+    let mut bytes = xing_frame_without_count(Some((576, 1000)));
+    bytes.extend_from_slice(&audio);
+    let p = tmp.path("lame.mp3");
+    std::fs::write(&p, &bytes).unwrap();
+    let mut d = open(&p).unwrap();
+    let want = 100 * 1152 - 576 - 1000;
+    assert_eq!(d.info().length_frames, want);
+    assert_eq!(decode_all(d.as_mut()).len() / 2, want as usize);
+    assert!(d.seek(want - 10));
+    assert_eq!(d.read(&mut buf), 10);
+}
+
+#[test]
+fn mp3_first_frame_classification() {
+    let first = MpegHeader::parse([0xFF, 0xFB, 0xE0, 0x00]).unwrap();
+    let plain = xing_frame_without_count(None);
+    assert_eq!(mp3_tag(&plain, &first), Mp3Tag::Uncounted);
+    // With a frame count (flag 1 and the field).
+    let mut counted = plain.clone();
+    counted[40..44].copy_from_slice(&1u32.to_be_bytes());
+    counted[44..48].copy_from_slice(&100u32.to_be_bytes());
+    assert_eq!(mp3_tag(&counted, &first), Mp3Tag::Counted);
+    // Fields announced but cut off: symphonia ignores such a tag.
+    counted[40..44].copy_from_slice(&15u32.to_be_bytes());
+    assert_eq!(mp3_tag(&counted[..100], &first), Mp3Tag::Audio);
+    // Side information that is not zero: audio, not a tag.
+    let mut audio = plain.clone();
+    audio[10] = 1;
+    assert_eq!(mp3_tag(&audio, &first), Mp3Tag::Audio);
+    // VBRI (version 1) 32 bytes after the header.
+    let mut vbri = vec![0u8; 1044];
+    vbri[..4].copy_from_slice(&[0xFF, 0xFB, 0xE0, 0x00]);
+    vbri[36..40].copy_from_slice(b"VBRI");
+    vbri[41] = 1;
+    assert_eq!(mp3_tag(&vbri, &first), Mp3Tag::Counted);
+    vbri[41] = 2;
+    assert_eq!(mp3_tag(&vbri, &first), Mp3Tag::Audio);
+    // Layer II frames never carry these tags.
+    let layer2 = MpegHeader::parse([0xFF, 0xFD, 0xE0, 0x00]).unwrap();
+    assert_eq!(mp3_tag(&plain, &layer2), Mp3Tag::Audio);
+}
+
+/// Open and seek timings for long files named in `WP_BENCH_FILES`
+/// (separated by `;`). Run with
+/// `WP_BENCH_FILES=a.mp3;b.flac cargo test --release -p wp-audio bench_decoder -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn bench_decoder_open_and_seek() {
+    let Ok(files) = std::env::var("WP_BENCH_FILES") else {
+        return;
+    };
+    for f in files.split(';').filter(|f| !f.is_empty()) {
+        let t = std::time::Instant::now();
+        let mut d = match open(f) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("{f}: {e}");
+                continue;
+            }
+        };
+        let open_ms = t.elapsed().as_secs_f64() * 1e3;
+        let len = d.info().length_frames;
+        let ch = d.info().channels as usize;
+        let mut buf = vec![0f32; 1024 * ch];
+        let targets = [len * 9 / 10, len / 10, len / 2, 1000, len * 3 / 4, len / 4];
+        let t = std::time::Instant::now();
+        for &target in &targets {
+            assert!(d.seek(target));
+            assert!(d.read(&mut buf) > 0);
+        }
+        let seek_ms = t.elapsed().as_secs_f64() * 1e3 / targets.len() as f64;
+        let t = std::time::Instant::now();
+        assert!(d.seek(0));
+        let mut frames = 0u64;
+        loop {
+            let n = d.read(&mut buf);
+            if n == 0 {
+                break;
+            }
+            frames += n as u64;
+        }
+        let secs = t.elapsed().as_secs_f64();
+        eprintln!(
+            "{f}: {} {} Hz {} ch, {} frames (decoded {frames}), {} kbps; open {open_ms:.1} ms, \
+             seek {seek_ms:.2} ms, decode {:.0}x real time",
+            d.info().codec,
+            d.info().sample_rate,
+            ch,
+            len,
+            d.info().bitrate_kbps,
+            frames as f64 / f64::from(d.info().sample_rate) / secs
+        );
+    }
+}
+
+/// Random damage anywhere in every fixture (overwritten runs, cut tails,
+/// flipped header bytes): `open`, `read` and `seek` always return (no
+/// panic escapes the fence, no endless loop), reads keep the contract (never
+/// past the length, whole frames, finite samples) and an open decoder
+/// reports a usable format.
+#[test]
+fn random_damage_never_panics_or_hangs() {
+    let tmp = TempDir::new("random_damage");
+    let names = [
+        "tone_44k_stereo.mp3",
+        "tone_44k_stereo_noinfo.mp3",
+        "tone_44k_stereo.flac",
+        "tone_44k_stereo.ogg",
+        "tone_44k_stereo.wav",
+        "tone_44k_stereo.aac",
+        "tone_44k_stereo_aac.m4a",
+        "tone_44k_stereo_alac.m4a",
+        "tone_48k_mono.aiff",
+        "tone_48k_mono_aac_itunsmpb.m4a",
+    ];
+    let mut x = 0x2545_F491u32;
+    let mut rnd = move || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x
+    };
+    let t0 = std::time::Instant::now();
+    for round in 0..12 {
+        for name in names {
+            let mut bytes = std::fs::read(fixture(name)).unwrap();
+            let len = bytes.len();
+            match round % 4 {
+                // A run of garbage somewhere (the headers included).
+                0 | 1 => {
+                    let at = rnd() as usize % len;
+                    let n = (1 + rnd() as usize % 2000).min(len - at);
+                    for b in &mut bytes[at..at + n] {
+                        *b = rnd() as u8;
+                    }
+                }
+                // A few flipped bytes in the first 4 KiB (headers, tables).
+                2 => {
+                    for _ in 0..8 {
+                        let at = rnd() as usize % len.min(4096);
+                        bytes[at] ^= 1 << (rnd() % 8);
+                    }
+                }
+                // Cut anywhere.
+                _ => bytes.truncate(rnd() as usize % len),
+            }
+            let p = tmp.path(&format!("r{round}_{name}"));
+            std::fs::write(&p, &bytes).unwrap();
+            let Ok(mut d) = open(&p) else {
+                continue;
+            };
+            let info = d.info().clone();
+            assert!(info.sample_rate > 0 && info.channels > 0, "{round} {name}");
+            let ch = info.channels as usize;
+            let mut buf = vec![0f32; 999 * ch + 1];
+            let mut total = 0u64;
+            for _ in 0..10_000 {
+                let n = d.read(&mut buf);
+                if n == 0 {
+                    break;
+                }
+                assert!(n <= buf.len() / ch, "{round} {name}");
+                assert!(
+                    buf[..n * ch].iter().all(|v| v.is_finite()),
+                    "{round} {name}"
+                );
+                total += n as u64;
+            }
+            if info.length_frames > 0 {
+                assert!(total <= info.length_frames, "{round} {name}");
+            }
+            for _ in 0..4 {
+                let target = u64::from(rnd()) % (info.length_frames.max(1) * 2);
+                if d.seek(target) {
+                    let n = d.read(&mut buf);
+                    if info.length_frames > 0 {
+                        let at = target.min(info.length_frames);
+                        assert!(n as u64 <= info.length_frames - at, "{round} {name}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(t0.elapsed().as_secs() < 60, "{:?}", t0.elapsed());
+}

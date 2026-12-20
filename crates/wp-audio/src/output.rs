@@ -26,7 +26,8 @@
 //!   there, one call at a time, for the engine's whole life, and drops the
 //!   backend there too. Per-thread setup (COM in the multithreaded apartment,
 //!   thread priority) can be done in the first [`Output::open`] and undone in
-//!   `Drop`.
+//!   `Drop`. (Only if the engine cannot start its thread at all is the
+//!   backend dropped on the caller's thread, with no method called.)
 //! * **Call order.** `open`, then any number of `start` / `stop` pairs, then
 //!   `close`; after `close` the engine may `open` again (after a lost device
 //!   or a default-device change). The engine never calls `start` while
@@ -36,12 +37,13 @@
 //!   the device wants frames (any number of frames per call, also 0) and
 //!   gives the device exactly what `render` wrote. `render` fills the whole
 //!   slice, never blocks, locks, allocates, logs or does I/O, so it is safe
-//!   on a real-time (MMCSS "Pro Audio") thread; its only system call is a
+//!   on a real-time (MMCSS "Pro Audio") thread; besides reading the
+//!   monotonic clock (`QueryPerformanceCounter`), its only system call is a
 //!   non-blocking wake of the decode thread (a futex wake or
-//!   `WakeByAddressSingle`, the equivalent of `SetEvent`). `start` may also
-//!   call `render` itself, on the decode thread, to pre-fill the device
-//!   buffer before the stream starts. On failure `start` returns the renderer
-//!   inside [`StartError`].
+//!   `WakeByAddressSingle`, the equivalent of `SetEvent`). It takes a few
+//!   microseconds per 10 ms period. `start` may also call `render` itself,
+//!   on the decode thread, to pre-fill the device buffer before the stream
+//!   starts. On failure `start` returns the renderer inside [`StartError`].
 //! * **`stop` hands it back.** `stop` stops the stream and returns the
 //!   renderer. When `stop` returns, the audio thread has finished its last
 //!   `render` call and will not make another, and the hand-back
@@ -155,9 +157,6 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Frames rendered per `Renderer::render` call by [`OfflineSlot::render`].
-const OFFLINE_CHUNK_FRAMES: usize = 4096;
-
 /// Where the offline backend keeps the renderer while "started": the
 /// caller of `AudioEngine::render_offline` renders from here on its own
 /// thread, exactly as a device callback would.
@@ -167,20 +166,18 @@ pub(crate) struct OfflineSlot {
 }
 
 impl OfflineSlot {
-    /// Renders `out.len() / 2` frames if the virtual device is started and
-    /// returns that count; otherwise writes silence and returns 0.
-    pub(crate) fn render(&self, out: &mut [f32]) -> usize {
+    /// One device period: renders `out` if the virtual device is started
+    /// and returns true; otherwise writes silence and returns false.
+    pub(crate) fn render(&self, out: &mut [f32]) -> bool {
         let mut guard = lock(&self.renderer);
         match guard.as_mut() {
             Some(r) => {
-                for chunk in out.chunks_mut(OFFLINE_CHUNK_FRAMES * 2) {
-                    r.render(chunk);
-                }
-                out.len() / 2
+                r.render(out);
+                true
             }
             None => {
                 out.fill(0.0);
-                0
+                false
             }
         }
     }

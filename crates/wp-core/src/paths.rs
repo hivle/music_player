@@ -38,11 +38,6 @@ use std::time::UNIX_EPOCH;
 #[path = "paths_tests.rs"]
 mod tests;
 
-/// The extension of `path` (text after the last dot of the file name),
-/// lower-cased ASCII with the leading dot; empty if there is none:
-/// `"a/b/c.MP3"` → `".mp3"`, `".hidden"` → `""`. Accepts both separators.
-pub use crate::formats::extension_lower;
-
 /// The native path separator: `\` on Windows, `/` elsewhere.
 pub const SEPARATOR: char = if cfg!(windows) { '\\' } else { '/' };
 
@@ -139,17 +134,20 @@ fn split_root(path: &str, style: Style) -> (RootKind, usize) {
     if s.len() >= 2 && is_sep_byte(s[0]) && is_sep_byte(s[1]) {
         // `\\?\` and `\\.\`: verbatim / device paths.
         if s.len() >= 4 && (s[2] == b'?' || s[2] == b'.') && is_sep_byte(s[3]) {
-            let rest = &s[4..];
+            // Extra separators after the prefix are skipped (and dropped by
+            // `canonical_root`), so the root always has a first component.
+            let first = skip_seps(s, 4);
+            let rest = &s[first..];
             let end = if rest.len() >= 4
                 && rest[..3].eq_ignore_ascii_case(b"UNC")
                 && is_sep_byte(rest[3])
             {
                 // \\?\UNC\server\share\
-                let server_end = next_sep(s, 8);
+                let server_end = next_sep(s, skip_seps(s, first + 4));
                 next_sep(s, skip_seps(s, server_end))
             } else {
                 // \\?\C:\  or  \\?\Volume{...}\  or  \\.\COM1
-                next_sep(s, 4)
+                next_sep(s, first)
             };
             return (RootKind::Share, skip_seps(s, end));
         }
@@ -227,7 +225,7 @@ fn filename_in(path: &str, style: Style) -> &str {
 }
 
 fn parent_in(path: &str, style: Style) -> &str {
-    let (_, root) = split_root(path, style);
+    let (kind, root) = split_root(path, style);
     let rest = &path[root..];
     match rest.rfind(is_sep) {
         Some(i) => {
@@ -235,8 +233,15 @@ fn parent_in(path: &str, style: Style) -> &str {
             &path[..root + dir.len()]
         }
         // A bare file name has no parent; a bare root is its own parent.
-        None if rest.is_empty() => path,
-        None => &path[..root],
+        // Either way the root loses repeated separators (`"///x"` → `"/"`).
+        None => {
+            let root_len = match kind {
+                RootKind::Dir => 1,
+                RootKind::DriveDir => 3,
+                RootKind::None | RootKind::Drive | RootKind::Share => root,
+            };
+            &path[..root_len]
+        }
     }
 }
 
@@ -265,6 +270,24 @@ pub fn filename(path: &str) -> &str {
 /// are kept whole (`".hidden"` → `".hidden"`).
 pub fn stem(path: &str) -> &str {
     stem_in(path, Style::NATIVE)
+}
+
+/// The extension of `path` (text after the last dot of the file name),
+/// lower-cased ASCII with the leading dot; empty if there is none:
+/// `"a/b/c.MP3"` → `".mp3"`, `"a."` → `"."`, `".hidden"` and `".."` → `""`.
+/// Accepts both separators. Consistent with [`stem`]: the stem followed by
+/// the extension (in its original case) is the file name.
+pub fn extension_lower(path: &str) -> String {
+    extension_lower_in(path, Style::NATIVE)
+}
+
+/// Taken from the file name, so a bare root (`\\srv\share.x`) has none.
+fn extension_lower_in(path: &str, style: Style) -> String {
+    let name = filename_in(path, style);
+    if name == ".." {
+        return String::new();
+    }
+    crate::formats::extension_lower(name)
 }
 
 fn join_in(dir: &str, name: &str, style: Style) -> String {
@@ -365,7 +388,15 @@ fn absolute_in(path: &str, cwd: Option<&str>, style: Style) -> String {
             let same_drive =
                 cwd.len() >= 2 && cwd.as_bytes()[..2].eq_ignore_ascii_case(&path.as_bytes()[..2]);
             if same_drive {
-                join_in(cwd, rest, style)
+                // Not join_in: `rest` is relative even if it looks rooted
+                // ("C:D:x" is "D:x" inside the current directory).
+                let mut full = String::with_capacity(cwd.len() + 1 + rest.len());
+                full.push_str(cwd);
+                if !cwd.ends_with(is_sep) {
+                    full.push(style.sep());
+                }
+                full.push_str(rest);
+                full
             } else {
                 format!("{}{}{}", &path[..2], style.sep(), rest)
             }

@@ -270,7 +270,7 @@ fn salvage_reader_corners() {
 fn read_wma_is_not_supported() {
     // lofty has no ASF reader: the caller shows the file name.
     assert_eq!(read(&fx("tagged.wma")), None);
-    assert_eq!(read_embedded_lyrics(&fx("tagged.wma")), "");
+    assert_eq!(read_embedded_lyrics(&fx("tagged.wma")), None);
 }
 
 #[test]
@@ -334,7 +334,7 @@ fn read_unicode_file_name() {
     assert_eq!(read(&p).expect("readable").title, "星河夜行");
     let c = d.copy_fx("tagged.flac", "封面 ☆/歌.flac");
     assert_eq!(read_cover(&c).expect("cover").mime, "image/png");
-    assert!(read_embedded_lyrics(&c).starts_with("[00:01.00]"));
+    assert!(read_embedded_lyrics(&c).unwrap().starts_with("[00:01.00]"));
 }
 
 #[test]
@@ -346,10 +346,10 @@ fn read_missing_and_invalid_files() {
     let txt = d.write("notes.txt", b"hello");
     assert_eq!(read(&txt), None); // unknown type
     assert_eq!(read_cover(&txt), None);
-    assert_eq!(read_embedded_lyrics(&txt), "");
-    assert_eq!(read_embedded_lyrics(&d.path("nope.flac")), "");
+    assert_eq!(read_embedded_lyrics(&txt), None);
+    assert_eq!(read_embedded_lyrics(&d.path("nope.flac")), None);
     assert_eq!(read_cover(""), None);
-    assert_eq!(read_embedded_lyrics(""), "");
+    assert_eq!(read_embedded_lyrics(""), None);
     let empty = d.write("empty.mp3", b"");
     assert_eq!(read(&empty), None);
 }
@@ -360,7 +360,7 @@ fn read_garbage_with_audio_extension() {
     let g = d.write("garbage.mp3", &b"this is not an mp3 file at all".repeat(10));
     assert_eq!(read(&g), None);
     assert_eq!(read_cover(&g), None);
-    assert_eq!(read_embedded_lyrics(&g), "");
+    assert_eq!(read_embedded_lyrics(&g), None);
 }
 
 /// Truncated and bit-flipped copies of every fixture: nothing may panic out
@@ -571,41 +571,50 @@ fn cover_name_and_extension_ranks() {
 fn lyrics_id3v2() {
     // Timed SYLT beats a plain USLT.
     assert_eq!(
-        read_embedded_lyrics(&fx("lyrics_sylt.mp3")),
-        "[00:01.00]第一行\n[01:05.43]第二行"
+        read_embedded_lyrics(&fx("lyrics_sylt.mp3")).as_deref(),
+        Some("[00:01.00]第一行\n[01:05.43]第二行")
     );
     // Latin-1 USLT holding GBK, CRLF normalised.
     assert_eq!(
-        read_embedded_lyrics(&fx("lyrics_uslt.mp3")),
-        "第一行歌词\n第二行歌词"
+        read_embedded_lyrics(&fx("lyrics_uslt.mp3")).as_deref(),
+        Some("第一行歌词\n第二行歌词")
     );
     // SYLT with syllables ("\n" marks a new line) → enhanced LRC word tags.
     assert_eq!(
-        read_embedded_lyrics(&fx("lyrics_syllables.mp3")),
-        "[00:01.00]<00:01.00>Hel<00:01.50>lo \n[00:03.00]<00:03.00>Wor<00:03.50>ld"
+        read_embedded_lyrics(&fx("lyrics_syllables.mp3")).as_deref(),
+        Some("[00:01.00]<00:01.00>Hel<00:01.50>lo \n[00:03.00]<00:03.00>Wor<00:03.50>ld")
     );
     // A USLT that already is LRC wins over SYLT; MPEG-frame SYLT is ignored.
     assert_eq!(
-        read_embedded_lyrics(&fx("lyrics_uslt_lrc.mp3")),
-        "[00:00.50]a\n[00:01.00]b"
+        read_embedded_lyrics(&fx("lyrics_uslt_lrc.mp3")).as_deref(),
+        Some("[00:00.50]a\n[00:01.00]b")
     );
-    assert_eq!(read_embedded_lyrics(&fx("utf8_v24.mp3")), "");
+    assert_eq!(read_embedded_lyrics(&fx("utf8_v24.mp3")), None);
 }
 
 #[test]
 fn lyrics_other_formats() {
     assert_eq!(
-        read_embedded_lyrics(&fx("tagged.flac")),
-        "[00:01.00]灯火落在河面上\n[00:03.00]风把旧信吹远了"
+        read_embedded_lyrics(&fx("tagged.flac")).as_deref(),
+        Some("[00:01.00]灯火落在河面上\n[00:03.00]风把旧信吹远了")
     );
     assert_eq!(
-        read_embedded_lyrics(&fx("tagged.ogg")),
-        "plain line 1\nplain line 2"
+        read_embedded_lyrics(&fx("tagged.ogg")).as_deref(),
+        Some("plain line 1\nplain line 2")
     );
-    assert_eq!(read_embedded_lyrics(&fx("tagged.opus")), "opus lyrics");
-    assert_eq!(read_embedded_lyrics(&fx("tagged.m4a")), "m4a lyrics\n歌词");
-    assert_eq!(read_embedded_lyrics(&fx("ape_tag.mp3")), "ape lyrics");
-    assert_eq!(read_embedded_lyrics(&fx("base.wav")), "");
+    assert_eq!(
+        read_embedded_lyrics(&fx("tagged.opus")).as_deref(),
+        Some("opus lyrics")
+    );
+    assert_eq!(
+        read_embedded_lyrics(&fx("tagged.m4a")).as_deref(),
+        Some("m4a lyrics\n歌词")
+    );
+    assert_eq!(
+        read_embedded_lyrics(&fx("ape_tag.mp3")).as_deref(),
+        Some("ape lyrics")
+    );
+    assert_eq!(read_embedded_lyrics(&fx("base.wav")), None);
 }
 
 #[test]
@@ -1404,4 +1413,77 @@ fn loader_survives_a_panicking_notify() {
     }]);
     assert!(wait_until(|| loader.pending() == 0));
     assert_eq!(loader.take_results().len(), 1);
+}
+
+#[test]
+fn cache_records_fuzz() {
+    // Mutated cache records never panic; whatever parses writes back to the
+    // same record.
+    let entry = CacheEntry {
+        size: 4321,
+        mtime: -5,
+        tags: Some(TagFields {
+            title: "夜\\曲\t".into(),
+            artist: "林 雨".into(),
+            album: "季节\n".into(),
+            album_artist: "VA".into(),
+            year: 1999,
+            disc_no: 2,
+            track_no: 7,
+            duration: 245.5,
+            bitrate: 320,
+            sample_rate: 48000,
+            channels: 2,
+        }),
+        used: false,
+    };
+    let mut line = String::new();
+    push_record(&mut line, "C:\\Music\\a.mp3", &entry);
+    let line = line.trim_end_matches('\n').to_owned();
+    assert!(parse_record(&line).is_some());
+    let pieces: &[&[u8]] = &[
+        b"\t",
+        b"\\",
+        b"\\t",
+        b"\\q",
+        b"-",
+        b"0",
+        b"9",
+        b"\xE6\x9B",
+        b" ",
+    ];
+    let mut seed = 0xFEDC_BA98_7654_3210_u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for _ in 0..5000 {
+        let mut b = line.as_bytes().to_vec();
+        for _ in 0..1 + next() % 4 {
+            let at = (next() % (b.len() as u64 + 1)) as usize;
+            match next() % 3 {
+                0 if at < b.len() => {
+                    b.remove(at);
+                }
+                1 => {
+                    let p = pieces[(next() % pieces.len() as u64) as usize];
+                    b.splice(at..at, p.iter().copied());
+                }
+                _ if at < b.len() => b[at] = next() as u8,
+                _ => {}
+            }
+        }
+        let Ok(s) = std::str::from_utf8(&b) else {
+            continue;
+        };
+        if let Some((path, e)) = parse_record(s) {
+            let mut again = String::new();
+            push_record(&mut again, &path, &e);
+            let (p2, e2) = parse_record(again.trim_end_matches('\n')).unwrap();
+            assert_eq!(p2, path);
+            assert!(e2.size == e.size && e2.mtime == e.mtime && same_tags(&e2.tags, &e.tags));
+        }
+    }
 }

@@ -152,6 +152,30 @@ fn settings_typed_values() {
     }
     s.set("x", "nan");
     assert!(s.get_double("x", 99.0).is_nan());
+    // NaN with a payload description, as std::from_chars accepts it.
+    for text in ["nan(123)", "-NaN(abc_9)", "nan()"] {
+        s.set("x", text);
+        assert!(s.get_double("x", 99.0).is_nan(), "{text:?}");
+    }
+    for text in ["nan(1-2)", "nan(", "nanx"] {
+        s.set("x", text);
+        assert_eq!(s.get_double("x", 99.0), 99.0, "{text:?}");
+    }
+    // Non-ASCII values never panic (byte 4 inside a character) and are not
+    // numbers: fullwidth digits, CJK, a lone U+FFFD from invalid UTF-8.
+    for text in [
+        "12\u{FFFD}3",
+        "0.7５",
+        "nan(夜)",
+        "音乐",
+        "-nan(\u{FFFD})",
+        "１.５",
+    ] {
+        s.set("x", text);
+        assert_eq!(s.get_double("x", 99.0), 99.0, "{text:?}");
+        assert_eq!(s.get_int("x", 99), 99, "{text:?}");
+        assert!(!s.get_bool("x", false), "{text:?}");
+    }
     assert_eq!(s.get_double("missing", 7.5), 7.5);
 }
 
@@ -229,6 +253,12 @@ fn settings_double_text_matches_cpp() {
         (0.001234, "0.001234"),
         (0.75, "0.75"),
         (123.456, "123.456"),
+        // Exactly halfway between two shortest candidates: the nearer one,
+        // ties to even, as std::to_chars (Rust's `{:e}` rounds these up). The
+        // sums are exact: these magnitudes have ulps of 1/32 to 1/4.
+        (246_746_824_257_112.0 + 0.125, "246746824257112.12"),
+        (-1_607_402_612_167_546.0 - 0.25, "-1607402612167546.2"),
+        (966_490_243_105_406.0 + 0.25, "966490243105406.2"),
     ];
     for &(value, text) in cases {
         assert_eq!(format_double(value), text, "{value:e}");
@@ -480,4 +510,200 @@ fn settings_many_keys_roundtrip() {
     let r = loaded(&f);
     assert_eq!(r.keys_with_prefix("lyrics.offset.").count(), 2000);
     assert_eq!(r.get("lyrics.offset.7919"), Some("1\n值"));
+}
+
+/// `settings.ini` exactly as the C++ app's `Settings::save` wrote it on
+/// Windows (MinGW build run under Wine), with every key win/app.cpp and
+/// win/main_window.cpp use, set the way they set them. The C++ writer uses
+/// `\n` line ends on every platform.
+const CPP_SETTINGS_WIN: &str = "albums.sort=recent\n\
+general.close_to_tray=1\n\
+general.resume=1\n\
+library.folders=D:\\\\Music\\\\Lib|D:\\\\Music\\\\音乐 Ω\n\
+playback.mode=3\n\
+playback.muted=0\n\
+playback.volume=0.8\n\
+playlists.name.3=夜の歌 = night\\nsecond line \\\\ backslash\n\
+playlists.name.7=  Gym  \n\
+playlists.order=3|7\n\
+session.index=2\n\
+session.position=123.5\n\
+session.source.album=dir:D:\\\\Music\\\\Lib\x1fspring\n\
+session.source.kind=2\n\
+session.source.playlist=-1\n\
+ui.language=zh\n\
+window.main.h=720\n\
+window.main.max=0\n\
+window.main.w=1280.5\n\
+window.main.x=-8\n\
+window.main.y=30\n\
+window.mini.x=100\n\
+window.mini.y=200\n";
+
+/// The app's writes, as win/app.cpp makes them (`set_double` of the
+/// rounded position, `|`-joined folders, ...).
+fn set_like_cpp_app(s: &mut Settings) {
+    s.set("ui.language", "zh");
+    s.set_bool("general.close_to_tray", true);
+    s.set_bool("general.resume", true);
+    s.set_bool("playback.muted", false);
+    s.set_double("playback.volume", 0.8);
+    s.set_int("playback.mode", 3);
+    s.set("albums.sort", "recent");
+    s.set("library.folders", "D:\\Music\\Lib|D:\\Music\\音乐 Ω");
+    s.set("playlists.order", "3|7");
+    s.set(
+        "playlists.name.3",
+        "夜の歌 = night\nsecond line \\ backslash",
+    );
+    s.set("playlists.name.7", "  Gym  ");
+    s.set_int("session.index", 2);
+    s.set_double("session.position", (123.456_f64 * 10.0).round() / 10.0);
+    s.set_int("session.source.kind", 2);
+    s.set("session.source.album", "dir:D:\\Music\\Lib\x1fspring");
+    s.set_int("session.source.playlist", -1);
+    s.set_int("window.main.x", -8);
+    s.set_int("window.main.y", 30);
+    s.set_double("window.main.w", 1280.5);
+    s.set_double("window.main.h", 720.0);
+    s.set_bool("window.main.max", false);
+    s.set_int("window.mini.x", 100);
+    s.set_int("window.mini.y", 200);
+}
+
+#[test]
+fn settings_reads_and_writes_cpp_app_file() {
+    let tmp = TempDir::new("cpp_app");
+    let f = tmp.path("settings.ini");
+    write_file_atomic(&f, CPP_SETTINGS_WIN.as_bytes()).unwrap();
+    let mut s = loaded(&f);
+    assert_eq!(s.len(), 23);
+    // Read back the way the app reads them.
+    assert_eq!(s.get("ui.language"), Some("zh"));
+    assert!(s.get_bool("general.close_to_tray", false));
+    assert!(!s.get_bool("playback.muted", true));
+    assert_eq!(s.get_double("playback.volume", 1.0), 0.8);
+    assert_eq!(s.get_int("playback.mode", 0), 3);
+    let folders: Vec<&str> = s
+        .get("library.folders")
+        .unwrap()
+        .split('|')
+        .filter(|f| !f.is_empty())
+        .collect();
+    assert_eq!(folders, ["D:\\Music\\Lib", "D:\\Music\\音乐 Ω"]);
+    assert_eq!(s.get("playlists.order"), Some("3|7"));
+    assert_eq!(
+        s.get("playlists.name.3"),
+        Some("夜の歌 = night\nsecond line \\ backslash")
+    );
+    assert_eq!(s.get("playlists.name.7"), Some("  Gym  "));
+    assert_eq!(s.keys_with_prefix("playlists.name.").count(), 2);
+    assert_eq!(s.get_int("session.index", -1), 2);
+    assert_eq!(s.get_double("session.position", 0.0), 123.5);
+    assert_eq!(
+        s.get("session.source.album"),
+        Some("dir:D:\\Music\\Lib\x1fspring")
+    );
+    assert_eq!(s.get_int("session.source.playlist", 0), -1);
+    assert_eq!(s.get_int("window.main.x", 0), -8);
+    assert_eq!(s.get_double("window.main.w", 0.0), 1280.5);
+    assert_eq!(s.get_double("window.main.h", 0.0), 720.0);
+    assert!(!s.get_bool("window.main.max", true));
+
+    // Writing the same values again is no change, and a save gives the C++
+    // bytes back.
+    set_like_cpp_app(&mut s);
+    assert!(!s.is_dirty());
+    s.save_as(&f).unwrap();
+    assert_eq!(slurp(&f), CPP_SETTINGS_WIN);
+    // A store filled from scratch the same way writes the same file.
+    let mut fresh = Settings::new();
+    set_like_cpp_app(&mut fresh);
+    let g = tmp.path("fresh.ini");
+    fresh.save_as(&g).unwrap();
+    assert_eq!(slurp(&g), CPP_SETTINGS_WIN);
+    // "Clear session" as the app does it, then save: only those keys go.
+    s.remove_prefix("session.");
+    assert!(s.is_dirty());
+    s.save().unwrap();
+    let left = slurp(&f);
+    assert!(!left.contains("session."));
+    assert_eq!(left.lines().count(), 23 - 5);
+}
+
+/// Deterministic xorshift for the fuzz tests.
+fn next(seed: &mut u64) -> u64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    *seed
+}
+
+#[test]
+fn settings_fuzz_never_panics_and_round_trips() {
+    // Random settings-like text: parsing, the typed getters and a save /
+    // load round trip never panic and keep every value.
+    const PIECES: &[&str] = &[
+        "key",
+        "a.b",
+        "=",
+        " ",
+        "\t",
+        "\n",
+        "\r\n",
+        "\r",
+        "#",
+        "\\",
+        "\\n",
+        "\\r",
+        "\\\\",
+        "\\t",
+        "1",
+        "-5",
+        "+7",
+        "12.5",
+        "1e3",
+        "true",
+        "Off",
+        "inf",
+        "nan(x)",
+        "nan(",
+        "2147483648",
+        "1e400",
+        "周",
+        "夜曲",
+        "\u{FEFF}",
+        "\0",
+        "１",
+        ".5",
+        "\u{FFFD}",
+        "😀",
+        "e\u{301}",
+        "\x1f",
+    ];
+    let tmp = TempDir::new("fuzz");
+    let f = tmp.path("s.ini");
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    for round in 0..3000 {
+        let n = (next(&mut seed) % 40) as usize;
+        let text: String = (0..n)
+            .map(|_| PIECES[(next(&mut seed) % PIECES.len() as u64) as usize])
+            .collect();
+        let mut values = BTreeMap::new();
+        parse_into(&text, &mut values);
+        let s = Settings {
+            values,
+            ..Settings::default()
+        };
+        for k in s.keys_with_prefix("") {
+            assert!(valid_key(k), "{k:?}");
+            let _ = (s.get_int(k, 0), s.get_double(k, 0.0), s.get_bool(k, false));
+        }
+        if round % 50 == 0 {
+            let mut s = s;
+            s.save_as(&f).unwrap();
+            let t = loaded(&f);
+            assert_eq!(s.values, t.values, "{text:?}");
+        }
+    }
 }

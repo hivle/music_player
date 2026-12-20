@@ -89,6 +89,26 @@ fn path_components_accept_both_separators() {
         assert_eq!(stem_in("", style), "");
         assert_eq!(parent_in("", style), "");
         assert_eq!(filename_in("", style), "");
+        // Repeated root separators collapse in the parent.
+        assert_eq!(parent_in("///b", style), "/");
+        assert_eq!(parent_in("///", style), "/");
+    }
+    assert_eq!(parent_in("C:\\\\x.mp3", W), "C:\\");
+}
+
+#[test]
+fn extension_lower_matches_stem() {
+    for (path, stem_want, ext_want) in [
+        ("a/b/c.MP3", "c", ".mp3"),
+        ("a.", "a", "."),
+        (".hidden", ".hidden", ""),
+        ("x/..", "..", ""),
+        ("..", "..", ""),
+        ("a/b.c/", "", ""),
+        ("歌.Flac", "歌", ".flac"),
+    ] {
+        assert_eq!(stem(path), stem_want, "{path}");
+        assert_eq!(extension_lower(path), ext_want, "{path}");
     }
 }
 
@@ -625,4 +645,145 @@ fn list_files_skips_unreadable_dirs() {
     let got = list_files(&tmp.0, true, |_| true);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(got.len(), if readable { 2 } else { 1 });
+}
+
+/// Windows: links to directories (symbolic links and junction-like reparse
+/// points) are not followed; links to files are listed. Creating a symbolic
+/// link needs a privilege (or developer mode) on Windows, so the test checks
+/// only what it could set up.
+#[cfg(windows)]
+#[test]
+fn list_files_does_not_follow_directory_links_windows() {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    let tmp = TempDir::new("list_links_win");
+    let root = tmp.0.clone();
+    put(&tmp.path("a.mp3"), b"x");
+    create_dirs(&tmp.path("sub")).unwrap();
+    put(&tmp.path("sub\\b.mp3"), b"x");
+    // Wine reports success for both calls but the links are not visible
+    // afterwards, so check that each one really works.
+    let dir_link =
+        symlink_dir(&root, tmp.path("loop")).is_ok() && is_file(&tmp.path("loop\\a.mp3"));
+    let file_link =
+        symlink_file(tmp.path("a.mp3"), tmp.path("c.mp3")).is_ok() && is_file(&tmp.path("c.mp3"));
+    let got = list_files(&root, true, |_| true);
+    let mut want = vec![tmp.path("a.mp3")];
+    if file_link {
+        want.push(tmp.path("c.mp3"));
+    }
+    want.push(tmp.path("sub\\b.mp3"));
+    assert_eq!(
+        got, want,
+        "dir link created: {dir_link}, file link: {file_link}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic fuzzing of the lexical helpers (both syntaxes)
+// ---------------------------------------------------------------------------
+
+/// Pieces random paths are made of: separators, roots, dots, drive letters,
+/// CJK, combining marks, surrogate-pair characters, case pairs.
+const PATH_PIECES: &[&str] = &[
+    "a", "B", "x.mp3", "歌.Flac", "/", "\\", "//", "\\\\", ".", "..", "...", ":", "C:", "c:", "C|",
+    "\\\\?\\", "\\\\.\\", "UNC", "srv", "share", "?", " ", "e\u{301}", "😀", "𠀀", "ß", "İ", "ı",
+    "\u{212A}", "Σ", "ς", "Ａ", "\u{3000}", ".hidden", "a.", "\0", "\u{FFFD}",
+];
+
+fn random_path(seed: &mut u64) -> String {
+    let mut next = || {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed
+    };
+    let n = (next() % 7) as usize;
+    (0..n)
+        .map(|_| PATH_PIECES[(next() % PATH_PIECES.len() as u64) as usize])
+        .collect()
+}
+
+#[test]
+fn lexical_helpers_fuzz_invariants() {
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    for (style, cwd) in [
+        (W, "C:\\Work\\dir"),
+        (W, "\\\\srv\\share\\w"),
+        (P, "/work/dir"),
+    ] {
+        for _ in 0..20_000 {
+            let (a, b) = (random_path(&mut seed), random_path(&mut seed));
+            let name = filename_in(&a, style);
+            let (st, ext) = (stem_in(&a, style), extension_lower_in(&a, style));
+            if name != ".." {
+                assert_eq!(st.len() + ext.len(), name.len(), "stem + ext of {a:?}");
+                assert!(name.starts_with(st), "stem of {a:?}");
+            }
+            let _ = parent_in(&a, style);
+            let _ = join_in(&a, &b, style);
+            let n = normalize_in(&a, style);
+            assert_eq!(normalize_in(&n, style), n, "normalize of {a:?} -> {n:?}");
+            let abs = absolute_in(&a, Some(cwd), style);
+            assert_eq!(
+                absolute_in(&abs, Some(cwd), style),
+                abs,
+                "absolute of {a:?}"
+            );
+            if !a.is_empty() {
+                assert!(same_path_in(&a, &a, Some(cwd), style), "{a:?}");
+            }
+            assert_eq!(
+                same_path_in(&a, &b, Some(cwd), style),
+                same_path_in(&b, &a, Some(cwd), style),
+                "{a:?} {b:?}"
+            );
+            if let Some(rel) = relative_to_in(&a, &b, Some(cwd), style) {
+                // Plain concatenation: `rel` is relative even when its first
+                // component looks like a drive ("C:x" inside the folder).
+                let mut base = absolute_in(&b, Some(cwd), style);
+                if !base.ends_with(is_sep) {
+                    base.push(style.sep());
+                }
+                let back = absolute_in(&(base + &rel), Some(cwd), style);
+                assert!(
+                    same_path_in(&back, &a, Some(cwd), style),
+                    "relative_to({a:?}, {b:?}) = {rel:?} -> {back:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn long_paths_work() {
+    // Deeper than MAX_PATH (260 UTF-16 units) on Windows: std adds the `\\?\`
+    // prefix itself, so every helper keeps working.
+    let tmp = TempDir::new("long");
+    let mut dir = tmp.path("");
+    for i in 0..8 {
+        dir = join(
+            &dir,
+            &format!("{i}-长长的文件夹名称-a-rather-long-folder-name-{i}"),
+        );
+    }
+    assert!(dir.encode_utf16().count() > 300, "{}", dir.len());
+    create_dirs(&dir).unwrap();
+    assert!(is_dir(&dir));
+    let file = join(&dir, "夜曲 (Live).mp3");
+    put(&file, b"abc");
+    assert!(exists(&file) && is_file(&file));
+    assert_eq!(slurp(&file), b"abc");
+    assert_eq!(file_stat(&file).map(|s| s.size), Some(3));
+    put(&file, b"abcd"); // atomic replace of an existing long path
+    assert_eq!(slurp(&file), b"abcd");
+    assert_eq!(
+        list_files(&tmp.0, true, |_| true),
+        std::slice::from_ref(&file)
+    );
+    let rel = relative_to(&file, &tmp.0).unwrap();
+    assert_eq!(join(&tmp.0, &rel), file);
+    assert!(same_path(
+        &file,
+        &format!("{dir}{SEPARATOR}.{SEPARATOR}夜曲 (Live).mp3")
+    ));
 }

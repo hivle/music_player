@@ -125,7 +125,7 @@ fn add_assigns_ids_and_hints() {
     assert_eq!(pl.name, "Default");
     assert_eq!(pl.len(), 0);
     assert!(pl.is_empty());
-    assert!(!pl.modified());
+    assert!(!pl.is_modified());
     assert_eq!(pl.index_of(1), None);
     assert_eq!(pl.index_of(0), None);
     assert!(pl.find(12345).is_none());
@@ -144,7 +144,7 @@ fn add_assigns_ids_and_hints() {
         Some(0)
     );
     assert_eq!(pl.len(), 3);
-    assert!(pl.modified());
+    assert!(pl.is_modified());
     let v1 = pl.version();
     assert!(v1 > 0);
     let a = &pl[0];
@@ -191,7 +191,7 @@ fn add_assigns_ids_and_hints() {
     assert_eq!(other.index_of(pl[0].id), None);
 
     pl.clear_modified();
-    assert!(!pl.modified());
+    assert!(!pl.is_modified());
     assert!(pl.get(6).is_some() && pl.get(7).is_none());
 }
 
@@ -350,7 +350,7 @@ fn sort_by_each_key() {
     let v = pl.version();
     pl.sort(SortKey::Path, false);
     assert_eq!(pl.version(), v);
-    assert!(pl.modified());
+    assert!(pl.is_modified());
 
     // Random keeps the same rows.
     let before = sorted(ids(&pl));
@@ -365,6 +365,52 @@ fn sort_by_each_key() {
     one.sort(SortKey::Reverse, false);
     one.sort(SortKey::Title, true);
     assert_eq!(one.version(), v);
+}
+
+#[test]
+fn sort_tolerates_nan_and_signed_zero() {
+    // Rows built by hand (the fields are public) may carry NaN times. The
+    // comparator must stay a total order: Rust's sort may panic otherwise.
+    let mut pl = Playlist::default();
+    let mut tracks = Vec::new();
+    for i in 0..64 {
+        let odd = |v: f64| match i % 4 {
+            0 => f64::NAN,
+            1 => -0.0,
+            2 => 0.0,
+            _ => v,
+        };
+        tracks.push(TrackInfo {
+            path: format!("/m/{}.mp3", i % 7),
+            title: format!("t{i:02}"),
+            duration: odd(f64::from(i % 5)),
+            cue: true,
+            start: odd(f64::from(i % 3)),
+            ..TrackInfo::default()
+        });
+    }
+    pl.add_tracks(&tracks, None);
+    for key in [SortKey::Duration, SortKey::Path, SortKey::Title] {
+        pl.sort(key, false);
+        pl.sort(key, true);
+        assert!(index_consistent(&pl));
+    }
+    // NaN sorts as 0 and the sort is stable: unknown, -0 and 0 keep the
+    // order they had.
+    let mut pl = Playlist::default();
+    let v: Vec<TrackInfo> = [f64::NAN, 2.0, -0.0, 0.0, 1.0, f64::NAN]
+        .iter()
+        .enumerate()
+        .map(|(i, &d)| TrackInfo {
+            path: "/m/same.mp3".into(),
+            title: i.to_string(),
+            duration: d,
+            ..TrackInfo::default()
+        })
+        .collect();
+    pl.add_tracks(&v, None);
+    pl.sort(SortKey::Duration, false);
+    assert_eq!(titles(&pl), "023541");
 }
 
 #[test]
@@ -682,7 +728,7 @@ fn apply_tags_and_state() {
     pl.clear_modified();
     pl.set_state(b, TrackState::Loaded);
     assert!(pl.version() > v);
-    assert!(pl.modified());
+    assert!(pl.is_modified());
 
     assert!((pl.total_duration() - (200.5 + 240.0 + 60.0 + 200.5)).abs() < 1e-9);
 
@@ -784,7 +830,7 @@ fn add_tracks_keeps_fields_and_assigns_ids() {
     assert_eq!(pl.add_tracks(&lib, Some(1)), Some(1)); // insert before "y"
     assert_eq!(titles(&pl), "xabcy");
     assert!(pl.version() > v);
-    assert!(pl.modified());
+    assert!(pl.is_modified());
     assert!(index_consistent(&pl));
     let all: BTreeSet<u64> = ids(&pl).into_iter().collect();
     assert!(!all.contains(&0));
@@ -803,7 +849,8 @@ fn add_tracks_keeps_fields_and_assigns_ids() {
     assert_eq!(pl[3].end, 60.0);
     assert_eq!(pl[1].state, TrackState::Loaded);
     assert_eq!(pl.current(), Some(pl[4].id)); // cursor follows its row
-                                              // Adding the same library tracks again gives new ids; append by default.
+
+    // Adding the same library tracks again gives new ids; append by default.
     assert_eq!(pl.add_tracks(&lib, None), Some(5));
     assert_eq!(titles(&pl), "xabcyabc");
     assert_ne!(pl[5].id, pl[1].id);

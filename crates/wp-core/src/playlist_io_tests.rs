@@ -220,7 +220,8 @@ fn m3u_windows_paths_and_urls() {
         assert_eq!(w[2].path, "D:\\x.mp3");
         assert_eq!(w[3].path, "\\\\server\\share\\y.mp3");
         assert_eq!(w[4].path, "E:\\Music\\root.mp3"); // root-relative: the list's drive
-                                                      // UNC paths survive.
+
+        // UNC paths survive.
         let u = parse_m3u(
             "\\\\nas\\music\\a\\..\\b.mp3\nsub\\c.mp3\n..\\..\\..\\x.mp3\n//nas/music/./d.mp3\n\\top.mp3\n",
             "\\\\nas\\music\\lists",
@@ -1025,4 +1026,298 @@ fn expand_paths_cue_sheet_for_two_files() {
     let names: Vec<_> = v.iter().map(|e| paths::filename(&e.path)).collect();
     assert_eq!(names, ["0 intro.mp3", "cd1.flac", "cd2.flac", "z.mp3"]);
     assert!(!v[0].cue && v[1].cue && v[2].cue && !v[3].cue);
+}
+
+// ---------------------------------------------------------------------------
+// Files written by the C++ app
+// ---------------------------------------------------------------------------
+//
+// The bytes below were produced by the C++ app's own `save_m3u8`
+// (winplayer/core/playlist_io.cpp), called the way win/app.cpp calls it:
+// `playlists/<id>.m3u8` with relative paths, built natively on Linux (LF,
+// `/`) and with MinGW, run under Wine (CRLF, `\`, drive letters). The
+// expected entries are what the C++ `load_playlist_file` read back from them
+// on each platform.
+
+/// `playlists/3.m3u8` as the Windows build wrote it (music under `D:\Music`).
+pub(crate) const CPP_PLAYLIST_WIN: &str = "#EXTM3U\r\n\
+#EXTINF:62,Ann - Inside\r\ninside.mp3\r\n\
+#EXTINF:1,Lead\r\n.\\ lead.mp3\r\n\
+#EXTINF:-1,#1 Hit\r\n#EXTALB:Alb\r\nsub\\#1 Hit.flac\r\n\
+#EXTINF:245,林 雨 - 春の歌\r\n#EXTALB:季节\r\nD:\\Music\\Lib\\春の歌.flac\r\n\
+#EXTINF:-1,Line  break\r\n#EXTALB:Al bum\r\nD:\\Music\\Lib/mixed.mp3\r\n\
+#EXTINF:210,Disc Artist - Part 2\r\n#EXTALB:Live 1999\r\n#WP-CUE:190.493333,400.013333,2\r\nD:\\Music\\Lib\\image.flac\r\n\
+#EXTINF:-1,Disc Artist - Part 3\r\n#EXTALB:Live 1999\r\n#WP-CUE:400.013333,0,3\r\nD:\\Music\\Lib\\image.flac\r\n\
+#EXTINF:0,序\r\n#EXTALB:夜曲\r\nD:\\Music\\Lib\\夜曲\\CD1\\01 序.mp3\r\n";
+
+/// The same list as the Linux build wrote it (music under `/srv/Music`).
+pub(crate) const CPP_PLAYLIST_LINUX: &str = "#EXTM3U\n\
+#EXTINF:62,Ann - Inside\ninside.mp3\n\
+#EXTINF:1,Lead\n./ lead.mp3\n\
+#EXTINF:-1,#1 Hit\n#EXTALB:Alb\nsub/#1 Hit.flac\n\
+#EXTINF:245,林 雨 - 春の歌\n#EXTALB:季节\n/srv/Music/Lib/春の歌.flac\n\
+#EXTINF:-1,Line  break\n#EXTALB:Al bum\n/srv/Music/Lib/mixed.mp3\n\
+#EXTINF:210,Disc Artist - Part 2\n#EXTALB:Live 1999\n#WP-CUE:190.493333,400.013333,2\n/srv/Music/Lib/image.flac\n\
+#EXTINF:-1,Disc Artist - Part 3\n#EXTALB:Live 1999\n#WP-CUE:400.013333,0,3\n/srv/Music/Lib/image.flac\n\
+#EXTINF:0,序\n#EXTALB:夜曲\n/srv/Music/Lib/夜曲/CD1/01 序.mp3\n";
+
+/// The hints the C++ reader found in both files, in order:
+/// (title, artist, album, duration, track_no, cue, start, end).
+#[allow(clippy::type_complexity)]
+const CPP_PLAYLIST_HINTS: [(&str, &str, &str, f64, i32, bool, f64, f64); 8] = [
+    ("Inside", "Ann", "", 62.0, 0, false, 0.0, 0.0),
+    ("Lead", "", "", 1.0, 0, false, 0.0, 0.0),
+    ("#1 Hit", "", "Alb", -1.0, 0, false, 0.0, 0.0),
+    ("春の歌", "林 雨", "季节", 245.0, 0, false, 0.0, 0.0),
+    ("Line  break", "", "Al bum", -1.0, 0, false, 0.0, 0.0),
+    (
+        "Part 2",
+        "Disc Artist",
+        "Live 1999",
+        210.0,
+        2,
+        true,
+        190.493333,
+        400.013333,
+    ),
+    (
+        "Part 3",
+        "Disc Artist",
+        "Live 1999",
+        -1.0,
+        3,
+        true,
+        400.013333,
+        0.0,
+    ),
+    ("序", "", "夜曲", -1.0, 0, false, 0.0, 0.0),
+];
+
+fn check_cpp_hints(got: &[PlaylistEntry]) {
+    assert_eq!(got.len(), CPP_PLAYLIST_HINTS.len());
+    for (e, &(title, artist, album, d, no, cue, start, end)) in got.iter().zip(&CPP_PLAYLIST_HINTS)
+    {
+        assert_eq!(
+            (e.title.as_str(), e.artist.as_str(), e.album.as_str()),
+            (title, artist, album)
+        );
+        assert_eq!((dur(e), e.track_no, e.cue), (d, no, cue), "{title}");
+        assert!(near(e.start, start) && near(e.end, end), "{title}");
+    }
+}
+
+#[test]
+fn reads_playlists_written_by_cpp_app() {
+    let tmp = TempDir::new("cpp_lists");
+    let (win_dir, lin_dir) = (J(tmp.path(), "win"), J(tmp.path(), "lin"));
+    let (win_file, lin_file) = (J(&win_dir, "3.m3u8"), J(&lin_dir, "3.m3u8"));
+    put(&win_file, CPP_PLAYLIST_WIN.as_bytes());
+    put(&lin_file, CPP_PLAYLIST_LINUX.as_bytes());
+
+    let win = load_playlist_file(&win_file).unwrap();
+    let lin = load_playlist_file(&lin_file).unwrap();
+    check_cpp_hints(&win);
+    check_cpp_hints(&lin);
+    let paths_of = |v: &[PlaylistEntry]| v.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+    let inside = |dir: &str| {
+        vec![
+            J(dir, "inside.mp3"),
+            J(dir, " lead.mp3"),
+            J(&J(dir, "sub"), "#1 Hit.flac"),
+        ]
+    };
+    if cfg!(windows) {
+        // As the C++ Windows build read them: separators normalised, the
+        // POSIX root taken as the root of the list's drive.
+        let mut want = inside(&win_dir);
+        for p in [
+            "D:\\Music\\Lib\\春の歌.flac",
+            "D:\\Music\\Lib\\mixed.mp3",
+            "D:\\Music\\Lib\\image.flac",
+            "D:\\Music\\Lib\\image.flac",
+            "D:\\Music\\Lib\\夜曲\\CD1\\01 序.mp3",
+        ] {
+            want.push(p.to_owned());
+        }
+        assert_eq!(paths_of(&win), want);
+        let drive = &lin_dir[..2];
+        let mut want = inside(&lin_dir);
+        for p in [
+            "\\srv\\Music\\Lib\\春の歌.flac",
+            "\\srv\\Music\\Lib\\mixed.mp3",
+            "\\srv\\Music\\Lib\\image.flac",
+            "\\srv\\Music\\Lib\\image.flac",
+            "\\srv\\Music\\Lib\\夜曲\\CD1\\01 序.mp3",
+        ] {
+            want.push(format!("{drive}{p}"));
+        }
+        assert_eq!(paths_of(&lin), want);
+    } else {
+        // As the C++ Linux build read them: drive paths kept as written
+        // with `/` (they show as missing), relative ones resolved.
+        let mut want = inside(&win_dir);
+        for p in [
+            "D:/Music/Lib/春の歌.flac",
+            "D:/Music/Lib/mixed.mp3",
+            "D:/Music/Lib/image.flac",
+            "D:/Music/Lib/image.flac",
+            "D:/Music/Lib/夜曲/CD1/01 序.mp3",
+        ] {
+            want.push(p.to_owned());
+        }
+        assert_eq!(paths_of(&win), want);
+        let mut want = inside(&lin_dir);
+        for p in [
+            "/srv/Music/Lib/春の歌.flac",
+            "/srv/Music/Lib/mixed.mp3",
+            "/srv/Music/Lib/image.flac",
+            "/srv/Music/Lib/image.flac",
+            "/srv/Music/Lib/夜曲/CD1/01 序.mp3",
+        ] {
+            want.push(p.to_owned());
+        }
+        assert_eq!(paths_of(&lin), want);
+    }
+}
+
+#[test]
+fn writes_playlists_like_cpp_app() {
+    // Read the native C++ file, turn it into tracks as the app does, write
+    // it back: the same bytes, except what the C++ app also changes when it
+    // reads and saves a list again: the hand-mixed separator is normalised,
+    // and a duration written as 0 (under half a second) reads as unknown.
+    let tmp = TempDir::new("cpp_write");
+    let dir = J(tmp.path(), "playlists");
+    let file = J(&dir, "3.m3u8");
+    let (src, music) = if cfg!(windows) {
+        (CPP_PLAYLIST_WIN, "D:\\Music\\Lib\\")
+    } else {
+        (CPP_PLAYLIST_LINUX, "/srv/Music/Lib/")
+    };
+    put(&file, src.as_bytes());
+    let tracks: Vec<TrackInfo> = load_playlist_file(&file)
+        .unwrap()
+        .iter()
+        .map(PlaylistEntry::to_track)
+        .collect();
+    save_m3u8(&file, &tracks, true).unwrap();
+    let want = src
+        .replace("D:\\Music\\Lib/mixed", "D:\\Music\\Lib\\mixed")
+        .replace("#EXTINF:0,", "#EXTINF:-1,");
+    assert_eq!(read_all(&file), want);
+    assert!(want.contains(&format!("{music}image.flac")));
+    // An empty list (a new playlist) is just the header.
+    save_m3u8(&file, &[], true).unwrap();
+    assert_eq!(read_all(&file), format!("#EXTM3U{NEWLINE}"));
+}
+
+/// Deterministic xorshift for the fuzz tests.
+fn next(seed: &mut u64) -> u64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    *seed
+}
+
+#[test]
+fn parsers_fuzz_never_panic() {
+    // Random playlist-like text through every parser (no file system: the
+    // cue sheet has no path), and our own M3U8 read back.
+    const PIECES: &[&str] = &[
+        "#EXTM3U\n",
+        "#EXTINF:",
+        "123",
+        "-1",
+        "12.5",
+        ",",
+        " - ",
+        "Art",
+        "\n",
+        "\r\n",
+        "\r",
+        "#EXTALB:",
+        "#EXTART:",
+        "#WP-CUE:",
+        "0.5,",
+        "10,",
+        "3",
+        "a.mp3",
+        "sub/b.flac",
+        "..\\c.mp3",
+        "C:\\M\\d.mp3",
+        "/abs/e.mp3",
+        "file:///x/%E5%91%A8.mp3",
+        "file://srv/s/z.mp3",
+        "file:/q.mp3",
+        "file://C|/s.mp3",
+        "http://h/s.mp3",
+        "\"q.mp3\"",
+        " ",
+        "\t",
+        "#",
+        "周.mp3",
+        " tvg-id=\"x,y\"",
+        "%00",
+        "%",
+        "%e4%b8",
+        "\u{FEFF}",
+        "[playlist]\n",
+        "File",
+        "Title",
+        "Length",
+        "1",
+        "999999999",
+        "=",
+        "FILE ",
+        "\"image.wav\" WAVE\n",
+        "TRACK ",
+        "01",
+        " AUDIO\n",
+        "INDEX ",
+        "01 ",
+        "00 ",
+        "03:12:37",
+        "100000000:00:00",
+        "TITLE ",
+        "PERFORMER ",
+        "REM DATE ",
+        "1999-05",
+        "\"",
+        "😀",
+        "e\u{301}",
+        "\\\\srv\\share\\x.mp3",
+    ];
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    for _ in 0..3000 {
+        let n = (next(&mut seed) % 50) as usize;
+        let text: String = (0..n)
+            .map(|_| PIECES[(next(&mut seed) % PIECES.len() as u64) as usize])
+            .collect();
+        let m3u = parse_m3u(&text, "/base/dir");
+        let _ = parse_pls(&text, "/base/dir");
+        for e in parse_cue(&text, "") {
+            assert!(e.cue && e.start >= 0.0 && (e.end == 0.0 || e.end > e.start));
+        }
+        assert!(m3u.iter().all(|e| e.duration.is_none_or(|d| d > 0.0)));
+        // Our own output reads back to the same paths and CUE ranges.
+        let tracks: Vec<TrackInfo> = m3u.iter().map(PlaylistEntry::to_track).collect();
+        let back = parse_m3u(&render_m3u8("/base/dir", &tracks, true), "/base/dir");
+        let kept: Vec<&TrackInfo> = tracks
+            .iter()
+            .filter(|t| !t.path.contains(['\r', '\n']) && trim_ws(&t.path) == t.path)
+            .collect();
+        assert_eq!(back.len(), kept.len(), "{text:?}");
+        for (t, e) in kept.iter().zip(&back) {
+            // Absolute paths come back as they were; a drive path read on
+            // Linux was kept as written and stays so.
+            assert!(
+                e.path == t.path || e.path == paths::absolute(&t.path),
+                "{text:?}: {:?} -> {:?}",
+                t.path,
+                e.path
+            );
+            assert_eq!(e.cue, t.cue);
+            assert!((e.start - t.start).abs() < 1e-6);
+        }
+    }
 }

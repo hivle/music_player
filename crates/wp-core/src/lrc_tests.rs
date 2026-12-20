@@ -1248,6 +1248,23 @@ fn to_lrc_formats() {
 }
 
 #[test]
+fn to_lrc_round_trips_huge_hour_tags() {
+    // `[h:mm:ss.xx]` with a 7-digit hour count gives more minutes than a
+    // `[mm:ss.xx]` tag may hold: written back in the hour form.
+    let src = "[199901:02:03.45]late\n[00:01.00]<00:01.00>a<199901:02:04.00>\n";
+    let l = parse_lrc(src);
+    assert_eq!(l.lines.len(), 2);
+    let text = to_lrc(&l);
+    assert!(text.contains("[199901:02:03.45]late"), "{text}");
+    let back = parse_lrc(&text);
+    assert_eq!(back.lines.len(), 2, "{text}");
+    for (a, b) in l.lines.iter().zip(&back.lines) {
+        assert_eq!(a.time, b.time);
+        assert_eq!(a.text, b.text);
+    }
+}
+
+#[test]
 fn line_at_and_progress_tolerate_hand_made_lyrics() {
     // Unsorted, NaN times, NaN ends: no panics, results in range.
     let line = |time: f64, end: f64| LyricLine {

@@ -81,7 +81,7 @@ pub fn clear(history: &mut Playlist) -> bool {
 /// `resolve`, which normally returns the library's copy of the track (so it
 /// shows full tags at once); entries it does not know become plain rows
 /// ([`PlaylistEntry::to_track`]) whose tags load later. A missing file gives
-/// an empty history. The result is not [`modified`](Playlist::modified).
+/// an empty history. The result is not [`is_modified`](Playlist::is_modified).
 ///
 /// Fails only if the file exists but cannot be read; [`empty`] then gives a
 /// history to start from.
@@ -106,7 +106,7 @@ pub fn load(
 /// Writes the history to its [`Playlist::file`] with absolute paths if it
 /// was modified, and marks it saved. Does nothing if it was not modified.
 pub fn save(history: &mut Playlist) -> Result<(), PlaylistError> {
-    if !history.modified() {
+    if !history.is_modified() {
         return Ok(());
     }
     playlist_io::save_m3u8(&history.file, history.items(), false)?;
@@ -172,7 +172,7 @@ mod tests {
         assert!(record(&mut h, &track("/m/b.mp3", "B"), HISTORY_MAX));
         assert!(record(&mut h, &track("/m/c.mp3", "C"), HISTORY_MAX));
         assert_eq!(titles(&h), ["C", "B", "A"]);
-        assert!(h.modified());
+        assert!(h.is_modified());
         let a_id = h[2].id;
         assert_ne!(a_id, 0);
 
@@ -200,7 +200,8 @@ mod tests {
         record(&mut h, &cue("/m/img.flac", 0.0, 100.0, 1), HISTORY_MAX);
         record(&mut h, &cue("/m/img.flac", 100.0, 0.0, 2), HISTORY_MAX);
         assert_eq!(h.len(), 2); // same file, different start
-                                // A start read back from history.m3u8 (microseconds) matches 1/75 s.
+
+        // A start read back from history.m3u8 (microseconds) matches 1/75 s.
         let mut t = cue("/m/img.flac", 240.0 + 37.0 / 75.0, 0.0, 3);
         record(&mut h, &t, HISTORY_MAX);
         let id = h[0].id;
@@ -260,7 +261,7 @@ mod tests {
         h.clear_modified();
         assert!(clear(&mut h));
         assert!(h.is_empty());
-        assert!(h.modified());
+        assert!(h.is_modified());
         assert!(!clear(&mut h));
         assert_eq!(h.advance(PlayMode::Sequential, false), None);
     }
@@ -274,7 +275,7 @@ mod tests {
         // No file yet: an empty, unmodified history.
         let h = load(&file, |_| None).unwrap();
         assert!(h.is_empty());
-        assert!(!h.modified());
+        assert!(!h.is_modified());
         assert_eq!(h.name, NAME);
         assert_eq!(h.file, file);
 
@@ -292,7 +293,7 @@ mod tests {
             HISTORY_MAX,
         );
         save(&mut h).unwrap();
-        assert!(!h.modified());
+        assert!(!h.is_modified());
 
         // Absolute paths, most recent first.
         let text =
@@ -320,7 +321,7 @@ mod tests {
         .unwrap();
         assert_eq!(asked.len(), 3);
         assert_eq!(loaded.len(), 3);
-        assert!(!loaded.modified());
+        assert!(!loaded.is_modified());
         assert_eq!(loaded.file, file);
         assert_eq!(loaded[0].title, "星河");
         assert_eq!(loaded[0].state, TrackState::Unloaded);
@@ -357,7 +358,7 @@ mod tests {
         let mut h = empty(&file);
         record(&mut h, &track("/m/a.mp3", "A"), HISTORY_MAX);
         assert!(save(&mut h).is_err());
-        assert!(h.modified()); // still needs saving
+        assert!(h.is_modified()); // still needs saving
 
         let mut nowhere = empty("");
         record(&mut nowhere, &track("/m/a.mp3", "A"), HISTORY_MAX);
@@ -365,5 +366,87 @@ mod tests {
             save(&mut nowhere),
             Err(PlaylistError::InvalidPath)
         ));
+    }
+
+    /// `history.m3u8` as the C++ app wrote it (`save_m3u8(.., false)`: absolute
+    /// paths), on Windows (MinGW build run under Wine) and on Linux. The
+    /// mixed separator is how that one path was handed to the writer.
+    const CPP_HISTORY_WIN: &str = "#EXTM3U\r\n\
+#EXTINF:62,Ann - Inside\r\nC:\\wpgen\\data\\playlists\\inside.mp3\r\n\
+#EXTINF:1,Lead\r\nC:\\wpgen\\data\\playlists\\ lead.mp3\r\n\
+#EXTINF:-1,#1 Hit\r\n#EXTALB:Alb\r\nC:\\wpgen\\data\\playlists\\sub\\#1 Hit.flac\r\n\
+#EXTINF:245,林 雨 - 春の歌\r\n#EXTALB:季节\r\nD:\\Music\\Lib\\春の歌.flac\r\n\
+#EXTINF:-1,Line  break\r\n#EXTALB:Al bum\r\nD:\\Music\\Lib/mixed.mp3\r\n\
+#EXTINF:210,Disc Artist - Part 2\r\n#EXTALB:Live 1999\r\n#WP-CUE:190.493333,400.013333,2\r\nD:\\Music\\Lib\\image.flac\r\n\
+#EXTINF:-1,Disc Artist - Part 3\r\n#EXTALB:Live 1999\r\n#WP-CUE:400.013333,0,3\r\nD:\\Music\\Lib\\image.flac\r\n\
+#EXTINF:0,序\r\n#EXTALB:夜曲\r\nD:\\Music\\Lib\\夜曲\\CD1\\01 序.mp3\r\n";
+
+    const CPP_HISTORY_LINUX: &str = "#EXTM3U\n\
+#EXTINF:62,Ann - Inside\n/tmp/wpgen-data/playlists/inside.mp3\n\
+#EXTINF:1,Lead\n/tmp/wpgen-data/playlists/ lead.mp3\n\
+#EXTINF:-1,#1 Hit\n#EXTALB:Alb\n/tmp/wpgen-data/playlists/sub/#1 Hit.flac\n\
+#EXTINF:245,林 雨 - 春の歌\n#EXTALB:季节\n/srv/Music/Lib/春の歌.flac\n\
+#EXTINF:-1,Line  break\n#EXTALB:Al bum\n/srv/Music/Lib/mixed.mp3\n\
+#EXTINF:210,Disc Artist - Part 2\n#EXTALB:Live 1999\n#WP-CUE:190.493333,400.013333,2\n/srv/Music/Lib/image.flac\n\
+#EXTINF:-1,Disc Artist - Part 3\n#EXTALB:Live 1999\n#WP-CUE:400.013333,0,3\n/srv/Music/Lib/image.flac\n\
+#EXTINF:0,序\n#EXTALB:夜曲\n/srv/Music/Lib/夜曲/CD1/01 序.mp3\n";
+
+    #[test]
+    fn reads_and_writes_cpp_app_history() {
+        let tmp = TempDir::new("cpp");
+        let file = file_in(&tmp.0);
+        let (src, image) = if cfg!(windows) {
+            (CPP_HISTORY_WIN, "D:\\Music\\Lib\\image.flac")
+        } else {
+            (CPP_HISTORY_LINUX, "/srv/Music/Lib/image.flac")
+        };
+        paths::write_file_atomic(&file, src.as_bytes()).unwrap();
+        let mut h = load(&file, |_| None).unwrap();
+        assert_eq!(h.len(), 8);
+        assert!(!h.is_modified());
+        assert_eq!(
+            titles(&h),
+            [
+                "Inside",
+                "Lead",
+                "#1 Hit",
+                "春の歌",
+                "Line  break",
+                "Part 2",
+                "Part 3",
+                "序"
+            ]
+        );
+        assert_eq!((h[3].artist.as_str(), h[3].duration), ("林 雨", 245.0));
+        assert_eq!(h[4].path, paths::absolute(&h[4].path)); // normalised
+        assert!(h[5].cue && h[6].cue);
+        assert_eq!((h[5].track_no, h[5].end), (2, 400.013333));
+
+        // Saving it again gives the C++ bytes back (but for what the C++ app
+        // also changes on a re-save: the mixed separator, a 0 s duration).
+        playlist_io::save_m3u8(&file, h.items(), false).unwrap();
+        let want = src
+            .replace("D:\\Music\\Lib/mixed", "D:\\Music\\Lib\\mixed")
+            .replace("#EXTINF:0,", "#EXTINF:-1,");
+        let got = paths::read_file(&file, paths::DEFAULT_READ_LIMIT).unwrap();
+        assert_eq!(String::from_utf8(got).unwrap(), want);
+
+        // The library's copy of CUE track 2 (start in 1/75 s, not the
+        // microseconds of the file) is the same history row.
+        let part2 = TrackInfo {
+            path: image.to_owned(),
+            cue: true,
+            start: 190.0 + 37.0 / 75.0,
+            end: 400.0 + 1.0 / 75.0,
+            track_no: 2,
+            ..TrackInfo::default()
+        };
+        let id = h[5].id;
+        assert!(record(&mut h, &part2, HISTORY_MAX));
+        assert_eq!((h.len(), h[0].id), (8, id));
+        save(&mut h).unwrap();
+        let again = load(&file, |_| None).unwrap();
+        assert_eq!(again[0].title, "Part 2");
+        assert_eq!(again.len(), 8);
     }
 }

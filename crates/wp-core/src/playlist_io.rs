@@ -71,6 +71,9 @@ pub struct PlaylistEntry {
     pub duration: Option<f64>,
     /// CUE track number, 0 = unknown.
     pub track_no: i32,
+    /// Year from a CUE sheet's `REM DATE` (the track's own, else the
+    /// disc's), 0 = unknown.
+    pub year: i32,
     /// CUE sheet sub-track: plays `[start, end)` seconds of `path`.
     pub cue: bool,
     /// CUE start in seconds.
@@ -99,6 +102,7 @@ impl PlaylistEntry {
             artist: self.artist.clone(),
             album: self.album.clone(),
             track_no: self.track_no.max(0),
+            year: self.year.max(0),
             cue: self.cue,
             ..TrackInfo::default()
         };
@@ -687,6 +691,23 @@ fn cue_string(args: &str) -> String {
     text::trim(args).to_owned()
 }
 
+/// The year of a `REM DATE 1998` line (also `"1998"`, `1998-05-12`,
+/// `1998/05`): its leading four digits, if they are a year in 1..=9999.
+/// `args` is what follows `REM`.
+fn cue_rem_date(args: &str) -> Option<i32> {
+    let sp = args.find([' ', '\t'])?;
+    let (key, value) = (&args[..sp], &args[sp..]);
+    if !key.eq_ignore_ascii_case("DATE") {
+        return None;
+    }
+    let value = cue_string(value);
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    if digits != 4 {
+        return None;
+    }
+    value[..4].parse().ok().filter(|&y| y > 0)
+}
+
 /// FILE argument: `"name with spaces.flac" WAVE`, or `name.flac WAVE`.
 fn cue_file_name(args: &str) -> &str {
     let args = trim_ws(args);
@@ -864,6 +885,7 @@ pub fn parse_cue(text: &str, cue_path: &str) -> Vec<PlaylistEntry> {
         audio: bool,
         title: String,
         performer: String,
+        year: i32,
         index0: Option<f64>,
         index1: Option<f64>,
         /// FILE current at the TRACK line.
@@ -874,6 +896,7 @@ pub fn parse_cue(text: &str, cue_path: &str) -> Vec<PlaylistEntry> {
     let mut files: Vec<&str> = Vec::new();
     let mut tracks: Vec<Track> = Vec::new();
     let (mut album, mut disc_performer) = (String::new(), String::new());
+    let mut disc_year = 0;
 
     for line in lines(text) {
         let (cmd, args) = match line.find([' ', '\t']) {
@@ -904,6 +927,13 @@ pub fn parse_cue(text: &str, cue_path: &str) -> Vec<PlaylistEntry> {
                 Some(t) => t.performer = cue_string(args),
                 None => disc_performer = cue_string(args),
             }
+        } else if cmd.eq_ignore_ascii_case("REM") {
+            if let Some(year) = cue_rem_date(args) {
+                match tracks.last_mut() {
+                    Some(t) => t.year = year,
+                    None => disc_year = year,
+                }
+            }
         } else if cmd.eq_ignore_ascii_case("INDEX") {
             let Some(cur) = tracks.last_mut() else {
                 continue;
@@ -922,7 +952,7 @@ pub fn parse_cue(text: &str, cue_path: &str) -> Vec<PlaylistEntry> {
                 cur.index0 = Some(t);
             }
         }
-        // REM, FLAGS, ISRC, CATALOG, PREGAP, POSTGAP, SONGWRITER: ignored.
+        // Other REM lines, FLAGS, ISRC, CATALOG, PREGAP, POSTGAP, SONGWRITER: ignored.
     }
 
     // Usable tracks: a start (INDEX 01, else INDEX 00) inside a FILE.
@@ -998,6 +1028,11 @@ pub fn parse_cue(text: &str, cue_path: &str) -> Vec<PlaylistEntry> {
             album: album.clone(),
             duration: (end > 0.0).then_some(end - u.start),
             track_no: u.track.number,
+            year: if u.track.year > 0 {
+                u.track.year
+            } else {
+                disc_year
+            },
             cue: true,
             start: u.start,
             end,

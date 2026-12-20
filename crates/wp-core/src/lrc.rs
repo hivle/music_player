@@ -45,6 +45,11 @@ const LAST_LINE_HOLD: f64 = 5.0;
 const SECONDS_PER_CELL: f64 = 0.25;
 /// ... plus this much per line or word.
 const BASE_SECONDS: f64 = 0.5;
+/// A time tag's first number has at most 7 digits: minutes in `[mm:ss.xx]`,
+/// hours in `[h:mm:ss.xx]`. [`to_lrc`] writes larger minute counts in the
+/// hour form.
+const MAX_TAG_DIGITS: usize = 7;
+const MAX_TAG_MINUTES: i64 = 10_000_000;
 /// Longest key of an ID tag such as `[offset:]`.
 const MAX_META_KEY: usize = 20;
 /// Joins a third and later line with one timestamp to the translation.
@@ -310,7 +315,7 @@ fn parse_time(s: &str) -> Option<i64> {
     if negative {
         i += 1;
     }
-    let a = read_number(s, &mut i, 7)?;
+    let a = read_number(s, &mut i, MAX_TAG_DIGITS)?;
     if s.get(i) != Some(&b':') {
         return None;
     }
@@ -840,11 +845,19 @@ pub fn load_lyrics_file(path: &str) -> Result<Lyrics, LyricsError> {
 fn append_time_tag(out: &mut String, ms: i64, open: char, close: char) {
     let ms = ms.max(0);
     let (m, s, f) = (ms / 60_000, (ms / 1000) % 60, ms % 1000);
+    out.push(open);
     // Writing to a String cannot fail.
-    let _ = if f % 10 == 0 {
-        write!(out, "{open}{m:02}:{s:02}.{:02}{close}", f / 10)
+    let _ = if m < MAX_TAG_MINUTES {
+        write!(out, "{m:02}:{s:02}")
     } else {
-        write!(out, "{open}{m:02}:{s:02}.{f:03}{close}")
+        // More minutes than a tag may hold (an `[h:mm:ss.xx]` tag with a
+        // huge hour count was read): write that form back.
+        write!(out, "{}:{:02}:{s:02}", m / 60, m % 60)
+    };
+    let _ = if f % 10 == 0 {
+        write!(out, ".{:02}{close}", f / 10)
+    } else {
+        write!(out, ".{f:03}{close}")
     };
 }
 

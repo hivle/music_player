@@ -356,13 +356,19 @@ impl SymphoniaDecoder {
         let container = format.format_info().format;
         // An MP3 without a Xing / Info / VBRI header has no gapless data and
         // only an estimated length, at which symphonia would also cut the
-        // stream: count its frames instead and let it play to the end.
-        let mp3_frames = if params.codec == CODEC_ID_MP3 && track.delay.is_none() {
+        // stream: count its frames instead and let it play to the end. A
+        // Xing / Info header without a frame count leaves the length unknown:
+        // count the frames too (and keep its LAME delay and padding, if any).
+        let mp3_frames = if params.codec == CODEC_ID_MP3
+            && (track.delay.is_none() || track.num_frames.is_none())
+        {
             mp3_scan(path)
         } else {
             None
         };
-        let gapless = mp3_frames.is_none();
+        // Without delay information symphonia trims nothing anyway; turning
+        // gapless off also stops it from cutting at an estimated length.
+        let gapless = mp3_frames.is_none() || track.delay.is_some();
         let decoder = Self::make_decoder(&track, gapless)?;
         let codec = match params.codec {
             CODEC_ID_MP3 => "MP3",
@@ -428,7 +434,8 @@ impl SymphoniaDecoder {
             .map(|n| d.scale.dur_to_frames(n))
             .unwrap_or(0);
         if let Some(frames) = mp3_frames {
-            length = frames;
+            let trim = u64::from(track.delay.unwrap_or(0)) + u64::from(track.padding.unwrap_or(0));
+            length = frames.saturating_sub(trim);
         }
         if container == FORMAT_ID_ISOMP4 {
             // symphonia ignores MP4 edit lists and iTunSMPB: trim here.
@@ -823,16 +830,76 @@ impl MpegHeader {
         self.version == o.version && self.layer == o.layer && self.sample_rate == o.sample_rate
     }
 
-    /// Offset of a Xing / Info tag inside this frame (after the side info).
-    fn xing_offset(&self, crc: bool) -> usize {
-        let side = match (self.version == 3, self.mono) {
+    /// Bytes of Layer III side information after the header (and CRC).
+    fn side_info_len(&self) -> usize {
+        match (self.version == 3, self.mono) {
             (true, true) => 17,
             (true, false) => 32,
             (false, true) => 9,
             (false, false) => 17,
-        };
-        4 + side + if crc { 2 } else { 0 }
+        }
     }
+}
+
+/// What the first MPEG frame of a stream is, as symphonia sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mp3Tag {
+    /// Audio: symphonia decodes it and only estimates the length.
+    Audio,
+    /// A Xing / Info or VBRI header with a frame count: the length is exact.
+    Counted,
+    /// A Xing / Info header without a frame count: skipped by symphonia,
+    /// which then does not know the length.
+    Uncounted,
+}
+
+/// Classifies the first frame (`frame` starts at its header) exactly as
+/// symphonia's MP3 reader does, so the frame scan and the decoder agree on
+/// where the audio starts: Layer III only, the tag right after the side
+/// information (symphonia does not shift it for a CRC), the side information
+/// all zero, and every field the flags announce present.
+fn mp3_tag(frame: &[u8], h: &MpegHeader) -> Mp3Tag {
+    if h.layer != 1 {
+        return Mp3Tag::Audio;
+    }
+    let crc = frame.get(1).is_some_and(|b| b & 1 == 0);
+    let header_size = if crc { 6 } else { 4 };
+    let zeroed = |end: usize| {
+        frame
+            .get(header_size..end)
+            .is_some_and(|s| s.iter().all(|&b| b == 0))
+    };
+    let at = 4 + h.side_info_len();
+    if frame
+        .get(at..at + 4)
+        .is_some_and(|id| id == b"Xing" || id == b"Info")
+        && zeroed(at)
+    {
+        let Some(flags) = be_u32(frame, at + 4) else {
+            return Mp3Tag::Audio;
+        };
+        let fields = [(1, 4), (2, 4), (4, 100), (8, 4)]
+            .iter()
+            .filter(|(bit, _)| flags & bit != 0)
+            .map(|(_, len)| len)
+            .sum::<usize>();
+        return if at + 8 + fields > frame.len() {
+            Mp3Tag::Audio // truncated: symphonia ignores the tag
+        } else if flags & 1 != 0 {
+            Mp3Tag::Counted
+        } else {
+            Mp3Tag::Uncounted
+        };
+    }
+    const VBRI_AT: usize = 4 + 32;
+    if frame.get(VBRI_AT..VBRI_AT + 4) == Some(b"VBRI".as_slice())
+        && frame.len() >= VBRI_AT + 26
+        && zeroed(VBRI_AT)
+        && frame.get(VBRI_AT + 4..VBRI_AT + 6) == Some([0u8, 1].as_slice())
+    {
+        return Mp3Tag::Counted;
+    }
+    Mp3Tag::Audio
 }
 
 /// Bytes of ID3v2 tags at the start of the file (there may be several).
@@ -878,10 +945,12 @@ fn find_frame(buf: &[u8]) -> Option<(usize, MpegHeader)> {
 }
 
 /// Counts the PCM frames of an MP3 by walking its frame headers (reading
-/// four bytes per frame). Returns `None` if the first frame carries a
-/// Xing / Info / VBRI header (symphonia then knows the exact length) or the
-/// file is not MPEG audio. Damage is skipped by resynchronising on the next
-/// good frame; trailing ID3v1 / APE / Lyrics3 tags end the count.
+/// four bytes per frame). Returns `None` if the first frame is a Xing /
+/// Info / VBRI header with a frame count (symphonia then knows the exact
+/// length) or the file is not MPEG audio. A Xing / Info header without a
+/// count is not audio and is not counted. Damage is skipped by
+/// resynchronising on the next good frame; trailing ID3v1 / APE / Lyrics3
+/// tags end the count.
 fn mp3_scan(path: &Path) -> Option<u64> {
     let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
@@ -891,17 +960,13 @@ fn mp3_scan(path: &Path) -> Option<u64> {
     f.seek(SeekFrom::Start(start)).ok()?;
     let n = read_full(&mut f, &mut window).ok()?;
     let (first_at, first) = find_frame(&window[..n])?;
-    let frame = &window[first_at..n];
-    let crc = frame.get(1).is_some_and(|b| b & 1 == 0);
-    let x = first.xing_offset(crc);
-    if frame
-        .get(x..x + 4)
-        .is_some_and(|t| t == b"Xing" || t == b"Info")
-        || frame.get(36..40).is_some_and(|t| t == b"VBRI")
-    {
-        return None;
-    }
+    let frame_end = n.min(first_at + first.size as usize);
     let mut pos = start + first_at as u64;
+    match mp3_tag(&window[first_at..frame_end], &first) {
+        Mp3Tag::Counted => return None,
+        Mp3Tag::Uncounted => pos += u64::from(first.size),
+        Mp3Tag::Audio => {}
+    }
     let mut total = 0u64;
     f.seek(SeekFrom::Start(pos)).ok()?;
     let mut hdr = [0u8; 4];

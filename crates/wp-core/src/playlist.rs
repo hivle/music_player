@@ -517,9 +517,13 @@ impl SortKeys {
     }
 }
 
-/// `<` / `>` / otherwise equal (NaN ties), like the C++ comparator.
+/// `<` / `>` / otherwise equal, like the C++ comparator, but a total order:
+/// NaN sorts as 0 (unknown), so `sort_by` never sees an inconsistent
+/// comparison (it may panic on one) and stays stable for `-0.0` / `0.0`.
 fn cmp_f64(a: f64, b: f64) -> Ordering {
-    a.partial_cmp(&b).unwrap_or(Ordering::Equal)
+    // `+ 0.0` turns -0.0 into +0.0.
+    let norm = |v: f64| if v.is_nan() { 0.0 } else { v + 0.0 };
+    norm(a).total_cmp(&norm(b))
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,7 +1184,7 @@ impl Playlist {
 
     /// True if the list changed since [`clear_modified`](Playlist::clear_modified)
     /// (it needs saving).
-    pub fn modified(&self) -> bool {
+    pub fn is_modified(&self) -> bool {
         self.modified
     }
 

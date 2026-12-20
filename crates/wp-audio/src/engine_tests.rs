@@ -138,7 +138,7 @@ fn trk(id: u64, path: &str) -> EngineTrack {
 
 /// Files named `*.wpfake` hold `key=value` words: `rate`, `ch`, `frames`,
 /// `base` (index offset), `delay` (ms spent in open), `seek` (0 = cannot
-/// seek), `len` (0 = length unknown). They decode to index-encoded audio
+/// seek), `len` (0 = length unknown), `rdelay` (µs spent in every read). They decode to index-encoded audio
 /// like `index_file` (mono: the index channel only).
 struct FakeDecoder {
     info: DecoderInfo,
@@ -146,6 +146,8 @@ struct FakeDecoder {
     base: u64,
     pos: u64,
     seekable: bool,
+    /// Microseconds spent in every `read`.
+    read_delay: u64,
 }
 
 impl Decoder for FakeDecoder {
@@ -154,6 +156,9 @@ impl Decoder for FakeDecoder {
     }
 
     fn read(&mut self, out: &mut [f32]) -> usize {
+        if self.read_delay > 0 {
+            thread::sleep(Duration::from_micros(self.read_delay));
+        }
         let ch = self.info.channels as usize;
         let n = ((out.len() / ch) as u64).min(self.frames - self.pos) as usize;
         for (i, f) in out[..n * ch].chunks_exact_mut(ch).enumerate() {
@@ -209,6 +214,7 @@ fn fake_factory(path: &Path) -> Result<Box<dyn Decoder>, DecodeError> {
         base: get("base", 0),
         pos: 0,
         seekable: get("seek", 1) != 0,
+        read_delay: get("rdelay", 0),
     }))
 }
 
@@ -244,11 +250,16 @@ struct NullCtl {
     fail_start: AtomicBool,
     /// Simulate a lost device at the next period.
     lose: AtomicBool,
+    /// Stop calling `render` (a stream that stopped signalling), without
+    /// reporting anything, until stopped.
+    hang: AtomicBool,
     opens: AtomicU32,
     closes: AtomicU32,
     starts: AtomicU32,
     stops: AtomicU32,
     renders: AtomicU64,
+    /// Largest absolute sample of the latest period (f32 bits).
+    peak: AtomicU32,
     events: Mutex<Option<DeviceEvents>>,
 }
 
@@ -257,6 +268,10 @@ impl NullCtl {
         let c = NullCtl::default();
         c.rate.store(rate, Ordering::SeqCst);
         Arc::new(c)
+    }
+
+    fn peak(&self) -> f32 {
+        f32::from_bits(self.peak.load(Ordering::SeqCst))
     }
 
     /// The system default device changes to one running at `rate`.
@@ -324,8 +339,9 @@ impl Output for NullOutput {
                 let t0 = Instant::now();
                 let mut n = 0u32;
                 while !thread_stop.load(Ordering::SeqCst) {
-                    if ctl.lose.swap(false, Ordering::SeqCst) {
-                        if let Some(e) = events.as_ref() {
+                    let lose = ctl.lose.swap(false, Ordering::SeqCst);
+                    if lose || ctl.hang.swap(false, Ordering::SeqCst) {
+                        if let Some(e) = events.as_ref().filter(|_| lose) {
                             e.device_lost("device unplugged (simulated)");
                         }
                         while !thread_stop.load(Ordering::SeqCst) {
@@ -334,6 +350,8 @@ impl Output for NullOutput {
                         break;
                     }
                     renderer.render(&mut buf);
+                    let peak = buf.iter().fold(0f32, |m, x| m.max(x.abs()));
+                    ctl.peak.store(peak.to_bits(), Ordering::SeqCst);
                     ctl.renders.fetch_add(1, Ordering::Relaxed);
                     n += 1;
                     let next = t0 + period * n;
@@ -814,12 +832,26 @@ fn rapid_play_calls_only_start_the_last_track() {
     let h = Harness::new();
     h.eng.play(trk(1, &a), 0.0);
     h.eng.play(trk(2, &b), 0.0);
-    h.eng.seek(0.25); // folded into the pending play of B
+    h.eng.seek(0.25); // folded into the pending play of B (or applied to B)
     let v = h.out(4800);
     h.settle();
-    assert_eq!(h.started(1), 0);
-    assert_eq!(h.started(2), 1);
+    // Nothing of A is heard. (Usually A never starts at all; but if this
+    // thread is descheduled between the two calls, the decode thread
+    // handles the first play() alone and, with the device not running yet,
+    // makes A current at once, as the C++ engine does. Then A's
+    // TrackStarted comes first and B's follows.)
+    assert!((0..4800).all(|k| idx(&v, k) < 0 || idx(&v, k) >= 300_000));
     assert_eq!(idx(&v, 1000), 300_000 + 12_000 + 1000);
+    assert_eq!(h.started(2), 1);
+    let order: Vec<u64> = h
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            EngineEvent::TrackStarted { id } => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert!(order == [2] || order == [1, 2], "{order:?}");
     // Switching while playing: the old track fades, the new one starts.
     h.eng.play(trk(3, &a), 0.0);
     let w = h.out(4800);
@@ -1290,6 +1322,28 @@ fn mp3_through_the_engine_is_gapless_and_resampled() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn offline_rendering_does_not_depend_on_when_play_arrives() {
+    // play() right after new(): the decode thread may still be in its first
+    // loop iteration. Whatever the interleaving, once settled the track is
+    // audible (the device starts only after the command is handled).
+    let dir = TempDir::new("play_timing");
+    let f = index_file(&dir, "f.wav", 4800, 0, RATE);
+    for round in 0..150 {
+        let h = Harness::new();
+        if round % 3 == 1 {
+            thread::yield_now();
+        }
+        h.eng.play(trk(1, &f), 0.0);
+        h.settle();
+        assert_eq!(h.started(1), 1, "round {round}");
+        assert_eq!(h.eng.current_id(), 1, "round {round}");
+        assert!(near(h.eng.duration(), 0.1, 1e-9), "round {round}");
+        let v = h.out(100);
+        assert_eq!(idx(&v, 99), 99, "round {round}");
+    }
+}
+
+#[test]
 fn engine_types_are_thread_safe() {
     fn send_sync<T: Send + Sync>() {}
     fn send<T: Send>() {}
@@ -1523,6 +1577,9 @@ fn drop_while_playing_in_real_time_at_any_moment() {
         if i % 4 == 2 {
             h.eng.pause();
         }
+        if i % 5 == 3 {
+            ctl.change_default(44_100); // drop during the reopen
+        }
         let t0 = Instant::now();
         drop(h);
         assert!(
@@ -1736,9 +1793,11 @@ fn device_change_racing_a_track_switch_starts_the_new_track_at_its_offset() {
         h.eng.play(trk(id, &b), 0.25);
         thread::sleep(Duration::from_millis(gap_ms));
         ctl.change_default(if round % 2 == 0 { 44_100 } else { 96_000 });
-        let ok = h.wait_until(Duration::from_secs(2), |h| h.started(id) == 1);
-        if !ok { eprintln!("DBG round {round}: {:?} state {:?} pos {} id {}", h.events(), h.eng.state(), h.eng.position(), h.eng.current_id()); }
-        assert!(ok);
+        assert!(
+            h.wait_until(Duration::from_secs(2), |h| h.started(id) == 1),
+            "round {round}: {:?}",
+            h.events()
+        );
         assert!(h.wait_until(Duration::from_secs(2), |_| ctl
             .starts
             .load(Ordering::SeqCst)
@@ -1746,10 +1805,143 @@ fn device_change_racing_a_track_switch_starts_the_new_track_at_its_offset() {
         thread::sleep(Duration::from_millis(30));
         let p = h.eng.position();
         assert_eq!(h.eng.current_id(), id, "round {round}");
-        assert!(p >= 0.25 && p < 0.25 + 0.5, "round {round}: position {p}");
+        assert!((0.25..0.75).contains(&p), "round {round}: position {p}");
         assert_eq!(h.started(id), 1, "round {round}");
         assert_eq!(h.device_errors(), 0);
     }
+}
+
+#[test]
+fn device_change_racing_a_seek_continues_at_the_seek_target() {
+    let dir = TempDir::new("change_racing_seek");
+    let a = index_file(&dir, "a.wav", 3 * RATE, 0, RATE);
+    for (round, gap_ms) in [0u64, 1, 4, 12].into_iter().enumerate() {
+        let ctl = NullCtl::new(RATE);
+        let h = Harness::with_output(NullOutput::new(Arc::clone(&ctl)));
+        h.eng.play(trk(1, &a), 0.0);
+        assert!(h.wait_until(Duration::from_secs(2), |h| h.eng.position() > 0.1));
+        h.eng.seek(1.5);
+        thread::sleep(Duration::from_millis(gap_ms));
+        ctl.change_default(if round % 2 == 0 { 44_100 } else { 96_000 });
+        // Plays on from the seek target at the new rate (a seek handled
+        // in the generation before the reopen would be discarded: silence,
+        // position stuck at 1.5).
+        assert!(
+            h.wait_until(Duration::from_secs(2), |h| h.eng.position() > 1.56),
+            "round {round}: position {}",
+            h.eng.position()
+        );
+        let p = h.eng.position();
+        assert!(p < 1.5 + 0.5, "round {round}: position {p}");
+        assert_eq!(ctl.starts.load(Ordering::SeqCst), 2, "round {round}");
+        assert_eq!(h.started(1), 1, "round {round}"); // a seek is not a new track
+        assert_eq!(h.device_errors(), 0);
+    }
+}
+
+#[test]
+fn volume_ramp_cut_by_a_device_change_ends_at_its_target() {
+    let dir = TempDir::new("ramp_device_change");
+    let f = const_file(&dir, "c.wav", 3 * RATE as usize, 0.5);
+    let ctl = NullCtl::new(RATE);
+    let h = Harness::with_output(NullOutput::new(Arc::clone(&ctl)));
+    h.eng.play(trk(1, &f), 0.0);
+    assert!(h.wait_until(Duration::from_secs(2), |h| h.eng.position() > 0.1));
+    assert!(near(f64::from(ctl.peak()), 0.5, 1e-6));
+    // The 20 ms ramp starts while the device fades out for the reopen.
+    ctl.change_default(44_100);
+    h.eng.set_volume(0.5); // gain 0.125
+    assert!(h.wait_until(Duration::from_secs(2), |_| ctl
+        .starts
+        .load(Ordering::SeqCst)
+        == 2));
+    let p = h.eng.position();
+    assert!(h.wait_until(Duration::from_secs(2), |h| h.eng.position() > p + 0.1));
+    let peak = f64::from(ctl.peak());
+    assert!(near(peak, 0.0625, 1e-3), "gain stuck: peak {peak}");
+}
+
+#[test]
+fn seek_right_after_playing_a_broken_file_does_not_retry_it() {
+    let dir = TempDir::new("seek_after_broken");
+    let bad = dir.path("bad.mp3");
+    std::fs::write(&bad, b"not audio at all").unwrap();
+    let good = index_file(&dir, "good.wav", RATE, 0, RATE);
+    let other = index_file(&dir, "other.wav", RATE, 500_000, RATE);
+    let h = Harness::new();
+    h.enqueue(trk(1, &bad));
+    h.enqueue(trk(2, &good));
+    h.eng.play(trk(9, &other), 0.0);
+    h.out(2400);
+    h.eng.play(trk(1, &bad), 0.0);
+    h.settle(); // 1 failed; 2 is decoded behind 9's fade-out, not audible
+    assert_eq!(h.failed(1), 1);
+    assert_eq!(h.started(2), 0);
+    // The seek applies to the track play() is about to start: the
+    // successor. The broken file is not opened (and reported) again.
+    h.eng.seek(0.25);
+    let v = h.out(2400);
+    h.settle();
+    let first = (0..2400).map(|k| idx(&v, k)).find(|&i| i < 500_000);
+    assert_eq!(first, Some(12_000));
+    assert_eq!(h.failed(1), 1);
+    assert_eq!(h.started(2), 1);
+    assert_eq!(h.eng.current_id(), 2);
+    assert_eq!(lock(&h.st).next_calls, vec![1]);
+}
+
+#[test]
+fn seek_after_a_play_that_found_nothing_to_play_finishes_once() {
+    let dir = TempDir::new("seek_after_nothing");
+    let missing = dir.path("missing.flac");
+    let other = index_file(&dir, "other.wav", RATE, 0, RATE);
+    let h = Harness::new();
+    h.eng.play(trk(9, &other), 0.0);
+    h.out(2400);
+    h.eng.play(trk(1, &missing), 0.0);
+    h.settle(); // failed; the end of the stream is not rendered yet
+    assert_eq!(h.failed(1), 1);
+    assert_eq!(h.eng.state(), PlayState::Playing);
+    h.eng.seek(0.5);
+    h.render_to_end(1000, RATE as usize);
+    assert_eq!(h.failed(1), 1);
+    assert_eq!(h.finished(), 1);
+    assert_eq!(h.eng.state(), PlayState::Stopped);
+}
+
+#[test]
+fn unplug_reopens_once_and_stale_notifications_are_ignored() {
+    let dir = TempDir::new("unplug");
+    let f = index_file(&dir, "f.wav", 2 * RATE, 0, RATE);
+    let ctl = NullCtl::new(RATE);
+    let h = Harness::with_output(NullOutput::new(Arc::clone(&ctl)));
+    h.eng.play(trk(1, &f), 0.0);
+    assert!(h.wait_until(Duration::from_secs(2), |h| h.eng.position() > 0.1));
+    // Unplugging the device in use: Windows reports a new default device
+    // and the stream fails, at about the same time. One reopen handles
+    // both. (If the decode thread reopens before the loss is reported, the
+    // loss is about the replaced device and is ignored: no DeviceError.)
+    let first = lock(&ctl.events).clone().expect("open");
+    first.default_device_changed();
+    first.device_lost("unplugged (simulated)");
+    assert!(h.wait_until(Duration::from_secs(2), |_| ctl
+        .starts
+        .load(Ordering::SeqCst)
+        == 2));
+    thread::sleep(Duration::from_millis(50));
+    let errors = h.device_errors();
+    assert!(errors <= 1, "{errors}");
+    assert_eq!(ctl.opens.load(Ordering::SeqCst), 2);
+    // Late notifications about the replaced device change nothing.
+    first.device_lost("late (simulated)");
+    first.default_device_changed();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(h.device_errors(), errors);
+    assert_eq!(ctl.opens.load(Ordering::SeqCst), 2);
+    assert_eq!(h.eng.state(), PlayState::Playing);
+    let p = h.eng.position();
+    assert!(h.wait_until(Duration::from_secs(2), |h| h.eng.position() > p + 0.05));
+    assert_eq!(h.started(1), 1);
 }
 
 #[test]
@@ -1798,6 +1990,40 @@ fn non_seekable_decoder_reads_forward() {
     ));
 }
 
+/// A decoder that cannot seek is reopened and read forward to the target,
+/// which can take long (a long file, a slow decoder). A newer command
+/// interrupts it at once instead of waiting for the read to finish.
+#[test]
+fn a_new_command_interrupts_reading_forward_to_a_seek_target() {
+    let dir = TempDir::new("interrupt_read_forward");
+    // 10 minutes, not seekable, 2 ms per read of 4096 frames: reading
+    // forward to 9 minutes takes about 13 s.
+    let slow = fake_file(&dir, "slow_noseek", "frames=28800000 seek=0 rdelay=2000");
+    let good = index_file(&dir, "good.wav", RATE, 100_000, RATE);
+    let h = Harness::new();
+    h.eng.play(trk(1, &slow), 0.0);
+    h.out(1000);
+    h.eng.seek(540.0);
+    thread::sleep(Duration::from_millis(50)); // the decode thread reads forward
+    let t0 = Instant::now();
+    h.eng.play(trk(2, &good), 0.0);
+    let v = h.out(2400);
+    let took = t0.elapsed();
+    assert!(
+        took < Duration::from_secs(2),
+        "the new track waited {took:?}"
+    );
+    // The old track fades out (10 ms), then the new one starts at its
+    // beginning.
+    let first = (0..2400).find(|&k| idx(&v, k) >= 100_000).unwrap();
+    assert!(first <= 600, "{first}");
+    assert_eq!(idx(&v, first), 100_000);
+    assert_eq!(idx(&v, 2399), 100_000 + (2399 - first) as i64);
+    h.settle();
+    assert_eq!(h.eng.current_id(), 2);
+    assert_eq!(h.failed(1), 0); // interrupted, not broken
+}
+
 #[test]
 fn cue_end_applies_when_the_length_is_unknown() {
     let dir = TempDir::new("unknown_length");
@@ -1829,6 +2055,256 @@ fn unicode_paths_play() {
         (0..out.len() / 2).filter(|&k| idx(&out, k) >= 0).count(),
         4800
     );
+}
+
+/// Float PCM files carry raw IEEE samples: a damaged one (or a buggy
+/// encoder) can hold NaN, infinities or absurd values. None of it may reach
+/// the output (NaN in a float stream can break the system mixer's filters
+/// until the stream restarts) or poison the resampler, whose state is kept
+/// across a gapless transition: the next track plays clean.
+#[test]
+fn non_finite_and_huge_samples_never_reach_the_output() {
+    let dir = TempDir::new("nan_samples");
+    let rate = 44_100u32;
+    let mut bad = Vec::new();
+    for i in 0..rate / 2 {
+        let v = match i % 1000 {
+            100 => f32::NAN,
+            200 => f32::INFINITY,
+            300 => f32::NEG_INFINITY,
+            400 => 1e30,
+            500 => -3e38,
+            _ => 0.25 * (i as f32 * 0.05).sin(),
+        };
+        bad.extend_from_slice(&[v, v]);
+    }
+    let a = dir.path("bad_float.wav");
+    write_wav(&a, rate, 2, &bad);
+    let b = sine_file(&dir, "clean.wav", rate, 2, 1000.0, 0.5, 0.5);
+    let h = Harness::new();
+    h.enqueue(trk(1, &a));
+    h.enqueue(trk(2, &b));
+    h.eng.play(trk(1, &a), 0.0);
+    let all = h.render_to_end(1000, 4 * RATE as usize);
+    assert_eq!(h.started(2), 1);
+    let worst = all.iter().fold(
+        0f32,
+        |m, v| if v.is_nan() { f32::NAN } else { m.max(v.abs()) },
+    );
+    assert!(worst.is_finite() && worst <= 8.0, "worst sample {worst}");
+    // B (from output frame 24000 on) is a clean 1 kHz sine.
+    let mut err = 0f64;
+    for k in 24_000 + 2400..47_000 {
+        let t = (k - 24_000) as f64 / 48_000.0;
+        let ideal = 0.5 * (2.0 * std::f64::consts::PI * 1000.0 * t).sin();
+        err = err.max((f64::from(all[2 * k]) - ideal).abs());
+    }
+    assert!(err < 2e-3, "B deviates by {err}");
+}
+
+/// The ring is sized as in the C++ engine: half a second rounded up to a
+/// power of two (the margin for opening the next file at a gapless
+/// transition).
+#[test]
+fn ring_holds_at_least_half_a_second_rounded_up_like_the_cpp_engine() {
+    for (rate, frames) in [
+        (8_000u32, 8192usize),
+        (22_050, 16_384),
+        (44_100, 32_768),
+        (48_000, 32_768),
+        (96_000, 65_536),
+        (192_000, 131_072),
+        (768_000, 524_288),
+    ] {
+        assert_eq!(ring_capacity(rate), frames, "{rate} Hz");
+    }
+}
+
+/// A damaged or hostile file can declare any sample rate (WAV stores a free
+/// 32-bit field) or channel count. Converting 1 Hz to 48 kHz would build a
+/// resampler with gigabyte-sized blocks, and a huge channel count a
+/// gigabyte decode buffer: the process would abort on the allocation. Such
+/// tracks are reported as failed and skipped.
+#[test]
+fn absurd_source_rates_and_channel_counts_fail_cleanly() {
+    let dir = TempDir::new("absurd_format");
+    let tiny = fake_file(&dir, "tiny_rate", "rate=1 frames=10");
+    let huge_ch = fake_file(&dir, "huge_channels", "ch=1000000 frames=10");
+    let wav = dir.path("one_hz.wav");
+    write_wav(&wav, 1, 2, &[0.25; 2 * 64]);
+    let good = index_file(&dir, "good.wav", 4800, 0, RATE);
+    let h = Harness::new();
+    h.enqueue(trk(1, &tiny));
+    h.enqueue(trk(2, &huge_ch));
+    h.enqueue(trk(3, &wav));
+    h.enqueue(trk(4, &good));
+    let t0 = Instant::now();
+    h.eng.play(trk(1, &tiny), 0.0);
+    let all = h.render_to_end(1000, RATE as usize);
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    for id in 1..=3 {
+        assert_eq!(h.failed(id), 1, "track {id}: {:?}", h.events());
+        assert_eq!(h.started(id), 0, "track {id}");
+    }
+    assert_eq!(h.started(4), 1);
+    assert_eq!(
+        (0..all.len() / 2).filter(|&k| idx(&all, k) >= 0).count(),
+        4800
+    );
+    let msg = h.events().into_iter().find_map(|e| match e {
+        EngineEvent::TrackFailed { id: 1, message } => Some(message),
+        _ => None,
+    });
+    assert_eq!(msg.as_deref(), Some("unsupported sample rate: 1 Hz"));
+}
+
+/// A default-device change waits (at most 300 ms) for the output to fade
+/// out before reopening. A stream that has failed meanwhile never will: as
+/// soon as the failure is reported, the reopen goes ahead.
+#[test]
+fn device_change_does_not_wait_for_a_fade_from_a_failed_stream() {
+    let dir = TempDir::new("change_failed_stream");
+    let f = index_file(&dir, "f.wav", 3 * RATE, 0, RATE);
+    let ctl = NullCtl::new(RATE);
+    let h = Harness::with_output(NullOutput::new(Arc::clone(&ctl)));
+    h.eng.play(trk(1, &f), 0.0);
+    assert!(h.wait_until(Duration::from_secs(2), |h| h.eng.position() > 0.1));
+    let events = lock(&ctl.events).clone().expect("open");
+    ctl.hang.store(true, Ordering::SeqCst);
+    assert!(h.wait_until(Duration::from_secs(1), |_| {
+        let r = ctl.renders.load(Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(25));
+        ctl.renders.load(Ordering::SeqCst) == r
+    }));
+    let t0 = Instant::now();
+    events.default_device_changed(); // the fade-out never comes
+    thread::sleep(Duration::from_millis(30));
+    events.device_lost("stream failed (simulated)");
+    assert!(
+        h.wait_until(Duration::from_secs(2), |_| ctl.opens.load(Ordering::SeqCst)
+            == 2)
+    );
+    let took = t0.elapsed();
+    assert!(took < Duration::from_millis(200), "reopened after {took:?}");
+    // Playback carries on from where it was on the new device.
+    assert!(h.wait_until(Duration::from_secs(2), |_| ctl
+        .starts
+        .load(Ordering::SeqCst)
+        == 2));
+    let p = h.eng.position();
+    assert!(h.wait_until(Duration::from_secs(2), |h| h.eng.position() > p + 0.05));
+    assert_eq!(h.eng.state(), PlayState::Playing);
+    assert_eq!(h.started(1), 1);
+}
+
+/// Random commands from two threads, racing real-time rendering, device
+/// changes at other rates, lost devices and failing opens. Afterwards the
+/// engine must be consistent and fully working: a final play() is heard
+/// from its offset, the device is started and stopped in pairs, and the
+/// engine drops promptly.
+#[test]
+fn random_commands_and_device_events_in_real_time_leave_a_working_engine() {
+    let dir = TempDir::new("random_rt");
+    let a = index_file(&dir, "a.wav", RATE / 5, 0, RATE);
+    let b = index_file(&dir, "b.wav", 2 * RATE, 500_000, RATE);
+    let c = sine_file(&dir, "c441.wav", 44_100, 1, 440.0, 0.3, 0.5);
+    let bad = dir.path("bad.mp3");
+    std::fs::write(&bad, b"not audio").unwrap();
+    for seed in 1..=3u32 {
+        let ctl = NullCtl::new(RATE);
+        let h = Harness::with_output(NullOutput::new(Arc::clone(&ctl)));
+        lock(&h.st).repeat_last = true;
+        for (id, p) in [(1, &a), (2, &bad), (3, &c), (4, &a), (5, &b)] {
+            h.enqueue(trk(id, p));
+        }
+        thread::scope(|s| {
+            for worker in 0..2u32 {
+                let (h, ctl, files) = (&h, &ctl, [&a, &b, &c, &bad]);
+                s.spawn(move || {
+                    let mut x = seed * 7919 + worker * 104_729;
+                    let mut rnd = move || {
+                        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        x >> 8
+                    };
+                    for _ in 0..150 {
+                        match rnd() % 12 {
+                            0 | 1 => {
+                                let id = 1 + u64::from(rnd() % 5);
+                                let f = files[(rnd() % 4) as usize];
+                                h.eng.play(trk(id, f), f64::from(rnd() % 100) / 200.0);
+                            }
+                            2 | 3 => h.eng.seek(f64::from(rnd() % 2500) / 1000.0),
+                            4 => h.eng.pause(),
+                            5 => h.eng.resume(),
+                            6 => h.eng.toggle_pause(),
+                            7 if rnd() % 3 == 0 => h.eng.stop(),
+                            8 if worker == 0 => {
+                                let rates = [44_100, 48_000, 96_000, 22_050];
+                                ctl.change_default(rates[(rnd() % 4) as usize]);
+                            }
+                            9 if worker == 0 && rnd() % 3 == 0 => {
+                                ctl.lose.store(true, Ordering::SeqCst);
+                            }
+                            10 if worker == 0 => {
+                                ctl.fail_open.store(rnd() % 4 == 0, Ordering::SeqCst);
+                            }
+                            _ => {
+                                let p = h.eng.position();
+                                assert!(p.is_finite() && p >= 0.0, "{p}");
+                                let d = h.eng.duration();
+                                assert!(d.is_finite() && d >= 0.0, "{d}");
+                                let _ = (h.eng.stream_info(), h.eng.current_id());
+                            }
+                        }
+                        thread::sleep(Duration::from_micros(u64::from(rnd() % 4000)));
+                    }
+                });
+            }
+        });
+        // Settle: a working device, then one last play().
+        ctl.fail_open.store(false, Ordering::SeqCst);
+        ctl.lose.store(false, Ordering::SeqCst);
+        h.eng.stop();
+        let before = h.events().len();
+        h.eng.play(trk(99, &b), 0.5);
+        assert!(
+            h.wait_until(Duration::from_secs(3), |h| h.eng.current_id() == 99
+                && h.eng.position() > 0.55),
+            "seed {seed}: state {:?}, id {}, position {}, events {:?}",
+            h.eng.state(),
+            h.eng.current_id(),
+            h.eng.position(),
+            &h.events()[before..]
+        );
+        let p = h.eng.position();
+        assert!(p < 1.5, "seed {seed}: position {p}");
+        assert_eq!(h.eng.state(), PlayState::Playing, "seed {seed}");
+        let later = h.events()[before..].to_vec();
+        let started: Vec<_> = later
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::TrackStarted { .. }))
+            .collect();
+        assert_eq!(
+            started.last(),
+            Some(&&EngineEvent::TrackStarted { id: 99 }),
+            "seed {seed}: {later:?}"
+        );
+        assert!(h.wait_until(Duration::from_secs(1), |h| h.eng.position() > p + 0.05));
+        let t0 = Instant::now();
+        drop(h);
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "seed {seed}: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(
+            ctl.starts.load(Ordering::SeqCst),
+            ctl.stops.load(Ordering::SeqCst),
+            "seed {seed}"
+        );
+        // Closed: every successful open was followed by a close.
+        assert!(lock(&ctl.events).is_none(), "seed {seed}");
+    }
 }
 
 #[test]

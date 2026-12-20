@@ -35,6 +35,10 @@ use crate::paths;
 #[path = "settings_tests.rs"]
 mod tests;
 
+/// The settings file's name inside the data directory (the C++ app's name;
+/// the file is shared with it).
+pub const FILE_NAME: &str = "settings.ini";
+
 /// The settings store. See the [module documentation](self) for the format.
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
@@ -133,7 +137,24 @@ fn format_double(value: f64) -> String {
         return if value < 0.0 { "-inf" } else { "inf" }.to_owned();
     }
     // `{:e}` gives the shortest round-trip digits: "-1.2345e-7", "1e21".
-    let sci = format!("{value:e}");
+    let mut sci = format!("{value:e}");
+    // When two candidates of that length both read back (the value lies
+    // exactly halfway between them, e.g. 246746824257112.125), `{:e}` takes
+    // the upper one but C++ takes the one nearer to the value, ties to even:
+    // the correctly rounded digits, if they read back to the same double.
+    let shortest_len = sci.find('e').unwrap_or(sci.len());
+    let digit_count = sci[..shortest_len]
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .count();
+    if digit_count > 1 {
+        let nearest = format!("{value:.*e}", digit_count - 1);
+        let same_shape = nearest.find('e') == Some(shortest_len)
+            && nearest[shortest_len..] == sci[shortest_len..];
+        if same_shape && nearest != sci && nearest.parse::<f64>() == Ok(value) {
+            sci = nearest;
+        }
+    }
     let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
     let (sign, mantissa) = match mantissa.strip_prefix('-') {
@@ -175,17 +196,34 @@ fn format_double(value: f64) -> String {
 
 /// Parses a double the way C++ `std::from_chars` does (after the caller has
 /// trimmed and removed one leading `+`): decimal or scientific notation,
-/// `inf`, `infinity` or `nan`; no further sign, no hex, nothing trailing.
-/// Out-of-range values (overflow to infinity, underflow to zero) fail.
+/// `inf`, `infinity`, `nan` or `nan(chars)`; no further sign, no hex,
+/// nothing trailing. Out-of-range values (overflow to infinity, underflow to
+/// zero) fail.
 fn parse_double(s: &str) -> Option<f64> {
     if s.starts_with('+') {
         return None;
     }
     let body = s.strip_prefix('-').unwrap_or(s);
-    let special = matches!(
-        body.to_ascii_lowercase().as_str(),
-        "inf" | "infinity" | "nan"
-    );
+    // "nan(chars)": a NaN with a payload description, which is ignored.
+    // Byte-wise: the value may hold any text, so never slice it as `str`.
+    let is_nan_payload = |b: &[u8]| {
+        b.len() > 4
+            && b[..4].eq_ignore_ascii_case(b"nan(")
+            && b.ends_with(b")")
+            && b[4..b.len() - 1]
+                .iter()
+                .all(|&c| c.is_ascii_alphanumeric() || c == b'_')
+    };
+    if is_nan_payload(body.as_bytes()) {
+        return Some(if s.starts_with('-') {
+            -f64::NAN
+        } else {
+            f64::NAN
+        });
+    }
+    let special = ["inf", "infinity", "nan"]
+        .iter()
+        .any(|w| body.eq_ignore_ascii_case(w));
     if !special
         && !body
             .bytes()
