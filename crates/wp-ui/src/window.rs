@@ -193,6 +193,15 @@ pub trait Widget: Any {
     fn paint_bounds(&self) -> Rect {
         self.base().rect.inflate(2.0, 2.0)
     }
+    /// Called by [`Ui::update`] after every change: the part of
+    /// `paint_bounds` the change made stale, when the widget can tell that
+    /// it is smaller (one step of a karaoke sweep); `None` = all of it.
+    /// The window uses the answer only while the widget's bounds,
+    /// visibility and enabled state stay as they were. A widget that
+    /// answers must compare against what it showed at the previous call.
+    fn changed_area(&mut self) -> Option<Rect> {
+        None
+    }
     /// Left button down.
     fn mouse_down(&mut self, _cx: &mut Cx, _x: f32, _y: f32) {}
     /// Left button up; `inside` = released over the widget.
@@ -500,10 +509,16 @@ impl Ui {
     pub fn update<W: Widget, R>(&mut self, id: WidgetId, f: impl FnOnce(&mut W) -> R) -> Option<R> {
         let w = self.widgets.get_mut(id.0 as usize)?;
         let before = w.paint_bounds();
+        let was = (w.base().visible, w.base().enabled);
         let r = f(w.as_any_mut().downcast_mut()?);
         let after = w.paint_bounds();
         let (visible, enabled) = (w.base().visible, w.base().enabled);
-        self.invalidate_rect(before.union(&after));
+        // Always asked, so the widget's record of what it showed stays true.
+        let dirty = match w.changed_area() {
+            Some(part) if before == after && was == (visible, enabled) => part.intersect(&after),
+            _ => before.union(&after),
+        };
+        self.invalidate_rect(dirty);
         if !visible || !enabled {
             if self.hover == Some(id) {
                 self.set_hover(None);
@@ -828,9 +843,10 @@ impl Ui {
         }
     }
 
-    fn with_widget(&mut self, id: WidgetId, f: impl FnOnce(&mut dyn Widget, &mut Cx)) {
+    /// Returns whether the visible tooltip was placed again.
+    fn with_widget(&mut self, id: WidgetId, f: impl FnOnce(&mut dyn Widget, &mut Cx)) -> bool {
         let Some(w) = self.widgets.get_mut(id.0 as usize) else {
-            return;
+            return false;
         };
         let before = w.paint_bounds();
         let mut cx = Cx {
@@ -848,6 +864,7 @@ impl Ui {
         if tip_dirty && self.tip_widget == Some(id) {
             if self.tip_visible {
                 self.tip_show();
+                return true;
             } else {
                 // The text appeared (e.g. a caption segment became hovered).
                 let ms = if self.widgets[id.0 as usize].tip_place() == TipPlace::AboveWidget {
@@ -858,6 +875,7 @@ impl Ui {
                 set_coalescable_timer(self.hwnd, TIMER_TIP, ms, 20);
             }
         }
+        false
     }
 
     fn set_hover(&mut self, id: Option<WidgetId>) {
@@ -914,8 +932,9 @@ impl Ui {
             .filter(|id| self.widgets[id.0 as usize].base().enabled);
         self.set_hover(hit);
         if let Some(id) = hit {
-            self.with_widget(id, |w, cx| w.mouse_move(cx, x, y));
-            if self.tip_visible
+            let placed = self.with_widget(id, |w, cx| w.mouse_move(cx, x, y));
+            if !placed
+                && self.tip_visible
                 && self.tip_widget == Some(id)
                 && self.widgets[id.0 as usize].tip_place() == TipPlace::AboveWidget
             {
@@ -2645,6 +2664,10 @@ mod tooltip {
         rt: Option<ID2D1HwndRenderTarget>,
         canvas: Canvas,
         visible: bool,
+        /// Where it was last put (x, y, w, h in px), while visible.
+        placed: Option<(i32, i32, i32, i32)>,
+        /// The (w, h, corner) its window region was made for.
+        shape: Option<(i32, i32, i32)>,
     }
 
     thread_local! {
@@ -2701,6 +2724,8 @@ mod tooltip {
                 rt: None,
                 canvas: Canvas::default(),
                 visible: false,
+                placed: None,
+                shape: None,
             })
         });
         Some(hwnd)
@@ -2716,11 +2741,19 @@ mod tooltip {
             TipAnchor::Below { x, y } => (x, y),
             TipAnchor::Above { cx, bottom } => (cx - w / 2, bottom - h),
         };
-        let changed = TIP.with(|t| {
+        let d = ((3.0 * s).round() as i32 * 2).max(2);
+        // (repaint, move, reshape): a tip following the pointer is mostly
+        // only moved, and pointer moves along the other axis change nothing.
+        let (changed, moved, reshape) = TIP.with(|t| {
             let mut t = t.borrow_mut();
-            let Some(t) = t.as_mut() else { return false };
+            let Some(t) = t.as_mut() else {
+                return (false, false, false);
+            };
             let changed = t.text != text || t.dpi != dpi || !t.visible;
-            t.text = text.to_string();
+            if t.text != text {
+                t.text.clear();
+                t.text.push_str(text);
+            }
             t.owner = owner;
             if t.dpi != dpi {
                 t.dpi = dpi;
@@ -2728,15 +2761,28 @@ mod tooltip {
                 t.canvas.reset();
             }
             t.visible = true;
-            changed
+            let moved = changed || t.placed != Some((x, y, w, h));
+            t.placed = Some((x, y, w, h));
+            let reshape = t.shape != Some((w, h, d));
+            t.shape = Some((w, h, d));
+            (changed, moved, reshape)
         });
+        if !moved {
+            return;
+        }
         // SAFETY: positions and shows our own popup without activating it;
         // the region gives the rounded corners.
         unsafe {
-            let d = ((3.0 * s).round() as i32 * 2).max(2);
-            let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d);
-            if SetWindowRgn(hwnd, Some(rgn), false) == 0 {
-                let _ = DeleteObject(rgn.into());
+            if reshape {
+                let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d);
+                if SetWindowRgn(hwnd, Some(rgn), false) == 0 {
+                    let _ = DeleteObject(rgn.into());
+                    TIP.with(|t| {
+                        if let Some(t) = t.borrow_mut().as_mut() {
+                            t.shape = None;
+                        }
+                    });
+                }
             }
             let _ = SetWindowPos(
                 hwnd,
@@ -2761,6 +2807,7 @@ mod tooltip {
                 return None;
             }
             t.visible = false;
+            t.placed = None;
             Some(t.hwnd)
         });
         if let Some(h) = h {

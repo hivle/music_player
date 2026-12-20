@@ -411,6 +411,31 @@ impl<'a> Painter<'a> {
         self.clip().intersects(r)
     }
 
+    /// True if nothing drawn within `pad` of `r` (current coordinates, any
+    /// transform) can reach the area being painted, so the Direct2D call
+    /// can be left out: a call costs the same however little of it shows,
+    /// and most paint code draws everything on every frame.
+    fn off_clip(&self, r: &Rect, pad: f32) -> bool {
+        let m = &self.current;
+        let (l, t, rr, b) = (r.l - pad, r.t - pad, r.r + pad, r.b + pad);
+        let x = [l * m.m11, rr * m.m11, t * m.m21, b * m.m21];
+        let y = [l * m.m12, rr * m.m12, t * m.m22, b * m.m22];
+        let (x0, x1) = (
+            x[0].min(x[1]) + x[2].min(x[3]),
+            x[0].max(x[1]) + x[2].max(x[3]),
+        );
+        let (y0, y1) = (
+            y[0].min(y[1]) + y[2].min(y[3]),
+            y[0].max(y[1]) + y[2].max(y[3]),
+        );
+        let c = &self.clip;
+        // 1 DIP of slack for antialiased edges. (Any NaN: not culled.)
+        x1 + m.m31 + 1.0 <= c.l
+            || x0 + m.m31 - 1.0 >= c.r
+            || y1 + m.m32 + 1.0 <= c.t
+            || y0 + m.m32 - 1.0 >= c.b
+    }
+
     fn apply_transform(&self) {
         // SAFETY: plain state change on the live target.
         unsafe { self.rt.SetTransform(&self.current) };
@@ -615,7 +640,7 @@ impl<'a> Painter<'a> {
     /// Fills a rectangle.
     pub fn fill_rect(&mut self, r: Rect, fill: impl Into<Fill>) {
         let fill = fill.into();
-        if r.is_empty() || Self::skip(&fill) {
+        if r.is_empty() || Self::skip(&fill) || self.off_clip(&r, 0.0) {
             return;
         }
         if let Some(b) = self.brush(fill, r) {
@@ -630,7 +655,7 @@ impl<'a> Painter<'a> {
         if radius <= 0.0 {
             return self.fill_rect(r, fill);
         }
-        if r.is_empty() || Self::skip(&fill) {
+        if r.is_empty() || Self::skip(&fill) || self.off_clip(&r, 0.0) {
             return;
         }
         if let Some(b) = self.brush(fill, r) {
@@ -660,7 +685,7 @@ impl<'a> Painter<'a> {
         if radius <= 0.0 {
             return self.stroke_rect(r, color);
         }
-        if r.is_empty() || color.a <= 0.0 {
+        if r.is_empty() || color.a <= 0.0 || self.off_clip(&r, 0.0) {
             return;
         }
         if let Some(b) = self.solid(color) {
@@ -676,7 +701,7 @@ impl<'a> Painter<'a> {
 
     /// Strokes the outline of `r` (centred on it, like SVG), `width` wide.
     pub fn stroke_round_centered(&mut self, r: Rect, radius: f32, color: Rgba, width: f32) {
-        if color.a <= 0.0 {
+        if color.a <= 0.0 || self.off_clip(&r, width) {
             return;
         }
         if let Some(b) = self.solid(color) {
@@ -749,7 +774,7 @@ impl<'a> Painter<'a> {
     /// Fills an ellipse inscribed in `r`.
     pub fn fill_ellipse(&mut self, r: Rect, fill: impl Into<Fill>) {
         let fill = fill.into();
-        if r.is_empty() || Self::skip(&fill) {
+        if r.is_empty() || Self::skip(&fill) || self.off_clip(&r, 0.0) {
             return;
         }
         if let Some(b) = self.brush(fill, r) {
@@ -765,7 +790,7 @@ impl<'a> Painter<'a> {
 
     /// Strokes an ellipse whose outer edge is `r`.
     pub fn stroke_ellipse(&mut self, r: Rect, color: Rgba, width: f32) {
-        if r.is_empty() || color.a <= 0.0 {
+        if r.is_empty() || color.a <= 0.0 || self.off_clip(&r, 0.0) {
             return;
         }
         if let Some(b) = self.solid(color) {
@@ -789,7 +814,8 @@ impl<'a> Painter<'a> {
         stroke: Stroke,
     ) {
         let ((x0, y0), (x1, y1)) = (from, to);
-        if color.a <= 0.0 {
+        let span = Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+        if color.a <= 0.0 || self.off_clip(&span, width) {
             return;
         }
         let style = if stroke == Stroke::Round {
@@ -808,6 +834,9 @@ impl<'a> Painter<'a> {
 
     /// A dotted 1px rectangle just inside `r` (keyboard focus).
     pub fn focus_rect(&mut self, r: Rect, color: Rgba) {
+        if self.off_clip(&r, 0.0) {
+            return;
+        }
         let Some(style) = gfx::dot_stroke() else {
             return;
         };
@@ -836,6 +865,9 @@ impl<'a> Painter<'a> {
         let Some((geo, bounds)) = path_geometry(d, even_odd, false) else {
             return;
         };
+        if self.off_clip(&bounds, 0.0) {
+            return;
+        }
         if let Some(b) = self.brush(fill, bounds) {
             // SAFETY: draws with live objects on the live target.
             unsafe { self.rt.FillGeometry(&geo, &b, None) };
@@ -847,9 +879,13 @@ impl<'a> Painter<'a> {
         if color.a <= 0.0 {
             return;
         }
-        let Some((geo, _)) = path_geometry(d, false, true) else {
+        let Some((geo, bounds)) = path_geometry(d, false, true) else {
             return;
         };
+        // A miter join reaches up to 5 widths from the path (limit 10).
+        if self.off_clip(&bounds, width * 5.0) {
+            return;
+        }
         let style = if stroke == Stroke::Round {
             gfx::round_stroke()
         } else {
@@ -876,6 +912,9 @@ impl<'a> Painter<'a> {
         let Some((geo, bounds)) = polygon_geometry(pts) else {
             return;
         };
+        if self.off_clip(&bounds, 0.0) {
+            return;
+        }
         if let Some(b) = self.brush(fill, bounds) {
             // SAFETY: draws with live objects on the live target.
             unsafe { self.rt.FillGeometry(&geo, &b, None) };
@@ -887,9 +926,23 @@ impl<'a> Painter<'a> {
         if s.is_empty() || color.a <= 0.0 || r.w() <= 0.0 {
             return;
         }
-        let Some(lay) = gfx::layout(s, style, r.w(), r.h()) else {
+        let Some((lay, extent)) = gfx::layout_with_extent(s, style, r.w(), r.h()) else {
             return;
         };
+        if let Some(e) = extent {
+            // The text may overflow its box (no ellipsis, a short box);
+            // glyphs may overhang their line box by a fraction of the size.
+            let (l, t) = (r.l + e.left, r.t + e.top);
+            let ink = Rect::new(
+                l.min(r.l),
+                t.min(r.t),
+                (l + e.width).max(r.r),
+                (t + e.height).max(r.b),
+            );
+            if self.off_clip(&ink, style.size.max(style.line_box())) {
+                return;
+            }
+        }
         if let Some(b) = self.solid(color) {
             // SAFETY: draws with live objects on the live target.
             unsafe {
@@ -915,6 +968,13 @@ impl<'a> Painter<'a> {
             return;
         }
         let frame = self.canvas.frame;
+        if self.off_clip(&dest, 0.0) {
+            // Still in use: keep it in the cache.
+            if let Some((_, used)) = self.canvas.bitmaps.get_mut(&id) {
+                *used = frame;
+            }
+            return;
+        }
         if !self.canvas.bitmaps.contains_key(&id) {
             let props = D2D1_BITMAP_PROPERTIES {
                 pixelFormat: D2D1_PIXEL_FORMAT {

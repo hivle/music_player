@@ -646,6 +646,10 @@ impl App {
     /// Whether the main window (or mini mode) is visible — not minimised,
     /// not hidden in the tray. Position ticks run only while visible and
     /// playing.
+    ///
+    /// A front end that follows the position by itself never calls this
+    /// (`WinPlayer.exe` does not: its screens read [`position`](Self::position)
+    /// when something on screen is due to change), so the timer never runs.
     pub fn set_ui_visible(&mut self, visible: bool) {
         if self.ui_visible == visible {
             return;

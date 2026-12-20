@@ -1768,6 +1768,16 @@ pub struct LyricLine {
     pub base: WidgetBase,
     /// What to show.
     pub mode: LyricLineMode,
+    /// What the last [`Widget::changed_area`] call saw, to tell a sweep
+    /// step (only `sung` differs) from any other change.
+    shown: Option<ShownLyric>,
+}
+
+struct ShownLyric {
+    rect: Rect,
+    line: String,
+    translation: String,
+    sung: f32,
 }
 
 impl LyricLine {
@@ -1778,7 +1788,17 @@ impl LyricLine {
         LyricLine {
             base,
             mode: LyricLineMode::Hidden,
+            shown: None,
         }
+    }
+
+    fn karaoke_style() -> TextStyle {
+        TextStyle::role(Font::LyricLine).no_ellipsis()
+    }
+
+    /// Left edge of the lyric text.
+    fn text_left(&self) -> f32 {
+        self.base.rect.l + 1.0 + 9.0
     }
 }
 
@@ -1797,7 +1817,7 @@ impl Widget for LyricLine {
             return;
         }
         skin::lyric_line_frame(p, r, self.base.hovered && clickable, bar_on);
-        let text_l = r.l + 1.0 + 9.0;
+        let text_l = self.text_left();
         let text_r = r.r - 1.0 - 6.0;
         let (top, bottom) = (r.t + 1.0, r.b - 1.0);
         let drop = t.c(C::TextDrop);
@@ -1808,7 +1828,7 @@ impl Widget for LyricLine {
                 translation,
                 sung,
             } => {
-                let st = TextStyle::role(Font::LyricLine).no_ellipsis();
+                let st = Self::karaoke_style();
                 let w = skin::karaoke(
                     p,
                     line,
@@ -1883,6 +1903,56 @@ impl Widget for LyricLine {
             self.mode,
             LyricLineMode::From { .. } | LyricLineMode::Hidden
         ) && self.base.rect.contains(x, y)
+    }
+
+    /// A sweep step repaints only the strip the sung edge crossed (the
+    /// sweep runs at the frame rate; the whole line is 30 times the work).
+    fn changed_area(&mut self) -> Option<Rect> {
+        let LyricLineMode::Lyric {
+            line,
+            translation,
+            sung,
+        } = &self.mode
+        else {
+            self.shown = None;
+            return None;
+        };
+        let r = self.base.rect;
+        match &mut self.shown {
+            Some(s) if s.rect == r && s.line == *line && s.translation == *translation => {
+                let before = std::mem::replace(&mut s.sung, *sung);
+                // Where `skin::karaoke` cuts the sung colour (nothing sung:
+                // no overlay at all, which starts 1 left of the text).
+                let w = gfx::measure(line, &Self::karaoke_style()).0;
+                let l = self.text_left();
+                let cut = |f: f32| {
+                    if f > 0.0 {
+                        l + w * f.clamp(0.0, 1.0)
+                    } else {
+                        l - 1.0
+                    }
+                };
+                let (a, b) = (cut(before), cut(*sung));
+                if a == b {
+                    return Some(Rect::default());
+                }
+                // 1 DIP each side for the cut's rounding to device pixels.
+                Some(Rect::new(a.min(b) - 1.0, r.t, a.max(b) + 1.0, r.b))
+            }
+            shown => {
+                let s = shown.get_or_insert_with(|| ShownLyric {
+                    rect: r,
+                    line: String::new(),
+                    translation: String::new(),
+                    sung: 0.0,
+                });
+                s.rect = r;
+                s.line.clone_from(line);
+                s.translation.clone_from(translation);
+                s.sung = *sung;
+                None
+            }
+        }
     }
 
     fn mouse_up(&mut self, cx: &mut Cx, _x: f32, _y: f32, inside: bool) {

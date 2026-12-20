@@ -99,12 +99,22 @@ impl History {
                 times.push((t, s, p));
             }
         }
+        // The file is written from the rows' own paths, so a row is normally
+        // found by its exact spelling; only the others are compared as paths
+        // (another spelling of the same file), which normalises both sides.
+        let mut exact: HashMap<(i64, &str), i64> = HashMap::with_capacity(times.len());
+        for &(t, s, p) in &times {
+            exact.entry((s, p)).or_insert(t);
+        }
         for row in self.list.items() {
             let ms = start_ms(row.start);
-            if let Some(&(t, _, _)) = times
-                .iter()
-                .find(|(_, s, p)| *s == ms && paths::same_path(p, &row.path))
-            {
+            let found = exact.get(&(ms, row.path.as_str())).copied().or_else(|| {
+                times
+                    .iter()
+                    .find(|(_, s, p)| *s == ms && paths::same_path(p, &row.path))
+                    .map(|&(t, _, _)| t)
+            });
+            if let Some(t) = found {
                 self.played.insert(row.id, t);
             }
         }

@@ -2,9 +2,13 @@
 //! from `docs/design/mockup/data.js` (invented albums and songs), live
 //! hover / press / toggle states, the skin button and theme switching.
 //!
-//!     ui-demo [--theme light|dark|system] [--mini]
+//!     ui-demo [--theme light|dark|system] [--mini] [--pos x,y]
+//!             [--sung f] [--sweep | --sweep-to f]
 //!
-//! No player logic: nothing plays.
+//! No player logic: nothing plays. For efficiency checks, `--sweep` runs
+//! the lyric line's karaoke sweep at the frame rate for ever (as a playing
+//! app does), `--sweep-to f` sweeps from 0 to `f` and stops, and `--sung f`
+//! starts with that fraction sung (compare the two in screenshots).
 
 #[cfg(not(windows))]
 fn main() {
@@ -326,7 +330,14 @@ mod app {
         volume: f32,
         built: bool,
         edit: Option<wp_ui::edit::NativeEdit>,
+        /// Fraction sung at start.
+        sung: f32,
+        /// Karaoke sweep: (steps of 1/200 done, stop after this many).
+        sweep: Option<(u32, Option<u32>)>,
     }
+
+    const LYRIC: &str = "灯塔在远方眨眼睛";
+    const LYRIC_TR: &str = "The lighthouse blinks far away";
 
     thread_local! {
         static WINDOWS: RefCell<(Option<Window>, Option<Window>)> = const { RefCell::new((None, None)) };
@@ -368,9 +379,9 @@ mod app {
 
             let mut ll = LyricLine::new(c(8.0, 104.0, 322.0, 22.0));
             ll.mode = LyricLineMode::Lyric {
-                line: "灯塔在远方眨眼睛".into(),
-                translation: "The lighthouse blinks far away".into(),
-                sung: 0.45,
+                line: LYRIC.into(),
+                translation: LYRIC_TR.into(),
+                sung: self.sung,
             };
             ids.lyric = Some(ui.add(ll));
 
@@ -715,6 +726,27 @@ mod app {
             true // the settings menu popup is the app's (not part of this demo)
         }
 
+        fn tick(&mut self, ui: &mut Ui, _dt: f32) {
+            let Some((step, stop)) = self.sweep else {
+                return ui.stop_animation();
+            };
+            let step = if stop.is_none() && step >= 200 {
+                0
+            } else {
+                step + 1
+            };
+            self.sweep = (stop != Some(step)).then_some((step, stop));
+            // As the app does it: a new mode with the next 1/200 sung.
+            let mode = LyricLineMode::Lyric {
+                line: LYRIC.into(),
+                translation: LYRIC_TR.into(),
+                sung: step as f32 / 200.0,
+            };
+            if let Some(id) = self.ids.lyric {
+                ui.update::<LyricLine, _>(id, |ll| ll.mode = mode);
+            }
+        }
+
         fn timer(&mut self, ui: &mut Ui, id: usize) {
             if id == window::USER_TIMER_BASE + 1 {
                 ui.kill_timer(id);
@@ -926,6 +958,16 @@ mod app {
             let (x, y) = p.split_once(',')?;
             Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
         });
+        let fraction = |name| {
+            arg_value(&args, name)
+                .and_then(|v| v.parse::<f32>().ok())
+                .map(|v| v.clamp(0.0, 1.0))
+        };
+        let sung = fraction("--sung");
+        let sweep = match fraction("--sweep-to") {
+            Some(to) => Some((0, Some((to * 200.0).round() as u32))),
+            None => args.iter().any(|a| a == "--sweep").then_some((0, None)),
+        };
         if mini {
             let opts = WindowOptions {
                 title: "WinPlayer".into(),
@@ -957,11 +999,16 @@ mod app {
                 volume: 0.7,
                 built: false,
                 edit: None,
+                sung: sung.unwrap_or(0.45),
+                sweep,
             };
             let Some(w) = Window::create(opts, handler) else {
                 return;
             };
             w.show(true);
+            if sweep.is_some() {
+                w.with::<Main, _>(|_, ui| ui.start_animation());
+            }
             WINDOWS.with(|ws| ws.borrow_mut().0 = Some(w));
         }
         let code = window::run();

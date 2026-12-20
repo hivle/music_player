@@ -38,7 +38,7 @@ use std::ops::Index;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::paths;
-use crate::playlist_io::{windows_case_key, PlaylistEntry};
+use crate::playlist_io::{extinf_seconds, windows_case_key, PlaylistEntry};
 use crate::text;
 use crate::track::{TagFields, TrackInfo, TrackState};
 
@@ -625,9 +625,16 @@ impl Playlist {
         }
     }
 
+    /// An edit: views refresh and the list needs saving.
     fn touch(&mut self) {
         self.version = self.version.wrapping_add(1);
         self.modified = true;
+    }
+
+    /// A change that views must show but a saved playlist file does not
+    /// hold (row state, audio properties): the list does not need saving.
+    fn touch_view(&mut self) {
+        self.version = self.version.wrapping_add(1);
     }
 
     fn rebuild_index(&mut self) {
@@ -908,26 +915,34 @@ impl Playlist {
     /// (no end) takes the file's duration minus its start. Readable tags mean
     /// the file exists: `Unloaded` and `Missing` become `Loaded`
     /// (`Unplayable` stays). Unknown ids are ignored.
+    ///
+    /// Any change bumps [`version`](Playlist::version). The list becomes
+    /// [`is_modified`](Playlist::is_modified) only if something a saved
+    /// playlist holds changed (title, artist, album, the duration in whole
+    /// seconds), so reading the tags of a list just loaded from its file
+    /// does not make it need saving again.
     pub fn apply_tags(&mut self, id: u64, tags: &TagFields) {
         let Some(i) = self.index_of(id) else {
             return;
         };
         let t = &mut self.items[i];
-        let mut changed = false;
-        let mut take_str = |dst: &mut String, src: &str| {
-            if !src.is_empty() && dst != src {
+        fn take_str(dst: &mut String, src: &str) -> bool {
+            let differs = !src.is_empty() && dst != src;
+            if differs {
                 src.clone_into(dst);
-                changed = true;
             }
-        };
+            differs
+        }
+        // What a playlist file holds: these three and the duration.
+        let mut saved_changed = false;
         if !t.cue {
-            take_str(&mut t.title, &tags.title);
-            take_str(&mut t.artist, &tags.artist);
-            take_str(&mut t.album, &tags.album);
+            saved_changed |= take_str(&mut t.title, &tags.title);
+            saved_changed |= take_str(&mut t.artist, &tags.artist);
+            saved_changed |= take_str(&mut t.album, &tags.album);
         }
         // Album fields: a CUE sheet has no album artist / year / disc of its
         // own, so sub-tracks take them from the audio file too.
-        take_str(&mut t.album_artist, &tags.album_artist);
+        let mut changed = take_str(&mut t.album_artist, &tags.album_artist);
         let mut take_int = |dst: &mut i32, src: i32| {
             if src > 0 && *dst != src {
                 *dst = src;
@@ -951,6 +966,7 @@ impl Playlist {
         };
         if let Some(s) = seconds {
             if s > 0.0 && s.is_finite() && t.duration != s {
+                saved_changed |= extinf_seconds(t.duration) != extinf_seconds(s);
                 t.duration = s;
                 changed = true;
             }
@@ -959,8 +975,10 @@ impl Playlist {
             t.state = TrackState::Loaded;
             changed = true;
         }
-        if changed {
+        if saved_changed {
             self.touch();
+        } else if changed {
+            self.touch_view();
         }
     }
 
@@ -978,13 +996,16 @@ impl Playlist {
 
     /// Sets a row's state (e.g. `Unplayable` when the engine fails to open
     /// it). Unknown ids are ignored; setting the same state is not a change.
+    /// A new state bumps [`version`](Playlist::version); it is not saved in
+    /// playlist files, so the list does not become
+    /// [`is_modified`](Playlist::is_modified).
     pub fn set_state(&mut self, id: u64, state: TrackState) {
         let Some(i) = self.index_of(id) else {
             return;
         };
         if self.items[i].state != state {
             self.items[i].state = state;
-            self.touch();
+            self.touch_view();
         }
     }
 
@@ -1182,8 +1203,11 @@ impl Playlist {
         self.version
     }
 
-    /// True if the list changed since [`clear_modified`](Playlist::clear_modified)
-    /// (it needs saving).
+    /// True if the list needs saving: since
+    /// [`clear_modified`](Playlist::clear_modified) its rows, their order or
+    /// something a saved playlist holds about a row (title, artist, album,
+    /// the duration in whole seconds) changed. Row states and the other tag
+    /// fields are not saved and do not count.
     pub fn is_modified(&self) -> bool {
         self.modified
     }

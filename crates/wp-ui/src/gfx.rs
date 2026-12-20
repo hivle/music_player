@@ -211,7 +211,22 @@ struct LayoutEntry {
     w: f32,
     h: f32,
     layout: IDWriteTextLayout,
+    extent: Option<TextExtent>,
     stamp: u64,
+}
+
+/// Where the text of a layout lies relative to the layout's origin (from
+/// `DWRITE_TEXT_METRICS`; the width includes trailing whitespace).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextExtent {
+    /// Left edge of the text.
+    pub left: f32,
+    /// Top of the first line.
+    pub top: f32,
+    /// Width of the widest line.
+    pub width: f32,
+    /// Height of all lines.
+    pub height: f32,
 }
 
 #[derive(Default)]
@@ -919,6 +934,17 @@ fn hash_text(t: &str) -> u64 {
 /// Cached layout for (text, style, box). Small LRU: repeated draws of the
 /// same string cost no allocation.
 pub fn layout(text: &str, st: &TextStyle, max_w: f32, max_h: f32) -> Option<IDWriteTextLayout> {
+    layout_with_extent(text, st, max_w, max_h).map(|(l, _)| l)
+}
+
+/// [`layout`] together with where its text lies (measured once, when the
+/// layout is made; `None` if DirectWrite could not measure it).
+pub fn layout_with_extent(
+    text: &str,
+    st: &TextStyle,
+    max_w: f32,
+    max_h: f32,
+) -> Option<(IDWriteTextLayout, Option<TextExtent>)> {
     let (w, h) = (max_w.max(0.0), max_h.max(0.0));
     let hash = hash_text(text);
     let hit = with(|s| {
@@ -929,7 +955,7 @@ pub fn layout(text: &str, st: &TextStyle, max_w: f32, max_h: f32) -> Option<IDWr
             .find(|e| e.hash == hash && e.w == w && e.h == h && e.style == *st && e.text == text)
             .map(|e| {
                 e.stamp = clock;
-                e.layout.clone()
+                (e.layout.clone(), e.extent)
             })
     });
     if hit.is_some() {
@@ -962,6 +988,16 @@ pub fn layout(text: &str, st: &TextStyle, max_w: f32, max_h: f32) -> Option<IDWr
             }
         }
     }
+    let mut m = DWRITE_TEXT_METRICS::default();
+    // SAFETY: out-pointer to a local.
+    let extent = unsafe { lay.GetMetrics(&mut m) }
+        .is_ok()
+        .then_some(TextExtent {
+            left: m.left,
+            top: m.top,
+            width: m.widthIncludingTrailingWhitespace,
+            height: m.height,
+        });
     with(|s| {
         let e = LayoutEntry {
             hash,
@@ -970,6 +1006,7 @@ pub fn layout(text: &str, st: &TextStyle, max_w: f32, max_h: f32) -> Option<IDWr
             w,
             h,
             layout: lay.clone(),
+            extent,
             stamp: s.clock,
         };
         if s.layouts.len() < LAYOUT_CAPACITY {
@@ -978,7 +1015,7 @@ pub fn layout(text: &str, st: &TextStyle, max_w: f32, max_h: f32) -> Option<IDWr
             *victim = e;
         }
     });
-    Some(lay)
+    Some((lay, extent))
 }
 
 /// Size of the laid-out text (width includes trailing whitespace).
@@ -988,15 +1025,9 @@ pub fn measure(text: &str, st: &TextStyle) -> (f32, f32) {
     }
     let mut st = *st;
     st.wrap = false;
-    let Some(lay) = layout(text, &st, 100_000.0, 100_000.0) else {
-        return (0.0, 0.0);
-    };
-    let mut m = DWRITE_TEXT_METRICS::default();
-    // SAFETY: out-pointer to a local.
-    if unsafe { lay.GetMetrics(&mut m) }.is_ok() {
-        (m.widthIncludingTrailingWhitespace, m.height)
-    } else {
-        (0.0, 0.0)
+    match layout_with_extent(text, &st, 100_000.0, 100_000.0) {
+        Some((_, Some(e))) => (e.width, e.height),
+        _ => (0.0, 0.0),
     }
 }
 

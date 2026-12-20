@@ -15,7 +15,7 @@
 //! `Rc`, so the screens keep their selection and row commands stay valid.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 use wp_core::library::Library;
@@ -68,7 +68,7 @@ pub trait Shell {
 }
 
 /// What a row of the list on screen stands for.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum RowRef {
     /// An album group or day header: the rows under it.
     Header,
@@ -236,10 +236,13 @@ struct GroupInfo {
     cover_path: String,
 }
 
+/// The library's copy of a track ([`Library::tracks`] index), if any.
+fn lib_index(lib: &Library, t: &TrackInfo) -> Option<usize> {
+    lib.find_track(&t.path, if t.cue { t.start } else { 0.0 })
+}
+
 fn group_of(lib: &Library, t: &TrackInfo) -> GroupInfo {
-    let start = if t.cue { t.start } else { 0.0 };
-    if let Some(a) = lib
-        .find_track(&t.path, start)
+    if let Some(a) = lib_index(lib, t)
         .and_then(|i| lib.album_of_track(i))
         .and_then(|a| lib.albums().get(a))
     {
@@ -462,7 +465,7 @@ impl Bridge {
                 if let Some(ai) = lib.find_album(key) {
                     let al = &lib.albums()[ai];
                     let q = a.search(app::Tab::Albums);
-                    let hits: Option<std::collections::HashSet<usize>> =
+                    let hits: Option<HashSet<usize>> =
                         (!q.trim().is_empty()).then(|| lib.search_tracks(q).into_iter().collect());
                     let shown: Vec<usize> = al
                         .tracks
@@ -536,23 +539,58 @@ impl Bridge {
         map: &mut Vec<RowRef>,
     ) {
         let lib = a.library();
+        // The now-playing track's place in the library: two different
+        // library tracks are never the same song, so most rows need no
+        // path comparison.
+        let playing_lib = a.now_playing().and_then(|t| lib_index(lib, t));
         let mut last: Option<String> = None;
+        let mut last_cover = CoverId::NONE;
         let mut n = 0u32;
         for (row, t) in rows {
-            let g = group_of(lib, t);
-            if last.as_deref() != Some(g.key.as_str()) {
-                d.rows.push(Row::Group {
-                    title: g.title.clone(),
-                    artist: g.artist.clone(),
-                    year: g.year,
-                    cover: self.cover_id(&g.cover_path),
-                });
-                map.push(RowRef::Header);
-                last = Some(g.key);
-                n = 0;
-            }
+            let ti = lib_index(lib, t);
+            // A library album: its strings are copied only for a header,
+            // and its cover is looked up once per group.
+            let cover = match ti
+                .and_then(|i| lib.album_of_track(i))
+                .and_then(|ai| lib.albums().get(ai))
+            {
+                Some(al) => {
+                    if last.as_deref() != Some(al.key.as_str()) {
+                        last_cover = self.cover_id(&al.cover_path);
+                        d.rows.push(Row::Group {
+                            title: al.title.clone(),
+                            artist: al.artist.clone(),
+                            year: al.year,
+                            cover: last_cover,
+                        });
+                        map.push(RowRef::Header);
+                        last = Some(al.key.clone());
+                        n = 0;
+                    }
+                    last_cover
+                }
+                None => {
+                    let g = group_of(lib, t);
+                    let cover = self.cover_id(&g.cover_path);
+                    if last.as_deref() != Some(g.key.as_str()) {
+                        d.rows.push(Row::Group {
+                            title: g.title,
+                            artist: g.artist,
+                            year: g.year,
+                            cover,
+                        });
+                        map.push(RowRef::Header);
+                        last = Some(g.key);
+                        n = 0;
+                    }
+                    cover
+                }
+            };
             n += 1;
-            if d.playing.is_none() && a.is_now_playing(t) {
+            if d.playing.is_none()
+                && !matches!((ti, playing_lib), (Some(x), Some(y)) if x != y)
+                && a.is_now_playing(t)
+            {
                 d.playing = Some(d.rows.len());
             }
             d.rows.push(Row::Track {
@@ -560,7 +598,7 @@ impl Bridge {
                 title: track_title(t).to_owned(),
                 artist: t.artist.clone(),
                 seconds: track_seconds(t).round() as u32,
-                cover: self.cover_id(&g.cover_path),
+                cover,
                 played_at: String::new(),
             });
             map.push(RowRef::List(row));
@@ -651,7 +689,10 @@ impl Bridge {
         if r.list != c.data.id {
             return None;
         }
+        // Each row once, in the order asked for ("select all" names every
+        // row of a long list: no linear search per row).
         let mut out = Vec::new();
+        let mut seen = HashSet::new();
         for &i in &r.rows {
             match c.map.get(i) {
                 Some(RowRef::Header) => {
@@ -660,12 +701,12 @@ impl Bridge {
                         if *rr == RowRef::Header {
                             break;
                         }
-                        if !out.contains(rr) {
+                        if seen.insert(rr) {
                             out.push(rr.clone());
                         }
                     }
                 }
-                Some(rr) if !out.contains(rr) => out.push(rr.clone()),
+                Some(rr) if seen.insert(rr) => out.push(rr.clone()),
                 _ => {}
             }
         }
@@ -968,11 +1009,7 @@ impl ViewModel for Bridge {
             Cover::Ready {
                 bitmap,
                 exact: true,
-            } => Some(Rc::new(CoverImage {
-                w: bitmap.w,
-                h: bitmap.h,
-                bgra: bitmap.bgra.clone(),
-            })),
+            } => Some(bitmap),
             _ => None,
         })
         .flatten()
@@ -1362,6 +1399,7 @@ mod tests {
         let np = b.now_playing().unwrap();
         assert_eq!((np.title.as_str(), np.from.as_str()), ("01 Dawn", "Mix"));
         assert!(b.playlists()[0].playing);
+        assert_eq!(b.list().playing, Some(2));
         assert_eq!(b.up_next().total, 1); // Repeat all wraps to "02 Noon"
                                           // Deleting goes through the platform's confirmation.
         b.command(Command::DeletePlaylist(b.playlists()[0].id));
@@ -1369,6 +1407,59 @@ mod tests {
             dialogs.borrow().as_slice(),
             [Dialog::DeletePlaylist(_)]
         ));
+    }
+
+    #[test]
+    fn playlist_rows_outside_the_library() {
+        let tmp = TempDir::new("bridge_outside");
+        let (app, mut b, _) = setup(&tmp);
+        // Two files the library does not know, in one folder, between two
+        // library tracks; select-all names every row once.
+        let other = tmp.path("Other");
+        let mut tracks: Vec<TrackInfo> = app.borrow().library().tracks()[..2].to_vec();
+        for (i, name) in ["x1.wav", "x2.wav"].into_iter().enumerate() {
+            let path = paths::join(&other, name);
+            write_wav(&path, 0.4, 8000);
+            tracks.insert(
+                1 + i,
+                TrackInfo {
+                    path,
+                    title: format!("Outside {}", i + 1),
+                    ..TrackInfo::default()
+                },
+            );
+        }
+        let id = app.borrow_mut().new_playlist_with("Mixed", &tracks);
+        app.borrow_mut().show_playlist(id);
+        b.command(Command::SetTab(Tab::Playlist));
+        let l = b.list();
+        assert_eq!(
+            titles(&l),
+            [
+                "[Alpha]",
+                "01 Dawn",
+                "[Other]",
+                "Outside 1",
+                "Outside 2",
+                "[Alpha]",
+                "02 Noon"
+            ]
+        );
+        // Play the second outside file: its row is the playing one.
+        b.command(Command::Play(Rows {
+            list: l.id,
+            rows: vec![4],
+        }));
+        assert_eq!(b.now_playing().unwrap().title, "Outside 2");
+        let l = b.list();
+        assert_eq!(l.playing, Some(4));
+        // Rows named twice (a header and its rows) come back once, in order.
+        let all = Rows {
+            list: l.id,
+            rows: (0..l.rows.len()).collect(),
+        };
+        let (_, refs) = b.rows_of(&all).unwrap();
+        assert_eq!(refs, (0..4).map(RowRef::List).collect::<Vec<_>>());
     }
 
     #[test]

@@ -106,16 +106,10 @@ impl CoverId {
     pub const NONE: CoverId = CoverId(0);
 }
 
-/// A decoded cover: premultiplied BGRA, tightly packed rows.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CoverImage {
-    /// Width in pixels.
-    pub w: u32,
-    /// Height in pixels.
-    pub h: u32,
-    /// `w * h * 4` bytes, premultiplied BGRA.
-    pub bgra: Vec<u8>,
-}
+/// A decoded cover: premultiplied BGRA, tightly packed rows (`w`, `h`,
+/// `bgra`). The cover cache's own bitmap, so handing one to the screens
+/// shares the pixels instead of copying them.
+pub use crate::covers::Bitmap as CoverImage;
 
 /// What the window chrome shows; compared by value to find changes.
 #[derive(Clone, Debug, PartialEq, Default)]

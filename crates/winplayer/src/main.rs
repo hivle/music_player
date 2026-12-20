@@ -36,8 +36,8 @@ mod win {
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        IsIconic, IsWindowVisible, PostMessageW, WM_APP, WM_APPCOMMAND, WM_DPICHANGED,
-        WM_NCDESTROY, WM_QUERYENDSESSION, WM_SHOWWINDOW, WM_SIZE,
+        PostMessageW, WM_APP, WM_APPCOMMAND, WM_DPICHANGED, WM_NCDESTROY, WM_QUERYENDSESSION,
+        WM_SHOWWINDOW,
     };
 
     use winplayer::app::win::Sink;
@@ -48,7 +48,7 @@ mod win {
     use winplayer::ui::{text, Screens, StartOptions};
     use wp_ui::window;
 
-    /// Posted to a subclassed window to re-check what is on screen.
+    /// Posted to a subclassed window to look for a new mini window.
     const WM_VISIBILITY: u32 = WM_APP + 0x60;
     const SUBCLASS_ID: usize = 0x5750;
 
@@ -64,7 +64,6 @@ mod win {
         screens: RefCell<Option<Screens>>,
         subclassed: RefCell<HashSet<isize>>,
         visibility_posted: Cell<bool>,
-        visible: Cell<Option<bool>>,
     }
 
     thread_local! {
@@ -84,23 +83,19 @@ mod win {
             self.screens().map(|s| s.top_hwnd()).unwrap_or_default()
         }
 
-        /// Tells the App whether a window is on screen (position ticks run
-        /// only then), and subclasses a mini window that appeared.
+        /// Subclasses a mini window that appeared (a window was shown or
+        /// hidden).
+        ///
+        /// The App is never told that the UI is visible
+        /// (`App::set_ui_visible`): that only starts its 250 ms position
+        /// ticks, and the screens do not use them — they read the position
+        /// themselves, exactly when the clock, the seek bar or a lyric line
+        /// is due to change, and only while a window is on screen.
         fn update_visibility(&self) {
             self.visibility_posted.set(false);
             let Some(s) = self.screens() else { return };
-            let shown = |h: HWND| {
-                // SAFETY: plain queries on a window handle.
-                !h.is_invalid() && unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
-            };
             if let Some(m) = s.mini_hwnd() {
                 subclass(self, m);
-            }
-            let v = shown(s.main_hwnd()) || s.mini_hwnd().is_some_and(shown);
-            if self.visible.get() != Some(v)
-                && self.sink.with_app(|a| a.set_ui_visible(v)).is_some()
-            {
-                self.visible.set(Some(v));
             }
         }
 
@@ -162,7 +157,7 @@ mod win {
                 WM_DPICHANGED => {
                     let _ = c.sink.handle_main_message(h, msg, wp, lp);
                 }
-                WM_SIZE | WM_SHOWWINDOW => c.post_visibility(h),
+                WM_SHOWWINDOW => c.post_visibility(h),
                 // Windows is ending the session: the process may be ended
                 // without a Quit (the sink saves the App's state), so save
                 // the placement now, as the C++ app did.
@@ -301,7 +296,6 @@ mod win {
             screens: RefCell::new(None),
             subclassed: RefCell::new(HashSet::new()),
             visibility_posted: Cell::new(false),
-            visible: Cell::new(None),
         });
         CTX.with(|x| *x.borrow_mut() = Some(Rc::clone(&c)));
 

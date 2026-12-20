@@ -1117,6 +1117,16 @@ pub fn load_playlist_file(path: &str) -> Result<Vec<PlaylistEntry>, PlaylistErro
 // Writing
 // ---------------------------------------------------------------------------
 
+/// The whole seconds `#EXTINF` holds for a duration; -1 = unknown. Two
+/// durations with the same value here give the same saved file.
+pub(crate) fn extinf_seconds(duration: f64) -> i64 {
+    if duration > 0.0 && duration.is_finite() {
+        duration.round() as i64
+    } else {
+        -1
+    }
+}
+
 /// The M3U8 text [`save_m3u8`] writes for a playlist in folder `dir`.
 fn render_m3u8(dir: &str, tracks: &[TrackInfo], relative_paths: bool) -> String {
     let mut prefix = String::with_capacity(dir.len() + 1);
@@ -1131,12 +1141,7 @@ fn render_m3u8(dir: &str, tracks: &[TrackInfo], relative_paths: bool) -> String 
         if t.path.is_empty() || t.path.contains(['\r', '\n']) {
             continue;
         }
-        let seconds = if t.duration > 0.0 && t.duration.is_finite() {
-            t.duration.round() as i64
-        } else {
-            -1
-        };
-        let _ = write!(out, "#EXTINF:{seconds},");
+        let _ = write!(out, "#EXTINF:{},", extinf_seconds(t.duration));
         push_one_line(&mut out, &t.display_name());
         out.push_str(NEWLINE);
         if !t.album.is_empty() {

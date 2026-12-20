@@ -1345,8 +1345,9 @@ impl Handler for PopupWin {
                     false
                 }
                 MouseEvent::Leave => {
-                    self.btn_hover = None;
-                    ui.invalidate();
+                    if self.btn_hover.take().is_some() {
+                        ui.invalidate();
+                    }
                     false
                 }
                 MouseEvent::Double(..) => false,

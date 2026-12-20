@@ -110,6 +110,9 @@ pub(super) struct Shared {
     pump: Cell<HWND>,
     posted: Cell<bool>,
     busy: Cell<bool>,
+    /// The model changed for a reason the screens did not cause
+    /// ([`Screens::refresh`]) since the last re-read.
+    stale: Cell<bool>,
     snap: RefCell<Rc<Snap>>,
     covers: RefCell<CoverCache>,
     cover_serial: Cell<u64>,
@@ -305,7 +308,10 @@ impl Shared {
                 break;
             }
         }
-        if model_changed || rounds == 0 {
+        // One re-read covers the commands just run and the refreshes their
+        // events asked for meanwhile (a command's own App events arrive
+        // inside it): the wake-up those posted then finds nothing to do.
+        if model_changed || self.stale.get() {
             self.reread();
         }
         self.busy.set(false);
@@ -319,14 +325,14 @@ impl Shared {
             Ok(m) => Rc::new(Snap::read(&*m)),
             Err(_) => return,
         };
+        self.stale.set(false);
         if snap.settings.theme != theme::mode() {
             window::set_theme_mode(snap.settings.theme);
         }
         *self.snap.borrow_mut() = snap.clone();
+        // Only decoded covers are kept (a miss is asked for again when it
+        // is next painted), so nothing needs dropping here.
         let missed = self.cover_missed.replace(false);
-        if missed {
-            self.covers.borrow_mut().clear();
-        }
         // Mini mode follows the model.
         let mini_alive = self.mini.borrow().as_ref().is_some_and(Window::alive);
         if snap.view.mini && !mini_alive {
@@ -630,6 +636,7 @@ impl Screens {
             pump: Cell::new(pump),
             posted: Cell::new(false),
             busy: Cell::new(false),
+            stale: Cell::new(false),
             snap: RefCell::new(snap.clone()),
             covers: RefCell::new(HashMap::new()),
             cover_serial: Cell::new(0),
@@ -666,6 +673,7 @@ impl Screens {
 
     /// Re-reads the model soon (coalesced; cheap to call often).
     pub fn refresh(&self) {
+        self.sh.stale.set(true);
         self.sh.post();
     }
 

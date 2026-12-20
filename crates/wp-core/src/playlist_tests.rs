@@ -725,10 +725,11 @@ fn apply_tags_and_state() {
     pl.set_state(999_999_999, TrackState::Missing);
     pl.set_state(b, TrackState::Unplayable); // same state
     assert_eq!(pl.version(), v);
+    // A state is shown (new version) but not saved in playlist files.
     pl.clear_modified();
     pl.set_state(b, TrackState::Loaded);
     assert!(pl.version() > v);
-    assert!(pl.is_modified());
+    assert!(!pl.is_modified());
 
     assert!((pl.total_duration() - (200.5 + 240.0 + 60.0 + 200.5)).abs() < 1e-9);
 
@@ -1241,4 +1242,131 @@ fn natural_key_ascii_matches_folded() {
         append_natural_key(&mut slow, text::fold_case(s).as_bytes());
         assert_eq!(fast, slow, "{s}");
     }
+}
+
+/// Reading the tags of a playlist loaded from its own file must not make it
+/// need saving: only what the file holds counts as modified.
+#[test]
+fn tag_results_modify_only_what_is_saved() {
+    use crate::playlist_io::{load_playlist_file, save_m3u8};
+
+    let base = std::env::temp_dir().into_os_string().into_string().unwrap();
+    let dir = paths::join(
+        &paths::absolute(&base),
+        &format!("wp_test_playlist_{}_saved_fields", std::process::id()),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    paths::create_dirs(&dir).unwrap();
+    let file = paths::join(&dir, "list.m3u8");
+    let read = |f: &str| paths::read_file(f, paths::DEFAULT_READ_LIMIT).unwrap();
+    let song = |name: &str| paths::join(&dir, name);
+
+    let mut first = Playlist::new("L");
+    let mut img = CueE(&song("img.flac"), 60.0, 0.0, 2, "Second Part");
+    img.duration = Some(240.0);
+    first.add(
+        &[
+            E(
+                &song("a.mp3"),
+                "Paper Boats",
+                "Lin Yu",
+                "Far Shore",
+                0,
+                201.4,
+            ),
+            E(&song("b.mp3"), "Lanterns", "", "", 0, 95.0),
+            img,
+            pt(&song("gone.mp3"), "Gone"),
+        ],
+        None,
+    );
+    save_m3u8(&file, first.items(), true).unwrap();
+    let saved = read(&file);
+
+    // The next start: rows from the file, then their tags arrive.
+    let mut pl = Playlist::new("L");
+    pl.add(&load_playlist_file(&file).unwrap(), None);
+    pl.clear_modified();
+    let (a, b, c, gone) = (pl[0].id, pl[1].id, pl[2].id, pl[3].id);
+    let tags_a = TagFields {
+        title: "Paper Boats".into(),
+        artist: "Lin Yu".into(),
+        album: "Far Shore".into(),
+        album_artist: "Lin Yu".into(),
+        year: 2019,
+        disc_no: 1,
+        track_no: 3,
+        duration: 201.4, // the file says 201
+        bitrate: 320,
+        sample_rate: 44_100,
+        channels: 2,
+    };
+    let v = pl.version();
+    pl.apply_tags(a, &tags_a);
+    assert!(pl.version() > v); // the views show the new state and details
+    assert_eq!(pl[0].state, TrackState::Loaded);
+    assert_eq!(pl[0].duration, 201.4);
+    assert_eq!(pl[0].year, 2019);
+    pl.apply_tags(
+        b,
+        &TagFields {
+            duration: 95.3,
+            bitrate: 128,
+            ..TagFields::default()
+        },
+    );
+    // The last track of a sheet: the file's length minus its start.
+    pl.apply_tags(
+        c,
+        &TagFields {
+            title: "Whole Image".into(),
+            duration: 300.2,
+            sample_rate: 48_000,
+            ..TagFields::default()
+        },
+    );
+    pl.set_state(gone, TrackState::Missing);
+    pl.mark_tags_failed(b);
+    assert!(!pl.is_modified());
+    // And indeed the file would come out the same.
+    let again = paths::join(&dir, "again.m3u8");
+    save_m3u8(&again, pl.items(), true).unwrap();
+    assert_eq!(read(&again), saved);
+
+    // A duration that rounds to another second is saved.
+    pl.apply_tags(
+        b,
+        &TagFields {
+            duration: 95.6,
+            ..TagFields::default()
+        },
+    );
+    assert!(pl.is_modified());
+    // So are a new title, artist or album, one at a time.
+    for field in 0..3 {
+        pl.clear_modified();
+        let mut t = tags_a.clone();
+        match field {
+            0 => t.title = "Paper Boats (Live)".into(),
+            1 => t.artist = "Lin Yu Trio".into(),
+            _ => t.album = "Farther Shore".into(),
+        }
+        pl.apply_tags(a, &t);
+        assert!(pl.is_modified(), "field {field}");
+        pl.apply_tags(a, &tags_a);
+        assert!(pl.is_modified());
+    }
+    // A first duration for a row that had none is saved too.
+    pl.clear_modified();
+    pl.apply_tags(
+        gone,
+        &TagFields {
+            duration: 12.0,
+            ..TagFields::default()
+        },
+    );
+    assert_eq!(pl[3].state, TrackState::Loaded);
+    assert!(pl.is_modified());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
