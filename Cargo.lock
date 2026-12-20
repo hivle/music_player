@@ -710,6 +710,7 @@ dependencies = [
  "rubato",
  "symphonia",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -725,6 +726,7 @@ name = "wp-ui"
 version = "2.0.0"
 dependencies = [
  "windows",
+ "windows-core",
 ]
 
 [[package]]
