@@ -1,0 +1,306 @@
+/* WinPlayer fusion: one 340×640 layout, two themes. Every colour is a custom property set by mock.js from theme.js
+   (--name = colour, --g-name = gradient); this file only holds metrics and structure, identical for both themes.
+   Direct2D-cheap only: fills, linear gradients, 1px lines, rounded rects, small offset shadows. */
+@font-face { font-family: "Segoe UI"; font-weight: 400; src: local("Open Sans"), local("OpenSans-Regular"); }
+@font-face { font-family: "Segoe UI"; font-weight: 600; src: local("Open Sans Semibold"), local("OpenSans-Semibold"); }
+@font-face { font-family: "Segoe UI"; font-weight: 700; src: local("Open Sans Bold"), local("OpenSans-Bold"); }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: #7d8187; }
+body { font: 12px/16px "Segoe UI", "Open Sans", "Noto Sans", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  color: var(--text); -webkit-font-smoothing: antialiased; }
+svg { display: block; flex: none; }
+.ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.num { font-variant-numeric: tabular-nums; }
+.drop { text-shadow: 0 1px 0 var(--textDrop); }
+.grow { flex: 1 1 0; min-width: 0; }
+
+/* ───────── window: 340×640 incl. 1px border → 338×638 inside; gutter 8 on both sides ───────── */
+.win { position: relative; width: 340px; height: 640px; overflow: hidden; border: 1px solid var(--windowBorder); background: var(--listBg); }
+.win::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 60; border: 1px solid var(--windowInnerLine); border-bottom-color: transparent; }
+
+/* ───────── title bar (0–28) + header (28–132): one continuous skin ───────── */
+.titlebar { position: absolute; left: 0; top: 0; width: 338px; height: 28px; background: var(--g-titleBar); box-shadow: inset 0 1px 0 var(--highlight); }
+.brand { position: absolute; left: 8px; top: 5px; height: 18px; display: flex; align-items: center; gap: 6px;
+  font-size: 12.5px; font-weight: 700; color: var(--brandText); }
+.caption { position: absolute; right: 8px; top: 0; height: 20px; display: flex; z-index: 5;
+  border: 1px solid var(--capBorder); border-top: 0; border-radius: 0 0 4px 4px; overflow: hidden; box-shadow: 0 1px 0 var(--etchLight); }
+.caption > span { width: 26px; height: 19px; display: flex; align-items: center; justify-content: center; gap: 3px;
+  background: var(--g-capBtn); border-right: 1px solid var(--capDivider); box-shadow: inset 1px 0 0 var(--etchLight); }
+.caption > span.set { width: 34px; }
+.caption > span.hover { background: var(--g-btnHover); }
+.caption > span.set.pressed { background: var(--g-capPressed); box-shadow: inset 0 1px 2px var(--btnCheckedInset); }
+.caption > span.set.pressed > svg { position: relative; top: 1px; }
+.caption > span.close { width: 38px; border-right: 0; background: var(--g-capClose); box-shadow: inset 1px 0 0 rgba(255,255,255,.3); }
+
+.header { position: absolute; left: 0; top: 28px; width: 338px; height: 104px; background: var(--g-header); }
+.header .art { position: absolute; left: 8px; top: 6px; cursor: pointer; }
+.header .info { position: absolute; left: 80px; top: 6px; width: 250px; height: 64px; }
+.header h1 { font-size: 14px; line-height: 18px; font-weight: 700; color: var(--headerTitle); text-shadow: 0 1px 0 var(--textDrop); margin-top: -1px; }
+.header .meta { font-size: 11.5px; line-height: 16px; color: var(--headerMeta); text-shadow: 0 1px 0 var(--textDrop); }
+.header .meta b { font-weight: 400; color: var(--headerMetaStrong); }
+
+/* LCD: 7-segment elapsed · NEXT <song> · / total. The ONLY place time is shown. */
+.lcd { position: absolute; border-radius: 4px; overflow: hidden; border: 1px solid var(--lcdBorder);
+  background: var(--g-lcd); box-shadow: inset 0 2px 3px var(--lcdInset), 0 1px 0 var(--lcdBelow); }
+.header .lcd { left: 0; right: 0; bottom: 0; height: 26px; display: flex; align-items: center; gap: 7px; padding: 0 7px 0 7px; }
+.lcd .next { flex: 0 1 auto; min-width: 0; height: 20px; margin: 0 -4px; padding: 0 4px; display: flex; align-items: center; gap: 4px; font-size: 11.5px; line-height: 16px;
+  color: var(--lcdText); cursor: pointer; border: 1px solid transparent; border-radius: 3px; }
+.lcd .next b { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.lcd .next .dd { flex: none; margin-left: 1px; }
+.lcd .next.hover { border-color: var(--lcdHoverHi) var(--lcdHoverLo) var(--lcdHoverLo) var(--lcdHoverHi); background: var(--lcdHoverBg); }
+.lcd .next.pressed { border-color: var(--lcdHoverLo) var(--lcdHoverHi) var(--lcdHoverHi) var(--lcdHoverLo); background: var(--lcdPressedBg); }
+.lcd .next.pressed > * { position: relative; top: 1px; }
+.lcd .lab { font-size: 9px; line-height: 12px; font-weight: 700; letter-spacing: .2px; color: var(--lcdLabel); position: relative; top: .5px; }
+.lcd .tot { margin-left: auto; flex: none; font-size: 11px; line-height: 16px; color: var(--lcdTotal); white-space: nowrap; }
+
+/* slim lyric line under cover + info (karaoke sweep); in Lyrics view it says where the song plays from */
+.lline { position: absolute; left: 8px; right: 8px; top: 76px; height: 22px; padding: 0 6px 0 9px; display: flex; align-items: center; gap: 8px;
+  border-radius: 3px; border: 1px solid var(--llineBorder); background: var(--llineBg); box-shadow: inset 0 1px 2px var(--llineInset), 0 1px 0 var(--llineBelow);
+  overflow: hidden; white-space: nowrap; cursor: pointer; text-shadow: 0 1px 0 var(--textDrop); }
+.lline::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; border-radius: 2px 0 0 2px; background: var(--llineBar); }
+.lline.hover { border-color: var(--llineHoverBorder); background: var(--llineHoverBg); }
+.lline.none { color: var(--lyricLineTr); gap: 6px; }
+.lline.none::before, .lline.from::before { background: var(--llineBarOff); }
+.lline.from { cursor: default; }
+.lline.idle { visibility: hidden; }
+.lline .o { flex: none; font-size: 13px; line-height: 20px; font-weight: 700; color: var(--lyricLineText); text-shadow: 0 1px 0 var(--textDrop); }
+.lline .tr { flex: 1 1 0; min-width: 0; font-size: 11px; line-height: 20px; color: var(--lyricLineTr); overflow: hidden; text-overflow: ellipsis; }
+.lline .from { font-size: 12px; color: var(--lyricLineTr); }
+.lline .from b { color: var(--lyricLineText); }
+.kara { position: relative; display: inline-block; white-space: nowrap; }
+.kara .s { position: absolute; left: 0; top: 0; overflow: hidden; white-space: nowrap; color: var(--karaokeSung); }
+
+/* covers */
+.cover { position: relative; display: block; flex: none; background: #888; box-shadow: 0 0 0 1px var(--coverBorder), 0 2px 4px var(--coverShadow); }
+.cover img { display: block; width: 100%; height: 100%; }
+.cover::after { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 1px var(--coverInner); }
+.cover.flat { box-shadow: 0 0 0 1px var(--coverBorder); }
+
+/* ───────── play bar (132–194): seek + volume | transport, Shuffle, Repeat … Lyrics ───────── */
+.playbar { position: absolute; left: 0; top: 132px; width: 338px; height: 62px; background: var(--g-playBar);
+  border-top: 1px solid var(--playBarTop); border-bottom: 1px solid var(--playBarBottom); box-shadow: inset 0 1px 0 var(--playBarHighlight); }
+.seekrow { position: absolute; left: 8px; right: 8px; top: 6px; height: 16px; display: flex; align-items: center; gap: 6px; }
+.seekrow .vsep { height: 16px; margin: 0 1px; }
+.track { position: relative; flex: 1; height: 7px; border-radius: 4px; border: 1px solid var(--grooveBorder); background: var(--g-groove); box-shadow: 0 1px 0 var(--etchLight); }
+.track .fill { position: absolute; left: -1px; top: -1px; bottom: -1px; border-radius: 4px 0 0 4px; border: 1px solid var(--fillBorder); border-right: 0;
+  background: var(--g-fill); box-shadow: inset 0 1px 0 rgba(255,255,255,.3); }
+.knob { position: absolute; top: 50%; width: 13px; height: 13px; margin: -7px 0 0 -7px; border-radius: 50%; border: 1px solid var(--knobBorder);
+  background: var(--g-knob); box-shadow: inset 0 1px 0 #fff, 0 1px 2px rgba(0,0,0,.35); }
+.knob::after { content: ""; position: absolute; left: 3px; top: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--g-knobDot); box-shadow: inset 0 1px 1px rgba(0,0,0,.35); }
+.knob.sm { width: 11px; height: 11px; margin: -6px 0 0 -6px; }
+.knob.sm::after { left: 3px; top: 3px; width: 3px; height: 3px; }
+.track.vol { flex: none; width: 56px; }
+.track .fill.muted { border-color: var(--fillMutedBorder); background: var(--g-fillMuted); }
+.knob.hover { background: var(--g-btnHover); border-color: var(--btnHoverBorder); }
+.knob.drag { background: var(--g-btnChecked); border-color: var(--btnCheckedBorder); box-shadow: inset 0 1px 2px var(--btnCheckedInset); }
+.track .hov { position: absolute; top: -3px; bottom: -3px; width: 1px; margin-left: -1px; background: var(--accentText); }
+.track.off .fill, .track.off .knob { display: none; }
+.round.off > svg { opacity: 1; }
+.ctlrow { position: absolute; left: 8px; right: 8px; top: 26px; height: 32px; display: flex; align-items: center; gap: 4px; }
+.ctlrow .transport { display: flex; align-items: center; gap: 3px; }
+.ctlrow .vsep { height: 22px; margin: 0 2px 0 3px; }
+.vsep { width: 2px; flex: none; border-left: 1px solid var(--etchDark); border-right: 1px solid var(--etchLight); }
+
+/* round transport buttons: bezel ring + face; Play is the one blue gel */
+.round { position: relative; flex: none; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--roundBorder); background: var(--g-roundBezel); box-shadow: 0 1px 0 var(--etchLight), 0 1px 2px rgba(0,0,0,.28); }
+.round::before { content: ""; position: absolute; inset: 1px; border-radius: 50%; background: var(--g-roundFace); box-shadow: inset 0 1px 0 rgba(255,255,255,.45); }
+.round.play::before { inset: 1px; border: 1px solid var(--playGelBorder); background: var(--g-playGel); box-shadow: inset 0 1px 0 rgba(255,255,255,.55); }
+.round > svg { position: relative; }
+
+/* push buttons + toggles */
+.btn { height: 24px; padding: 0 7px 0 5px; display: inline-flex; align-items: center; gap: 4px; flex: none;
+  border: 1px solid var(--btnBorder); border-bottom-color: var(--btnBorderBottom); border-radius: 3px; background: var(--g-btn);
+  box-shadow: inset 0 1px 0 var(--highlight), 0 1px 0 var(--etchLight); color: var(--btnText); text-shadow: 0 1px 0 var(--textDrop); white-space: nowrap; cursor: default; }
+.btn.hover { border-color: var(--btnHoverBorder); background: var(--g-btnHover); }
+.btn.checked { border-color: var(--btnCheckedBorder); background: var(--g-btnChecked); color: var(--btnCheckedText);
+  box-shadow: inset 0 1px 3px var(--btnCheckedInset), 0 1px 0 var(--etchLight); }
+.btn.checked > * { position: relative; top: 1px; }
+.btn.flat { height: 20px; border-color: transparent; background: none; box-shadow: none; padding: 0 5px 0 3px; }
+.ctlrow .btn { padding: 0 6px 0 5px; }
+.ctlrow .btn.icon { width: 28px; padding: 0; justify-content: center; }
+.btn.focus::after { content: ""; position: absolute; inset: 2px; border: 1px dotted var(--focusRing); border-radius: 1px; pointer-events: none; }
+.btn { position: relative; }
+.btn.default { border-color: var(--defaultBtnBorder); box-shadow: inset 0 0 0 1px var(--highlight), 0 1px 0 var(--etchLight); }
+.status .btn.flat.hover { border-color: var(--btnHoverBorder); background: var(--g-btnHover); box-shadow: inset 0 1px 0 var(--highlight); }
+.status .btn.flat.pressed { border-color: var(--btnCheckedBorder); background: var(--g-btnChecked); box-shadow: inset 0 1px 3px var(--btnCheckedInset); color: var(--btnCheckedText); }
+.status .btn.flat.pressed > * { position: relative; top: 1px; }
+
+/* ───────── tab strip (194–218) ───────── */
+.tabs { position: absolute; left: 0; top: 194px; width: 338px; height: 24px; padding: 0 8px; display: flex; align-items: flex-end; gap: 2px;
+  background: var(--g-tabStrip); border-bottom: 1px solid var(--tabStripBottom); }
+.tab { position: relative; flex: 1 1 0; min-width: 0; height: 20px; display: flex; align-items: center; justify-content: center; gap: 4px;
+  border: 1px solid var(--tabBorder); border-bottom: 0; border-radius: 3px 3px 0 0; background: var(--g-tab);
+  box-shadow: inset 0 1px 0 var(--tabInnerTop); color: var(--tabText); text-shadow: 0 1px 0 var(--textDrop); }
+.tab.sel { height: 23px; margin-bottom: -1px; padding-bottom: 2px; z-index: 1; border-color: var(--tabSelBorder); background: var(--g-tabSel);
+  box-shadow: inset 0 1px 0 var(--highlight); color: var(--tabSelText); font-weight: 700; }
+.tab.sel::after { content: ""; position: absolute; left: 2px; right: 2px; top: 0; height: 2px; border-radius: 2px 2px 0 0; background: var(--g-tabRule); }
+
+/* list toolbar (218–246) */
+.ltools { position: absolute; left: 0; top: 218px; width: 338px; height: 28px; padding: 0 8px; display: flex; align-items: center; gap: 5px;
+  background: var(--g-toolbar); border-bottom: 1px solid var(--toolbarBottom); }
+.ltools .lab { color: var(--chromeText); text-shadow: 0 1px 0 var(--textDrop); margin-left: 1px; }
+.search { flex: 1 1 0; min-width: 0; height: 22px; display: flex; align-items: center; gap: 5px; padding: 0 6px;
+  border: 1px solid var(--fieldBorder); border-radius: 3px; background: var(--g-field);
+  box-shadow: inset 0 1px 2px var(--fieldInset), 0 1px 0 var(--etchLight); color: var(--placeholder); }
+.combo { height: 22px; padding: 0 0 0 5px; display: inline-flex; align-items: center; gap: 4px; flex: none;
+  border: 1px solid var(--fieldBorder); border-radius: 3px; background: var(--g-field); color: var(--text);
+  box-shadow: inset 0 1px 1px var(--fieldInset), 0 1px 0 var(--etchLight); }
+.combo .v { flex: 1 1 0; min-width: 0; }
+.combo .pm { flex: none; margin-left: -1px; }
+.combo.open i { background: var(--g-btnChecked); box-shadow: inset 0 1px 2px var(--btnCheckedInset); }
+.combo.dis, .search.dis { opacity: 1; color: var(--text3); }
+.combo i { width: 18px; height: 20px; display: flex; align-items: center; justify-content: center; border-left: 1px solid var(--btnBorder);
+  border-radius: 0 2px 2px 0; background: var(--g-btn); box-shadow: inset 0 1px 0 var(--highlight); }
+
+/* lyrics view bar (194–224) replaces tabs + toolbar */
+.viewbar { position: absolute; left: 0; top: 194px; width: 338px; height: 30px; padding: 0 8px; display: flex; align-items: center; gap: 7px;
+  background: var(--g-viewBar); border-bottom: 1px solid var(--toolbarBottom); box-shadow: inset 0 1px 0 var(--highlight); }
+
+/* ───────── list area (246–614) ───────── */
+.scroll { position: absolute; left: 0; top: 246px; width: 323px; bottom: 24px; overflow: hidden; background: var(--listBg); }
+.sbar { position: absolute; right: 0; top: 246px; width: 15px; bottom: 24px; background: var(--g-sbTrack); border-left: 1px solid var(--sbBorder); }
+.sbar .arrow, .sbar .thumb { position: absolute; left: 0; width: 14px; display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--sbPartBorder); border-radius: 2px; background: var(--g-sbPart); box-shadow: inset 1px 1px 0 var(--highlight); }
+.sbar .arrow { height: 15px; } .sbar .arrow.up { top: 0; } .sbar .arrow.down { bottom: 0; }
+.sbar .thumb { flex-direction: column; gap: 1px; }
+.sbar .thumb i { width: 6px; height: 2px; border-top: 1px solid var(--sbArrow); border-bottom: 1px solid var(--highlight); opacity: .8; }
+
+/* album group header (32) + track rows (22): cover centre = number centre (x 19), title x 38 */
+.ghead { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; background: var(--g-groupHead);
+  border-bottom: 1px solid var(--groupLine); box-shadow: inset 0 1px 0 var(--groupHighlight); }
+.row + .ghead { border-top: 1px solid var(--groupLine); height: 33px; }
+.ghead .meta { flex: 1 1 0; min-width: 0; display: flex; align-items: baseline; gap: 6px; }
+.ghead .gt { flex: none; max-width: 170px; font-weight: 700; color: var(--groupTitle); text-shadow: 0 1px 0 var(--textDrop); }
+.ghead .gs { flex: 1 1 0; min-width: 0; font-size: 11px; color: var(--groupMeta); text-shadow: 0 1px 0 var(--textDrop); }
+.row { height: 22px; display: flex; align-items: center; border: 1px solid transparent; border-width: 1px 0; color: var(--rowText); }
+.row.alt { background: var(--rowAlt); }
+.c-num { width: 30px; padding-left: 8px; flex: none; display: flex; justify-content: center; align-items: center; height: 20px; color: var(--rowNum); font-size: 11px; }
+.c-title { flex: 1 1 0; min-width: 0; padding-left: 8px; line-height: 20px; }
+.c-time { width: 44px; flex: none; text-align: right; padding-right: 8px; color: var(--rowTime); font-size: 11px; line-height: 20px; }
+.row.hover { background: var(--g-rowHover); border-color: var(--rowHoverBorder); }
+.row.sel { background: var(--g-rowSel); border-top-color: var(--rowSelTop); border-bottom-color: var(--rowSelBottom); color: var(--rowSelText); text-shadow: 0 1px 0 var(--selDrop); }
+.row.sel .c-num, .row.sel .c-time { color: var(--rowSelText2); }
+.row.playing .c-title { color: var(--playingText); font-weight: 700; }
+.row.playing .c-time { color: var(--playingText); }
+.row.sel.playing .c-title, .row.sel.playing .c-time { color: var(--rowSelText); }
+.row.focus { position: relative; }
+.row.focus::after { content: ""; position: absolute; left: 1px; right: 1px; top: 0; bottom: 0; border: 1px dotted var(--focusRing); pointer-events: none; }
+.row.sel.focus::after { border-color: var(--focusRingOnSel); }
+.c-art { width: 30px; padding-left: 8px; flex: none; height: 20px; display: flex; align-items: center; justify-content: center; }
+.c-art .cover { box-shadow: 0 0 0 1px var(--coverBorder); }
+.c-artist { width: 92px; flex: none; padding-left: 8px; color: var(--text2); font-size: 11px; line-height: 20px; }
+.row.sel .c-artist { color: var(--rowSelText2); }
+.c-when { color: var(--playedAt); }
+.row.playing .c-when { color: var(--playingText); }
+.dhead .at { margin-left: auto; font-size: 10.5px; }
+.dhead { height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 8px; background: var(--g-groupHead);
+  border-bottom: 1px solid var(--groupLine); box-shadow: inset 0 1px 0 var(--groupHighlight); }
+.row + .dhead { border-top: 1px solid var(--groupLine); height: 25px; }
+.dhead b { color: var(--dayHeadText); text-shadow: 0 1px 0 var(--textDrop); }
+.dhead span { font-size: 11px; color: var(--groupMeta); text-shadow: 0 1px 0 var(--textDrop); }
+
+/* Albums tab: list with 36px covers (44px rows) so full titles stay readable */
+.arow { height: 44px; display: flex; align-items: center; gap: 9px; padding: 0 8px; border: 1px solid transparent; border-width: 1px 0; }
+.arow.alt { background: var(--rowAlt); }
+.arow .meta { flex: 1 1 0; min-width: 0; }
+.arow .t { font-weight: 700; line-height: 16px; color: var(--text); display: flex; align-items: center; gap: 4px; }
+.arow .a { font-size: 11px; line-height: 15px; color: var(--text2); }
+.arow .n { flex: none; font-size: 11px; color: var(--text3); }
+.arow.hover { background: var(--g-rowHover); border-color: var(--rowHoverBorder); }
+.arow.playing .t { color: var(--playingText); }
+
+/* full lyrics (224–614): centred, current line boxed with the karaoke sweep, hover shows the jump time */
+.lyrics { position: absolute; left: 0; top: 224px; width: 338px; bottom: 24px; overflow: hidden; text-align: center; padding-top: 14px; background: var(--g-lyricsBg); }
+.ly { position: relative; width: 322px; margin: 0 auto 6px; padding: 4px 0 5px; border: 1px solid transparent; border-radius: 4px; }
+.ly .o { font-size: 13.5px; line-height: 19px; color: var(--lyric); }
+.ly .tr { font-size: 11px; line-height: 14px; color: var(--lyricTr); }
+.ly.far .o { color: var(--lyricFar); } .ly.far .tr { color: var(--lyricFarTr); }
+.ly.far2 .o { color: var(--lyricFar2); } .ly.far2 .tr { color: var(--lyricFar2Tr); }
+.ly.cur { padding: 7px 0 8px; border-color: var(--lyricCurBorder); background: var(--g-lyricCur); box-shadow: inset 0 1px 0 var(--groupHighlight); }
+.ly.cur .o { font-size: 18px; line-height: 25px; font-weight: 700; color: var(--lyricCurText); }
+.ly.cur .tr { font-size: 12px; line-height: 16px; color: var(--lyricCurTr); }
+.ly.hover { cursor: pointer; }
+.ly.hover .o { color: var(--lyricHoverText); }
+.ly.hover .tr { color: var(--lyricHoverTr); }
+.ly .ts { position: absolute; right: 8px; top: 5px; font-size: 11px; line-height: 14px; color: var(--lyricStamp); display: flex; align-items: center; gap: 3px; }
+.lyrics .fade { position: absolute; left: 0; right: 0; }
+.lyrics .fade.t { top: 0; height: 12px; background: var(--g-lyricsFadeTop); }
+.lyrics .fade.b { bottom: 0; height: 44px; background: var(--g-lyricsFadeBottom); }
+
+/* ───────── bottom strip (614–638) ───────── */
+.status { position: absolute; left: 0; bottom: 0; width: 338px; height: 24px; padding: 0 18px 0 5px; display: flex; align-items: center; gap: 3px;
+  background: var(--g-status); box-shadow: inset 0 1px 0 var(--highlight); border-top: 1px solid var(--statusTop);
+  font-size: 11px; color: var(--statusText); text-shadow: 0 1px 0 var(--textDrop); }
+.status .btn.flat { font-size: 11.5px; color: var(--statusStrong); gap: 5px; }
+.status .cnt { margin-left: auto; }
+.sizegrip { position: absolute; right: 2px; bottom: 2px; }
+
+/* ───────── settings menu (drops from the gear, right edge on the gutter) ───────── */
+.menu { position: absolute; right: 8px; top: 20px; width: 214px; z-index: 40; padding: 2px; border: 1px solid var(--menuBorder); border-radius: 0 0 3px 3px;
+  background: var(--menuBg); box-shadow: 2px 3px 0 var(--menuShadow), inset 0 1px 0 var(--highlight); }
+.menu::before { content: ""; position: absolute; left: 28px; top: 2px; bottom: 2px; width: 2px; border-left: 1px solid var(--menuGutterDark); border-right: 1px solid var(--menuGutterLight); }
+.mi { position: relative; height: 22px; display: flex; align-items: center; padding: 0 8px 0 0; border: 1px solid transparent; border-radius: 3px; color: var(--menuText); }
+.mi .ic { width: 28px; flex: none; display: flex; justify-content: center; }
+.mi .tx { padding-left: 8px; flex: 1 1 0; min-width: 0; white-space: nowrap; }
+.mi .k { color: var(--menuText2); font-size: 11px; display: flex; align-items: center; gap: 5px; }
+.mi.bold .tx { font-weight: 700; }
+.mi .sub { margin-right: -2px; }
+.mi.hover { background: var(--g-menuHover); border-color: var(--menuHoverBorder); }
+.mhead.first { margin-top: 0; border-top: 0; }
+.mhead { position: relative; z-index: 1; height: 21px; margin: 1px 0 1px; padding-left: 8px; display: flex; align-items: center; font-weight: 700; font-size: 11.5px;
+  color: var(--menuHeadText); background: var(--g-menuHead); border-top: 1px solid var(--menuGutterDark); border-bottom: 1px solid var(--menuGutterDark); text-shadow: 0 1px 0 var(--textDrop); }
+.msep { height: 7px; margin-left: 32px; display: flex; align-items: center; }
+.msep::after { content: ""; flex: 1; height: 2px; border-top: 1px solid var(--menuGutterDark); border-bottom: 1px solid var(--menuGutterLight); }
+
+/* ───────── tooltips (Win7): gradient, 1px border, radius 3, hard 1px shadow ───────── */
+.tip { position: absolute; z-index: 55; height: 22px; padding: 0 7px; display: flex; align-items: center; white-space: nowrap; font-size: 12px;
+  color: var(--tipText); border: 1px solid var(--tipBorder); border-radius: 3px; background: var(--g-tip); box-shadow: 1px 2px 0 var(--tipShadow); }
+
+/* ───────── popups: playlist picker, Up next, list context menu (same skin as the settings menu) ───────── */
+.pop { position: absolute; z-index: 40; padding: 2px; border: 1px solid var(--menuBorder); border-radius: 0 0 3px 3px;
+  background: var(--menuBg); box-shadow: 2px 3px 0 var(--menuShadow), inset 0 1px 0 var(--highlight); }
+.pop.ctx { border-radius: 3px; }
+.pop.ctx::before, .pop.pick::before { content: ""; position: absolute; left: 28px; top: 2px; bottom: 2px; width: 2px; border-left: 1px solid var(--menuGutterDark); border-right: 1px solid var(--menuGutterLight); }
+.uq .uhead { height: 22px; display: flex; align-items: center; gap: 6px; padding: 0 6px; font-weight: 700; color: var(--menuHeadText);
+  background: var(--g-menuHead); border-bottom: 1px solid var(--menuGutterDark); text-shadow: 0 1px 0 var(--textDrop); }
+.uq .uhead span { font-weight: 400; font-size: 11px; color: var(--menuText2); margin-left: auto; }
+.uq .urow { height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 6px 0 4px; border: 1px solid transparent; border-radius: 3px; color: var(--menuText); }
+.uq .urow .n { width: 14px; flex: none; text-align: right; font-size: 11px; color: var(--menuText2); }
+.uq .urow .tt { flex: 1 1 0; min-width: 0; }
+.uq .urow .ar { color: var(--menuText2); font-size: 11px; }
+.uq .urow.long .ar { display: none; } /* the app drops the artist when less than 40px of it would fit */
+.uq .urow .tm { flex: none; font-size: 11px; color: var(--menuText2); }
+.uq .urow.hover { background: var(--g-menuHover); border-color: var(--menuHoverBorder); }
+.uq .urow .x { flex: none; width: 16px; height: 16px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--btnBorder); border-radius: 2px; background: var(--g-btn); }
+.uq .ufoot { height: 22px; display: flex; align-items: center; padding: 0 6px; margin-top: 2px; border-top: 1px solid var(--menuGutterDark); font-size: 11px; color: var(--menuText2); }
+
+/* ───────── empty library / no lyrics ───────── */
+.empty { position: absolute; left: 0; top: 246px; width: 338px; bottom: 24px; background: var(--listBg); display: flex; flex-direction: column; align-items: center; text-align: center; padding: 58px 26px 0; }
+.lyrics .empty { top: 0; bottom: 0; background: none; padding-top: 84px; }
+.empty h3 { margin-top: 12px; font-size: 14px; line-height: 18px; font-weight: 700; color: var(--emptyTitle); }
+.empty p { margin-top: 6px; font-size: 12px; line-height: 17px; color: var(--emptyText); }
+.empty .btn { margin-top: 16px; height: 28px; padding: 0 12px 0 9px; gap: 6px; }
+.empty .small { margin-top: 14px; font-size: 11px; color: var(--text3); }
+.ph { position: relative; display: block; flex: none; border: 1px solid var(--coverBorder); background: var(--g-groupHead); box-shadow: 0 2px 4px var(--coverShadow); display: flex; align-items: center; justify-content: center; }
+
+/* ───────── parts sheet: crops of the real window in one state each ───────── */
+.parts { width: 340px; }
+.parts .plab { height: 22px; padding: 4px 0 0 2px; font-size: 11.5px; line-height: 16px; color: #fff; text-shadow: 0 1px 0 rgba(0,0,0,.35); white-space: nowrap; }
+.parts .crop { position: relative; overflow: hidden; margin-bottom: 8px; }
+
+/* ───────── mini mode (360×64): same caption group as the main window (expand | close) ───────── */
+.mini { position: relative; width: 360px; height: 64px; overflow: hidden; border: 1px solid var(--windowBorder); background: var(--g-mini); box-shadow: inset 0 1px 0 var(--highlight); }
+.mini > .cover { position: absolute; left: 7px; top: 7px; }
+.mini .lcd { left: 63px; top: 7px; width: 124px; height: 48px; }
+.mini .lcd .txt { position: absolute; left: 8px; right: 7px; top: 5px; }
+.mini .lcd .l1 { font-weight: 700; font-size: 12px; line-height: 16px; color: var(--lcdText); }
+.mini .lcd .l2 { display: flex; align-items: center; gap: 6px; font-size: 11px; line-height: 15px; color: var(--lcdText2); }
+.mini .lcd .l2 > span { flex: 1 1 0; min-width: 0; }
+.mini .prog { position: absolute; left: 8px; right: 7px; bottom: 6px; height: 3px; background: var(--lcdProgressTrack); }
+.mini .prog i { display: block; height: 3px; background: var(--lcdProgress); }
+.mini .transport { position: absolute; left: 194px; top: 0; height: 62px; display: flex; align-items: center; gap: 4px; }
+.mini .caption { right: 6px; }
+.mini .mvol { position: absolute; right: 7px; top: 25px; height: 12px; display: flex; align-items: center; gap: 3px; }
+.mini .mvol .track.vol { width: 40px; }
+.mini .caption > span.close { width: 32px; }

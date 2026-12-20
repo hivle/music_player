@@ -1,0 +1,79 @@
+# WinPlayer: light & dark (Silver + Midnight fusion)
+
+This is one 340×640 layout in the shape of the 2010 QQ Music window. Light mode comes from Silver and dark mode from Midnight.
+`theme.js` is the only colour source: every role is `[light, dark]`, and the mock and `tokens.json` are both built from it.
+Both themes share the layout, metrics, radii, fonts, icon shapes and states; only the values change. Top to bottom: title bar 28 · header 104 · play bar 62 · tabs 24 · list toolbar 28 · list 368 · bottom strip 24.
+Every edge sits on x=8 and x=330. That now includes the lyric line, which has a frame at rest.
+
+## Taken from Midnight
+- **7-segment LCD** with elapsed time · `NEXT <song> ▾` · `/ 3:47`. It is the only place time appears and the only way into Up next (click NEXT; the right-click menu only offers Play next).
+  The total is plain 11px tabular text in the same m:ss format as the list durations. Only the elapsed time uses 7-segment digits.
+- **Slim karaoke lyric line** under the cover and info (current line + translation), drawn as a faint inset display with a 2px accent bar on the left. Click it, the cover, or Lyrics to open full lyrics.
+- **Compact caption group** hanging from the top edge: skin | settings ▾ | mini | minimise | close. There is no maximise.
+- **Blue gel Play button** in both themes. Prev and Next stay neutral, so the main action is always the one coloured button.
+- Seek knob with a blue centre dot, the "Click a line to jump there" hint, and "▶ 0:55" on a hovered lyric line.
+
+## Taken from Silver
+- **Labelled Shuffle / Repeat / Lyrics** toggles. Checked = pressed, with accent text. Repeat one adds an accent "1" badge.
+- **Row 1 = seek | volume, row 2 = transport | Shuffle Repeat … Lyrics.** With the time labels gone, the seek bar gets 228px.
+- **List rows**: 32px one-line album header (22px cover, **title** artist · year) and 22px rows. The cover centre lines up with the track numbers, and titles line up at x=38. This shows 4 album groups and 13 rows.
+- **Albums as a list with 36px covers**: 9 albums with full names; hovering shows a play button.
+- **Lyrics view** replaces the tabs and list with "Back to <tab>" | Lyrics. Lines are centred and the current line is boxed. While it is open, the lyric line reads "Playing from Chill 放松 · 2 of 13".
+- **Bottom strip**: Add music folder… on the left, the count on the right (or `<file>.lrc · synced` in the Lyrics view), and a size grip.
+- **Mini mode**: Silver's LCD panel with a 3px progress line, the same 7-segment elapsed time as the main LCD, and Silver's two caption glyphs.
+
+## How the themes map (same role, two values)
+| role | light (Silver) | dark (Midnight) |
+|---|---|---|
+| title bar + header (one skin) | blue-silver #f2f6fb→#cbd6e5 | navy #343a56→#171c31 |
+| play bar | neutral brushed metal #e4e6e9→#c0c5cb | charcoal gloss |
+| LCD | pale green-grey, dark digits, faint ghost segments | black-blue, cyan digits, faint ghost segments |
+| list / alt row | #fff / #f1f3f6 | #151b23 / #1a2029 |
+| playing · sung · checked text | blue #1a5fc2 · #1763cf | cyan #5fd6ff · #4fd3ff |
+| selection | blue bar #5f9de2→#2d6cc6 | blue bar #4f9ae4→#2b6cbe |
+| hover row | pale wash #f4f8fe→#e9f1fc, border #cfe0f4 | #26364a→#1f2c3d |
+
+Both themes now have the same two bands. The header is tinted (blue-silver in light, navy in dark) and the play bar is neutral metal (grey in light, charcoal in dark).
+The text drop flips: a white emboss in light, a black etch in dark. Colour icons (folder, note, disc, T-shirt) stay the same in both themes, as in a 2010 icon set.
+Contrast was checked: body and meta text are at least 4.2:1 in both themes. Only the deliberately faded lyric lines go below 4:1.
+
+## Switching
+- **Skin button (换肤)**: a T-shirt, half light and half dark, is the first caption button, left of the gear. QQ Music 2010 and 千千静听 had a skin button in the same place.
+  One click flips the visible theme **Light ↔ Dark** and saves that choice.
+  The tooltip names the current mode, e.g. "Skin: Light (Follow Windows) · click: Dark".
+- **Settings ▾ → Theme** is now the first group: Light / Dark / Follow Windows as radio items, then Music folders…, About and Exit.
+  The default is **Follow Windows**, shown with a hint "now Light" or "now Dark".
+- Follow Windows reads `AppsUseLightTheme` (missing = light, e.g. Windows 7) and switches live on `WM_SETTINGCHANGE "ImmersiveColorSet"`.
+- A switch swaps the brush table and repaints. Nothing moves.
+
+## Review changes applied
+1. Mini glyphs are now two different icons from Silver. To go mini: a window with a small solid blue window at its bottom-right. To go back to full (in mini mode): a window with a blue title bar and an arrow pointing out.
+2. Skin button added to the caption group, and Theme moved to the top of the settings menu. Deviation: the button flips Light ↔ Dark instead of cycling Light → Dark → Follow Windows.
+   From Follow Windows (now Light), a cycle would go to Light, and nothing on screen would change; the button would look broken. Flipping always changes what you see. Follow Windows is one click away in the menu.
+3. Repeat one has an 8×9 accent badge with a bold white "1" on the icon's bottom-right, ringed in the pressed-button colour. It reads at 1× in both themes. The icon box overhangs 2px into the gap, so the label does not move.
+4. The LCD total is plain 11px tabular text ("/ 3:47"), so the 4 can no longer read as H. Dark ghost segments were lowered from #0e2a40 to #0b1f2f, about the light theme's contrast.
+   The seek-hover tooltip is required (parts: "Seek, hover").
+5. The light title bar and header are tinted blue-silver, and the play bar stays neutral, so the top of the window shows two bands as in dark.
+6. In the empty state, Play is disabled and neutral like Prev and Next. The "Add more later from Settings…" line is gone.
+7. The lyric line has a permanent faint inset frame (LCD family) with a 2px accent bar, and hover brightens it.
+   To keep the frame on the x=8/330 gutter, the text now starts at x=18 instead of x=8. The bar turns grey for "Playing from…" and "No lyrics", which are status text.
+8. Light hover is a pale wash with a subtler border, so the selection is the only strong blue row.
+9. The playlist picker and its drop-down use an accent note mark (♪) for "playing from here". The playing row in the list keeps the speaker, the usual 2010 convention, because it is far from the volume control and sits in a list column.
+10. Lyrics "Back to <tab>" names the tab it came from and returns there. The no-lyrics screen shows "Back to Albums".
+11. History: the clock times are grey (`playedAt`), and each day header has a right-aligned "played at" label over the column. The playing row says "now".
+    Deviation: I used a column label instead of prefixing "at" on the first row only, because a prefix on one row breaks the column alignment.
+12. The fit rule for the control row is decided (tokens: `playBar.controlRow.fit`). If transport + Shuffle + Repeat + Lyrics do not fit in 322px, Shuffle and Repeat become 28×24 icon-only buttons and the label moves to the tooltip. Lyrics keeps its label. This is drawn in parts.
+    Slack at 12px: Open Sans (the stand-in here) gives 0px, the worst case. Segoe UI gives about 9px, estimated from its advance widths, since Segoe UI is not installed here; recheck on Windows.
+    Microsoft YaHei UI labels (随机 / 循环 / 歌词) give about 38px. DPI scaling does not change the slack, because the layout is in DIPs.
+13. NEXT is a 9px label with 0.2 tracking and the total is shorter, which gives the title about 102px, up from about 79px. A long title is drawn ("Lanterns over th…"), together with the Up next popup that shows it in full. In that popup the title wins and the artist is dropped when it would not fit.
+14. Mini mode has a volume control (speaker + 40px slider) under the caption pair, on the transport's centre line. It fills the empty corner with a real control. The 7-segment time uses the same colours as the main LCD.
+15. Copy: the no-lyrics screen says "WinPlayer looks for / 纸飞机与灯塔.lrc next to the song." "WinPlayer only reads files on this PC." stays, in the empty state only.
+
+## Weak spots
+- The control row still has 0px slack with Open Sans. The icon-only fallback covers it, but the Segoe UI figure is an estimate until it is measured on Windows.
+- Time appears only in the LCD, so the seek-hover tooltip is required, not optional.
+- The Repeat-one badge covers the lower-right arrow of the icon. That is deliberate (the badge is the signal), but at 1× the arrow shape is less complete.
+- The skin button is the 5th caption button. The group is now 152px wide (x 178–330), leaving 82px between it and the brand.
+- Light LCD ghost segments are subtle and may vanish on poor panels. Faded lyric lines are low-contrast on purpose.
+- Two exits from Lyrics (the checked Lyrics toggle and Back to <tab>) do the same thing. Both are kept: the toggle shows state, and Back is what people look for.
+- Files: `sheet.png` = the brief's 3+3+minis; `sheet-all.png` adds Songs, History, picker, Up next, empty, no-lyrics and a states strip (`*-parts.png`). Not drawn: tooltips over popups, drag-reorder.

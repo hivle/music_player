@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/wp-core", "crates/wp-audio", "crates/winplayer"]
+members = ["crates/wp-core", "crates/wp-audio", "crates/wp-ui", "crates/winplayer"]
 
 [workspace.package]
 version = "2.0.0"
@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 wp-core = { path = "crates/wp-core" }
 wp-audio = { path = "crates/wp-audio" }
+wp-ui = { path = "crates/wp-ui" }
 encoding_rs = "0.8"          # GBK / Big5 / Shift-JIS / windows-1252 decoding
 lofty = "0.26"               # audio tags, cover art, embedded lyrics
 symphonia = { version = "0.6", default-features = false }   # audio decoding (features chosen in wp-audio)
