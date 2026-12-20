@@ -1,1 +1,2845 @@
-//! Not ported yet — see docs/ARCHITECTURE.md.
+//! The gapless playback engine.
+//!
+//! ```text
+//!  decode thread ──────► ring buffer (≈0.5 s) ──────► output callback
+//!   (decoders,            f32 stereo frames at          (fades, volume
+//!    resampling,          the output rate                ramp, mute)
+//!    gapless switch,
+//!    seek, CUE ranges)
+//! ```
+//!
+//! * **Gapless.** When a track's decoder reaches its end (or the CUE end),
+//!   the decode thread asks [`Callbacks::next_track`] and keeps writing the
+//!   next track into the same ring with no gap. Track boundaries are
+//!   recorded as positions in the output stream, so
+//!   [`EngineEvent::TrackStarted`] fires exactly when the new track becomes
+//!   audible and [`AudioEngine::position`] is exact.
+//! * **Real-time safe.** The output callback ([`Renderer::render`]) never
+//!   blocks, locks, allocates, logs or does I/O.
+//! * **No clicks.** Short (10 ms) fades on pause, resume, seek and stop;
+//!   volume changes are ramped over 20 ms.
+//! * **Power.** The output device is stopped while paused or stopped and
+//!   started again on resume; an idle decode thread blocks without a timeout.
+//! * **Failures are skipped.** A track that cannot be opened or decoded is
+//!   reported with [`EngineEvent::TrackFailed`] and the engine asks
+//!   `next_track` for the following one. After 25 consecutive failures
+//!   playback stops.
+//!
+//! # Design
+//!
+//! ## Threads
+//!
+//! * **API callers** (the UI thread, possibly others): every call is cheap
+//!   and never waits for the decode thread. Requests are recorded under the
+//!   command mutex and the decode thread is woken.
+//! * **The decode thread** owns the decoders, the sample-rate converter, the
+//!   producer side of the ring and the output backend (open / start / stop /
+//!   reopen). It emits every [`EngineEvent`], so events arrive in a
+//!   consistent order from one thread, and it calls the callbacks.
+//! * **The output callback** ([`Renderer::render`], on the backend's audio
+//!   thread) is the consumer side of the ring: fades, volume ramp, the
+//!   position clock. It only uses atomics, lock-free queues and a
+//!   non-blocking wake of the decode thread.
+//!
+//! The consumer state ([`Renderer`]) has exactly one owner at a time: the
+//! output backend while the device runs (between `Output::start` and
+//! `Output::stop`), the decode thread otherwise. While it owns it, the
+//! decode thread runs the same consumer code itself (activating markers,
+//! discarding stale audio), so commands take effect while paused.
+//!
+//! ## Stream model
+//!
+//! The ring ([`rtrb`]) holds stereo frames at the output rate. Read and
+//! write positions are monotonically increasing 64-bit frame counters
+//! ("stream positions"). Everything the consumer must know about the stream
+//! travels in a second lock-free queue of segment markers, each tagged with
+//! the stream position of its first frame and a flush generation:
+//!
+//! * `Track` – a new track starts here (`play()` or a gapless transition);
+//! * `Seek` – the same track continues from a new offset;
+//! * `Eos` – no more audio (`next_track` returned `None`, or 25 failures).
+//!
+//! A marker is pushed before the ring commit that publishes its first frame,
+//! so a consumer that sees a frame always sees its marker. Each marker
+//! refers to a slot (track, stream info, offset, stream position) written
+//! by the decode thread under the slot mutex; API readers take the same
+//! mutex, the callback never touches slots.
+//!
+//! ## Generations (consumer-side flush)
+//!
+//! `play()`, `seek()` and `stop()` increment the flush generation. The
+//! callback compares it with the generation it is playing; on a mismatch it
+//! fades the old audio out (10 ms), then discards ring data and markers of
+//! older generations and jumps to the first marker of the new one (or
+//! outputs silence until it arrives). A seek never waits for the decode
+//! thread to drain anything, and stale audio is never heard.
+//!
+//! ## Exact timing
+//!
+//! The callback activates a marker when its read position reaches it: it
+//! publishes the audible slot and pushes the activation into a third queue
+//! (callback to decode thread), which the decode thread turns into
+//! `TrackStarted` (and `PlaybackFinished` for `Eos`). So events fire when
+//! the boundary frame is rendered, not when it is decoded. `position()` is
+//! the slot's offset plus the frames consumed since the slot's stream
+//! position, interpolated between callbacks with a seqlock-published (read
+//! position, time) pair.
+//!
+//! ## Gapless and resampling
+//!
+//! At EOF / CUE end the decode thread asks `next_track` and continues
+//! writing into the same ring. If the next track has the same source format
+//! the converter (resampler state included) is kept, so even resampled
+//! output is continuous; the boundary is then placed at output frame
+//! `round(input frames so far × out rate / in rate)` of the converter, which
+//! is exact because the converter removes its own delay. If the format
+//! changes, the old converter is flushed into the ring first (the end of the
+//! old track is not lost). A `Track` marker is pushed only once the new track
+//! has produced audio, so a file that opens but yields nothing is reported
+//! as `TrackFailed` and never "starts".
+//!
+//! ## Pause, resume, stop, device changes
+//!
+//! Pausing makes the callback fade out (10 ms), then output silence and
+//! raise `faded`; the decode thread then stops the device and takes the
+//! renderer back. Resume starts the device again and the callback fades in
+//! from silence. If the device reopens at a different rate (default device
+//! changed, or lost and reopened), the ring is rebuilt and the audible track
+//! is decoded again from its current position.
+//!
+//! ## Efficiency
+//!
+//! The decode thread blocks with no timeout while the ring is full or
+//! nothing is to be done. The callback wakes it at most once per refill
+//! cycle (when the fill level drops below half) or when a marker is
+//! activated: a few wakeups per second while playing, none while paused or
+//! stopped.
+
+use std::fmt;
+use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
+use std::thread::{self, JoinHandle, Thread, ThreadId};
+use std::time::{Duration, Instant};
+
+use crate::decoder::{self, Decoder, DecoderInfo};
+use crate::output::{lock, OfflineOutput, OfflineSlot, Output, OutputError, StartError};
+use crate::resample::{Converter, OUT_CHANNELS};
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const FADE_MS: u32 = 10;
+const VOLUME_RAMP_MS: u32 = 20;
+const MAX_CONSECUTIVE_FAILURES: u32 = 25;
+/// Segment markers in flight (decode thread to callback).
+const SEG_QUEUE: usize = 32;
+/// Slots: more than the queued markers plus the audible one.
+const SLOT_COUNT: usize = SEG_QUEUE + 4;
+/// Activations in flight (callback to decode thread).
+const ACT_QUEUE: usize = 64;
+/// Source frames decoded per read.
+const DECODE_CHUNK: usize = 4096;
+/// Smallest write into the ring.
+const MIN_WRITE: usize = 512;
+/// Smallest ring, in frames.
+const MIN_RING: usize = 8192;
+/// Safety net if the callback stops running during a fade-out.
+const FADE_WAIT: Duration = Duration::from_millis(300);
+const SHUTDOWN_FADE_WAIT: Duration = Duration::from_millis(60);
+/// `render_offline` waits at most this long for the decode thread.
+const OFFLINE_IDLE_WAIT: Duration = Duration::from_secs(5);
+const DEFAULT_RATE: u32 = 48_000;
+const MIN_RATE: u32 = 1_000;
+const MAX_RATE: u32 = 768_000;
+/// Seconds from the API or a playlist are clamped to this.
+const MAX_SECONDS: f64 = 1e7;
+const RENDER_GUARD: usize = 256;
+const FILL_GUARD: usize = 100_000;
+const DEVICE_LOST_MESSAGE: &str = "audio output device lost";
+
+// ---------------------------------------------------------------------------
+// Public types
+// ---------------------------------------------------------------------------
+
+/// Transport state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayState {
+    /// Nothing is playing; the output device is stopped.
+    #[default]
+    Stopped,
+    /// Playing (or about to: the device is starting).
+    Playing,
+    /// Paused at the current position; the output device is stopped.
+    Paused,
+}
+
+impl PlayState {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => PlayState::Playing,
+            2 => PlayState::Paused,
+            _ => PlayState::Stopped,
+        }
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            PlayState::Stopped => 0,
+            PlayState::Playing => 1,
+            PlayState::Paused => 2,
+        }
+    }
+}
+
+/// A track to play: a file, or a CUE range of one.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EngineTrack {
+    /// The caller's identifier, echoed in events and by
+    /// [`AudioEngine::current_id`]. 0 means "none" in queries, so use
+    /// non-zero ids.
+    pub id: u64,
+    /// UTF-8 file path.
+    pub path: String,
+    /// CUE start in seconds (0 = start of the file).
+    pub start: f64,
+    /// CUE end in seconds (0 = end of the file).
+    pub end: f64,
+}
+
+impl EngineTrack {
+    /// A whole file.
+    pub fn new(id: u64, path: impl Into<String>) -> Self {
+        EngineTrack {
+            id,
+            path: path.into(),
+            start: 0.0,
+            end: 0.0,
+        }
+    }
+
+    /// A CUE range of a file, in seconds (`end` 0 = to the end of the file).
+    pub fn range(id: u64, path: impl Into<String>, start: f64, end: f64) -> Self {
+        EngineTrack {
+            id,
+            path: path.into(),
+            start,
+            end,
+        }
+    }
+}
+
+/// What the audible track's stream is.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StreamInfo {
+    /// Short codec name ("MP3", "FLAC", "WAV", ...).
+    pub codec: &'static str,
+    /// Source sample rate in Hz.
+    pub sample_rate: u32,
+    /// Source channels.
+    pub channels: u32,
+    /// Average bit rate in kbit/s (0 = unknown).
+    pub bitrate_kbps: u32,
+    /// Duration in seconds (for a CUE range: end - start; 0 = unknown).
+    pub duration: f64,
+}
+
+/// Something the app should know about. Delivered by [`Callbacks::on_event`]
+/// on the decode thread, in the order things happened.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EngineEvent {
+    /// Track `id` is now audible (after `play()` or a gapless transition).
+    TrackStarted {
+        /// The track's id.
+        id: u64,
+    },
+    /// Track `id` could not be opened or decoded and was skipped.
+    TrackFailed {
+        /// The track's id.
+        id: u64,
+        /// Why, for the user.
+        message: String,
+    },
+    /// Ran out of tracks; the state is now [`PlayState::Stopped`].
+    PlaybackFinished,
+    /// The transport state changed.
+    StateChanged {
+        /// The new state.
+        state: PlayState,
+        /// The audible track at the time (0 when stopped or none yet).
+        id: u64,
+    },
+    /// The output device was lost or failed. If it cannot be reopened the
+    /// state becomes [`PlayState::Paused`]; `resume()` or `play()` retries.
+    DeviceError {
+        /// Why, for the user.
+        message: String,
+    },
+}
+
+/// The engine's callbacks into the app.
+///
+/// Both run on the engine's decode thread, never while the engine holds a
+/// lock, so they may call any [`AudioEngine`] method (except
+/// `render_offline`, which would wait for the decode thread itself).
+/// Dropping or shutting down the engine from inside a callback only requests
+/// the stop; the thread finishes once the callback returns. A panic in a
+/// callback is caught: a panicking `next_track` counts as `None`.
+pub struct Callbacks {
+    /// The track to continue with after `finished_id` ended (or failed);
+    /// `None` ends playback. Called on the decode thread, ahead of time (the
+    /// next track is decoded while the current one still plays). It may be
+    /// asked again about the same finished track (after a seek, for
+    /// example), and must give the same answer until the app sees
+    /// `TrackStarted` for the next track.
+    pub next_track: Box<dyn FnMut(u64) -> Option<EngineTrack> + Send>,
+    /// Receives every event. Must not block for long (typically it posts a
+    /// message to the UI thread).
+    pub on_event: Box<dyn FnMut(EngineEvent) + Send>,
+}
+
+impl Callbacks {
+    /// Callbacks from two closures.
+    pub fn new(
+        next_track: impl FnMut(u64) -> Option<EngineTrack> + Send + 'static,
+        on_event: impl FnMut(EngineEvent) + Send + 'static,
+    ) -> Self {
+        Callbacks {
+            next_track: Box::new(next_track),
+            on_event: Box::new(on_event),
+        }
+    }
+}
+
+impl Default for Callbacks {
+    /// No next track; events are ignored.
+    fn default() -> Self {
+        Callbacks::new(|_| None, |_| {})
+    }
+}
+
+impl fmt::Debug for Callbacks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Callbacks { .. }")
+    }
+}
+
+/// Where the engine's audio goes.
+pub enum EngineOutput {
+    /// Real-time playback through a platform backend.
+    Device(Box<dyn Output>),
+    /// Tests: no device at all. The output callback runs only inside
+    /// [`AudioEngine::render_offline`] on the caller's thread, at
+    /// `sample_rate` (0 = 48000); the decode thread runs normally.
+    Offline {
+        /// Output rate in Hz (0 = 48000).
+        sample_rate: u32,
+    },
+}
+
+impl fmt::Debug for EngineOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EngineOutput::Device(_) => f.write_str("Device(..)"),
+            EngineOutput::Offline { sample_rate } => f
+                .debug_struct("Offline")
+                .field("sample_rate", sample_rate)
+                .finish(),
+        }
+    }
+}
+
+/// How to create an [`AudioEngine`].
+#[derive(Debug)]
+pub struct EngineOptions {
+    /// Where the audio goes.
+    pub output: EngineOutput,
+}
+
+impl EngineOptions {
+    /// Real-time playback through `output`.
+    pub fn device(output: Box<dyn Output>) -> Self {
+        EngineOptions {
+            output: EngineOutput::Device(output),
+        }
+    }
+
+    /// Offline rendering at `sample_rate` (0 = 48000); see
+    /// [`EngineOutput::Offline`].
+    pub fn offline(sample_rate: u32) -> Self {
+        EngineOptions {
+            output: EngineOutput::Offline { sample_rate },
+        }
+    }
+}
+
+/// Why an engine could not be created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineError {
+    /// The offline sample rate is outside 1 kHz ..= 768 kHz.
+    InvalidSampleRate(u32),
+    /// The decode thread could not be started.
+    Thread(io::ErrorKind),
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EngineError::InvalidSampleRate(r) => write!(f, "invalid output sample rate: {r} Hz"),
+            EngineError::Thread(kind) => write!(f, "cannot start the audio thread: {kind}"),
+        }
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+/// Seconds from the API or a playlist: NaN, negatives and -inf become 0,
+/// +inf and absurd values are clamped.
+fn sane_seconds(s: f64) -> f64 {
+    if s.is_nan() || s <= 0.0 {
+        0.0
+    } else {
+        s.min(MAX_SECONDS)
+    }
+}
+
+/// `seconds` (already sane) as a frame count at `rate`.
+fn frames_of(seconds: f64, rate: f64) -> u64 {
+    (seconds * rate).round() as u64
+}
+
+fn slot_index(seq: u64) -> usize {
+    (seq % SLOT_COUNT as u64) as usize
+}
+
+/// Ring capacity in frames: about half a second at `rate`.
+fn ring_capacity(rate: u32) -> usize {
+    (rate as usize / 2).max(MIN_RING)
+}
+
+fn valid_rate(rate: u32) -> bool {
+    (MIN_RATE..=MAX_RATE).contains(&rate)
+}
+
+// ---------------------------------------------------------------------------
+// Wakeup of the decode thread
+// ---------------------------------------------------------------------------
+
+/// Auto-reset wakeup for the decode thread. `post` is real-time safe (an
+/// atomic swap and, at most once per wait, a non-blocking unpark);
+/// redundant posts are coalesced by the `pending` flag.
+struct Wakeup {
+    pending: AtomicBool,
+    thread: OnceLock<Thread>,
+}
+
+impl Wakeup {
+    fn new() -> Self {
+        Wakeup {
+            pending: AtomicBool::new(false),
+            thread: OnceLock::new(),
+        }
+    }
+
+    fn post(&self) {
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            if let Some(t) = self.thread.get() {
+                t.unpark();
+            }
+        }
+    }
+
+    fn pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
+    /// Clears the pending flag; everything posted before is visible after.
+    fn consume(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+
+    /// Decode thread only: makes its main loop run again without waiting.
+    fn rearm(&self) {
+        self.pending.store(true, Ordering::Release);
+    }
+
+    /// Decode thread only: blocks until posted (or the timeout).
+    fn wait(&self, timeout: Option<Duration>) {
+        match timeout {
+            None => thread::park(),
+            Some(d) => thread::park_timeout(d),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State shared by the API, the decode thread and the callback
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SegKind {
+    Track,
+    Seek,
+    Eos,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Segment {
+    stream_pos: u64,
+    gen: u64,
+    /// Slot sequence (0 for `Eos`).
+    seq: u64,
+    kind: SegKind,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Activation {
+    seq: u64,
+    gen: u64,
+    kind: SegKind,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Slot {
+    /// 0 = never used.
+    seq: u64,
+    gen: u64,
+    stream_pos: u64,
+    /// Which opened decoder produced it.
+    instance: u64,
+    /// Track-relative seconds of the first frame.
+    offset: f64,
+    track: EngineTrack,
+    info: StreamInfo,
+}
+
+#[derive(Debug)]
+struct PlayReq {
+    track: EngineTrack,
+    offset: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SeekReq {
+    pos: f64,
+    /// The audible slot when `seek()` was called.
+    audible: u64,
+}
+
+#[derive(Debug, Default)]
+struct Commands {
+    play: Option<PlayReq>,
+    seek: Option<SeekReq>,
+    stop: bool,
+    quit: bool,
+}
+
+#[derive(Debug, Default)]
+struct IdleState {
+    /// The decode thread is about to block (offline mode only).
+    idle: bool,
+    /// The decode thread has exited.
+    exited: bool,
+}
+
+pub(crate) struct Shared {
+    cmd: Mutex<Commands>,
+    cmd_seq: AtomicU64,
+    processed_seq: AtomicU64,
+    flush_gen: AtomicU64,
+    state: AtomicU8,
+    quitting: AtomicBool,
+    seek_override_gen: AtomicU64,
+    seek_override_pos: AtomicU64,
+
+    // Output-path controls.
+    run_req: AtomicBool,
+    volume: AtomicU32,
+    muted: AtomicBool,
+    out_rate: AtomicU32,
+
+    // Published by the consumer.
+    audible_seq: AtomicU64,
+    read_pos: AtomicU64,
+    faded: AtomicBool,
+    refill: AtomicBool,
+    underruns: AtomicU64,
+    clk_seq: AtomicU32,
+    clk_pos: AtomicU64,
+    clk_frames: AtomicU64,
+    clk_time: AtomicU64,
+    dev_running: AtomicBool,
+
+    // Device notifications.
+    dev_epoch: AtomicU64,
+    dev_lost: AtomicBool,
+    dev_changed: AtomicBool,
+    dev_reason: Mutex<Option<String>>,
+
+    slots: Mutex<[Slot; SLOT_COUNT]>,
+    wake: Wakeup,
+    epoch: Instant,
+    offline: bool,
+    idle: Mutex<IdleState>,
+    idle_cv: Condvar,
+    decode_thread: OnceLock<ThreadId>,
+    /// Decode-loop iterations (diagnostics: proves an idle engine sleeps).
+    loops: AtomicU64,
+}
+
+impl Shared {
+    fn new(rate: u32, offline: bool) -> Self {
+        Shared {
+            cmd: Mutex::new(Commands::default()),
+            cmd_seq: AtomicU64::new(0),
+            processed_seq: AtomicU64::new(0),
+            flush_gen: AtomicU64::new(0),
+            state: AtomicU8::new(PlayState::Stopped.to_u8()),
+            quitting: AtomicBool::new(false),
+            seek_override_gen: AtomicU64::new(0),
+            seek_override_pos: AtomicU64::new(0f64.to_bits()),
+            run_req: AtomicBool::new(false),
+            volume: AtomicU32::new(1f32.to_bits()),
+            muted: AtomicBool::new(false),
+            out_rate: AtomicU32::new(rate),
+            audible_seq: AtomicU64::new(0),
+            read_pos: AtomicU64::new(0),
+            faded: AtomicBool::new(true),
+            refill: AtomicBool::new(false),
+            underruns: AtomicU64::new(0),
+            clk_seq: AtomicU32::new(0),
+            clk_pos: AtomicU64::new(0),
+            clk_frames: AtomicU64::new(0),
+            clk_time: AtomicU64::new(0),
+            dev_running: AtomicBool::new(false),
+            dev_epoch: AtomicU64::new(0),
+            dev_lost: AtomicBool::new(false),
+            dev_changed: AtomicBool::new(false),
+            dev_reason: Mutex::new(None),
+            slots: Mutex::new(std::array::from_fn(|_| Slot::default())),
+            wake: Wakeup::new(),
+            epoch: Instant::now(),
+            offline,
+            idle: Mutex::new(IdleState::default()),
+            idle_cv: Condvar::new(),
+            decode_thread: OnceLock::new(),
+            loops: AtomicU64::new(0),
+        }
+    }
+
+    fn state(&self) -> PlayState {
+        PlayState::from_u8(self.state.load(Ordering::SeqCst))
+    }
+
+    fn set_state(&self, s: PlayState) {
+        self.state.store(s.to_u8(), Ordering::SeqCst);
+    }
+
+    fn now_ns(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    /// Calls `f` with the audible slot, if any.
+    fn with_audible_slot<R>(&self, f: impl FnOnce(&Slot) -> R) -> Option<R> {
+        let seq = self.audible_seq.load(Ordering::Acquire);
+        if seq == 0 {
+            return None;
+        }
+        let slots = lock(&self.slots);
+        let s = &slots[slot_index(seq)];
+        (s.seq == seq).then(|| f(s))
+    }
+
+    fn current_id(&self) -> u64 {
+        self.with_audible_slot(|s| s.track.id).unwrap_or(0)
+    }
+
+    /// Seconds into the audible track.
+    fn current_position(&self) -> Option<f64> {
+        let (stream_pos, gen, offset, duration) =
+            self.with_audible_slot(|s| (s.stream_pos, s.gen, s.offset, s.info.duration))?;
+        if self.seek_override_gen.load(Ordering::SeqCst) > gen {
+            return Some(f64::from_bits(
+                self.seek_override_pos.load(Ordering::SeqCst),
+            ));
+        }
+        let rate = f64::from(self.out_rate.load(Ordering::SeqCst));
+        let frames = if self.offline || !self.dev_running.load(Ordering::SeqCst) {
+            self.read_pos.load(Ordering::Acquire)
+        } else {
+            self.clock_frames(rate)
+        };
+        let sec = if frames > stream_pos {
+            (frames - stream_pos) as f64 / rate
+        } else {
+            0.0
+        };
+        let pos = offset + sec;
+        Some(if duration > 0.0 && pos > duration {
+            duration
+        } else {
+            pos
+        })
+    }
+
+    /// The stream position playing now: the last callback's read position,
+    /// interpolated within the chunk it rendered.
+    fn clock_frames(&self, rate: f64) -> u64 {
+        for attempt in 0..1000 {
+            let s1 = self.clk_seq.load(Ordering::Acquire);
+            if s1 & 1 == 1 {
+                if attempt > 16 {
+                    thread::yield_now();
+                } else {
+                    std::hint::spin_loop();
+                }
+                continue;
+            }
+            let p = self.clk_pos.load(Ordering::Relaxed);
+            let n = self.clk_frames.load(Ordering::Relaxed);
+            let t = self.clk_time.load(Ordering::Relaxed);
+            fence(Ordering::Acquire);
+            if self.clk_seq.load(Ordering::Relaxed) != s1 {
+                continue;
+            }
+            let adv = if t > 0 && n > 0 {
+                let elapsed = self.now_ns().saturating_sub(t) as f64 * 1e-9;
+                (elapsed * rate).clamp(0.0, n as f64) as u64
+            } else {
+                0
+            };
+            return p.saturating_sub(n) + adv;
+        }
+        self.read_pos.load(Ordering::Acquire)
+    }
+
+    fn set_idle(&self, idle: bool) {
+        let mut g = lock(&self.idle);
+        g.idle = idle;
+        if idle {
+            self.idle_cv.notify_all();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Device notifications
+// ---------------------------------------------------------------------------
+
+/// The handle an [`Output`] backend uses to tell the engine about its
+/// device. `Clone + Send + Sync`; usable from any thread, but never from
+/// inside [`Renderer::render`]. Notifications from a device that has since
+/// been reopened are ignored.
+#[derive(Clone)]
+pub struct DeviceEvents {
+    shared: Arc<Shared>,
+    epoch: u64,
+}
+
+impl DeviceEvents {
+    /// The system default output device changed: the engine reopens the
+    /// output on the new default device and carries on. Lock-free and
+    /// non-blocking.
+    pub fn default_device_changed(&self) {
+        if self.is_current() {
+            self.shared.dev_changed.store(true, Ordering::SeqCst);
+            self.shared.wake.post();
+        }
+    }
+
+    /// The stream failed (device unplugged or invalidated, driver error).
+    /// The backend has stopped calling `render` and keeps the renderer for
+    /// [`Output::stop`]. The engine reports [`EngineEvent::DeviceError`]
+    /// with `reason` (or a generic message if it is empty) and reopens the
+    /// default device. May allocate and lock briefly.
+    pub fn device_lost(&self, reason: &str) {
+        if self.is_current() {
+            if !reason.is_empty() {
+                *lock(&self.shared.dev_reason) = Some(reason.to_owned());
+            }
+            self.shared.dev_lost.store(true, Ordering::SeqCst);
+            self.shared.wake.post();
+        }
+    }
+
+    fn is_current(&self) -> bool {
+        self.shared.dev_epoch.load(Ordering::SeqCst) == self.epoch
+    }
+}
+
+impl fmt::Debug for DeviceEvents {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceEvents")
+            .field("epoch", &self.epoch)
+            .finish()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The consumer side: the output callback
+// ---------------------------------------------------------------------------
+
+/// The engine's output callback: the consumer side of the ring. An
+/// [`Output`] backend receives it in [`Output::start`], calls
+/// [`render`](Renderer::render) from its audio thread, and hands it back in
+/// [`Output::stop`]. A small handle (one pointer), cheap to move between
+/// threads.
+pub struct Renderer {
+    st: Box<RenderState>,
+}
+
+impl fmt::Debug for Renderer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Renderer")
+            .field("rate", &self.st.rate)
+            .field("read_pos", &self.st.rp)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Renderer {
+    /// Fills `out` with interleaved stereo frames (`out.len() / 2` of them;
+    /// a trailing odd sample is zeroed). Real-time safe: never blocks,
+    /// locks, allocates, logs or does I/O; its only system call is a
+    /// non-blocking wake of the decode thread. Any length, including 0.
+    pub fn render(&mut self, out: &mut [f32]) {
+        self.st.render(out);
+    }
+}
+
+/// The consumer state behind a [`Renderer`].
+struct RenderState {
+    shared: Arc<Shared>,
+    ring: rtrb::Consumer<[f32; OUT_CHANNELS]>,
+    segs: rtrb::Consumer<Segment>,
+    acts: rtrb::Producer<Activation>,
+    cap: usize,
+    /// Stream position of the next frame in the ring.
+    rp: u64,
+    rate: u32,
+    fade_step: f32,
+    ramp_frames: u32,
+    /// Publish the wall-clock time of each callback (real-time outputs).
+    clock: bool,
+    c_gen: u64,
+    c_eos: bool,
+    c_fade: f32,
+    // Volume ramp.
+    gain: f32,
+    gain_step: f32,
+    gain_target: f32,
+    ramp_left: u32,
+    last_vol: f32,
+    last_muted: bool,
+}
+
+impl RenderState {
+    fn set_rate(&mut self, rate: u32) {
+        self.rate = rate;
+        self.fade_step = 1.0 / (rate * FADE_MS / 1000).max(1) as f32;
+        self.ramp_frames = (rate * VOLUME_RAMP_MS / 1000).max(1);
+    }
+
+    fn render(&mut self, out: &mut [f32]) {
+        let frames = out.len() / OUT_CHANNELS;
+        let (out, extra) = out.split_at_mut(frames * OUT_CHANNELS);
+        extra.fill(0.0);
+        if frames == 0 {
+            return;
+        }
+        let run = self.shared.run_req.load(Ordering::Acquire);
+        let fg = self.shared.flush_gen.load(Ordering::Acquire);
+        let mut rp = self.rp;
+        let mut done = 0usize;
+        let mut content = 0u64;
+
+        for _ in 0..RENDER_GUARD {
+            if done >= frames {
+                break;
+            }
+            // Frames first, then markers: the marker of any frame seen here
+            // was pushed before that frame was committed.
+            let wpos = rp + self.ring.slots() as u64;
+            if self.c_gen != fg && self.c_fade <= 0.0 {
+                self.flush(fg, wpos, &mut rp);
+                if self.c_gen != fg {
+                    break; // the new audio is not there yet
+                }
+                continue;
+            }
+            let mut limit = wpos;
+            while let Ok(&e) = self.segs.peek() {
+                if self.c_gen == fg {
+                    if e.gen < self.c_gen {
+                        let _ = self.segs.pop();
+                        continue;
+                    }
+                    if e.gen == self.c_gen && e.stream_pos <= rp {
+                        let _ = self.segs.pop();
+                        self.activate(e);
+                        continue;
+                    }
+                } else if e.gen < fg && e.stream_pos <= rp {
+                    let _ = self.segs.pop(); // stale boundary passed while fading out
+                    continue;
+                }
+                limit = limit.min(e.stream_pos);
+                break;
+            }
+            let live = self.c_gen == fg && !self.c_eos;
+            let target = if run && live { 1.0 } else { 0.0 };
+            let avail = if limit > rp && (live || self.c_gen != fg) {
+                (limit - rp) as usize
+            } else {
+                0
+            };
+            if avail == 0 {
+                if self.c_gen != fg {
+                    self.c_fade = 0.0; // old audio exhausted: flush right away
+                    continue;
+                }
+                if live && run {
+                    self.shared.underruns.fetch_add(1, Ordering::Relaxed);
+                }
+                break;
+            }
+            if self.c_fade <= 0.0 && target <= 0.0 {
+                break; // faded out: silence, keep the data
+            }
+            let mut n = (frames - done).min(avail);
+            if self.c_fade != target {
+                let steps = ((target - self.c_fade).abs() / self.fade_step).ceil() as usize;
+                n = n.min(steps.max(1));
+            }
+            let Ok(chunk) = self.ring.read_chunk(n) else {
+                break;
+            };
+            let o = &mut out[done * OUT_CHANNELS..(done + n) * OUT_CHANNELS];
+            let (a, b) = chunk.as_slices();
+            let (a, b) = (a.as_flattened(), b.as_flattened());
+            o[..a.len()].copy_from_slice(a);
+            o[a.len()..].copy_from_slice(b);
+            chunk.commit_all();
+            if self.c_fade != target {
+                // Fade-in: step, then apply (the first frame is above 0);
+                // fade-out: apply, then step (the last frame is above 0).
+                // No frame is consumed at gain 0.
+                let step = self.fade_step;
+                let mut g = self.c_fade;
+                if target > g {
+                    for f in o.chunks_exact_mut(OUT_CHANNELS) {
+                        g = (g + step).min(target);
+                        f[0] *= g;
+                        f[1] *= g;
+                    }
+                } else {
+                    for f in o.chunks_exact_mut(OUT_CHANNELS) {
+                        f[0] *= g;
+                        f[1] *= g;
+                        g = (g - step).max(target);
+                    }
+                }
+                self.c_fade = g;
+            }
+            rp += n as u64;
+            done += n;
+            content += n as u64;
+        }
+        if done < frames {
+            out[done * OUT_CHANNELS..].fill(0.0);
+            if self.c_gen == fg {
+                self.c_fade = 0.0; // silence: the next audio fades in
+            }
+        }
+        self.rp = rp;
+        self.shared.read_pos.store(rp, Ordering::Release);
+
+        // Refill request: once per drop below half.
+        if self.ring.slots() < self.cap / 2 && !self.shared.refill.swap(true, Ordering::AcqRel) {
+            self.shared.wake.post();
+        }
+
+        // Pause / stop completion, or silent at the end of the stream.
+        if self.c_fade <= 0.0 && (!run || (self.c_eos && self.c_gen == fg)) {
+            if !self.shared.faded.load(Ordering::Relaxed) {
+                self.shared.faded.store(true, Ordering::Release);
+                self.shared.wake.post();
+            }
+        } else if self.shared.faded.load(Ordering::Relaxed) {
+            self.shared.faded.store(false, Ordering::Release);
+        }
+
+        self.apply_gain(out);
+
+        let now = if self.clock { self.shared.now_ns() } else { 0 };
+        self.publish_clock(rp, content, now);
+    }
+
+    fn apply_gain(&mut self, out: &mut [f32]) {
+        let v = f32::from_bits(self.shared.volume.load(Ordering::Relaxed));
+        let m = self.shared.muted.load(Ordering::Relaxed);
+        if v != self.last_vol || m != self.last_muted {
+            let first = self.last_vol < 0.0;
+            self.last_vol = v;
+            self.last_muted = m;
+            self.gain_target = if m { 0.0 } else { v * v * v };
+            if first {
+                self.gain = self.gain_target;
+                self.ramp_left = 0;
+            } else {
+                self.ramp_left = self.ramp_frames;
+                self.gain_step = (self.gain_target - self.gain) / self.ramp_left as f32;
+            }
+        }
+        let mut frames = out.chunks_exact_mut(OUT_CHANNELS);
+        while self.ramp_left > 0 {
+            let Some(f) = frames.next() else {
+                return;
+            };
+            self.gain += self.gain_step;
+            self.ramp_left -= 1;
+            if self.ramp_left == 0 {
+                self.gain = self.gain_target;
+            }
+            f[0] *= self.gain;
+            f[1] *= self.gain;
+        }
+        if self.gain == 1.0 {
+            return;
+        }
+        let g = self.gain;
+        for f in frames {
+            f[0] *= g;
+            f[1] *= g;
+        }
+    }
+
+    /// Seqlock write of the position clock (single writer: the owner).
+    fn publish_clock(&self, rp: u64, frames: u64, now_ns: u64) {
+        let sh = &*self.shared;
+        let s = sh.clk_seq.load(Ordering::Relaxed);
+        sh.clk_seq.store(s.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
+        sh.clk_pos.store(rp, Ordering::Relaxed);
+        sh.clk_frames.store(frames, Ordering::Relaxed);
+        sh.clk_time.store(now_ns, Ordering::Relaxed);
+        sh.clk_seq.store(s.wrapping_add(2), Ordering::Release);
+    }
+
+    fn activate(&mut self, e: Segment) {
+        if e.kind == SegKind::Eos {
+            self.c_eos = true;
+        } else {
+            self.c_eos = false;
+            self.shared.audible_seq.store(e.seq, Ordering::Release);
+        }
+        // Full: only an event is lost.
+        let _ = self.acts.push(Activation {
+            seq: e.seq,
+            gen: e.gen,
+            kind: e.kind,
+        });
+        self.shared.wake.post();
+    }
+
+    /// Discards ring frames up to stream position `to` (never past what is
+    /// committed).
+    fn skip_to(&mut self, to: u64, rp: &mut u64) {
+        if to <= *rp {
+            return;
+        }
+        let n = ((to - *rp) as usize).min(self.ring.slots());
+        if n > 0 {
+            if let Ok(chunk) = self.ring.read_chunk(n) {
+                chunk.commit_all();
+                *rp += n as u64;
+            }
+        }
+    }
+
+    /// Drops data and markers older than generation `fg` and jumps to the
+    /// first marker of `fg`. `wpos` is the write position seen before the
+    /// markers were looked at.
+    fn flush(&mut self, fg: u64, wpos: u64, rp: &mut u64) {
+        while let Ok(&e) = self.segs.peek() {
+            if e.gen == fg {
+                let _ = self.segs.pop();
+                self.skip_to(e.stream_pos, rp);
+                self.c_gen = fg;
+                self.c_fade = 0.0;
+                self.activate(e);
+                return;
+            }
+            if e.gen > fg {
+                // A newer command already: drop up to it, wait for it.
+                self.skip_to(e.stream_pos.min(wpos), rp);
+                return;
+            }
+            let _ = self.segs.pop();
+        }
+        self.skip_to(wpos, rp);
+    }
+
+    /// Decode thread, device stopped: the consumer work that does not
+    /// produce audio (flush to the current generation, activate markers
+    /// that were reached).
+    fn sync(&mut self) {
+        let fg = self.shared.flush_gen.load(Ordering::Acquire);
+        let mut rp = self.rp;
+        let wpos = rp + self.ring.slots() as u64;
+        if self.c_gen != fg {
+            self.flush(fg, wpos, &mut rp);
+        }
+        if self.c_gen == fg {
+            while let Ok(&e) = self.segs.peek() {
+                if e.gen < self.c_gen {
+                    let _ = self.segs.pop();
+                    continue;
+                }
+                if e.gen == self.c_gen && e.stream_pos <= rp {
+                    let _ = self.segs.pop();
+                    self.activate(e);
+                    continue;
+                }
+                break;
+            }
+        }
+        self.rp = rp;
+        self.shared.read_pos.store(rp, Ordering::Release);
+        self.publish_clock(rp, 0, 0);
+    }
+}
+
+/// The decode thread's side of the ring and queues.
+struct ProducerSide {
+    ring: rtrb::Producer<[f32; OUT_CHANNELS]>,
+    segs: rtrb::Producer<Segment>,
+    acts: rtrb::Consumer<Activation>,
+    cap: usize,
+}
+
+/// Creates a ring and queues for `rate`, starting at stream position `pos`.
+fn new_pipeline(
+    shared: &Arc<Shared>,
+    rate: u32,
+    pos: u64,
+    clock: bool,
+) -> (ProducerSide, Renderer) {
+    let cap = ring_capacity(rate);
+    let (ring_p, ring_c) = rtrb::RingBuffer::new(cap);
+    let (seg_p, seg_c) = rtrb::RingBuffer::new(SEG_QUEUE);
+    let (act_p, act_c) = rtrb::RingBuffer::new(ACT_QUEUE);
+    let mut r = RenderState {
+        shared: Arc::clone(shared),
+        ring: ring_c,
+        segs: seg_c,
+        acts: act_p,
+        cap,
+        rp: pos,
+        rate,
+        fade_step: 0.0,
+        ramp_frames: 1,
+        clock,
+        c_gen: shared.flush_gen.load(Ordering::SeqCst),
+        c_eos: false,
+        c_fade: 0.0,
+        gain: 1.0,
+        gain_step: 0.0,
+        gain_target: 1.0,
+        ramp_left: 0,
+        last_vol: -1.0,
+        last_muted: false,
+    };
+    r.set_rate(rate);
+    (
+        ProducerSide {
+            ring: ring_p,
+            segs: seg_p,
+            acts: act_c,
+            cap,
+        },
+        Renderer { st: Box::new(r) },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// The decode thread
+// ---------------------------------------------------------------------------
+
+/// The open source (decode thread only).
+struct Source {
+    dec: Box<dyn Decoder>,
+    track: EngineTrack,
+    info: DecoderInfo,
+    instance: u64,
+    start_frame: u64,
+    /// 0 = until EOF.
+    end_frame: u64,
+    /// Absolute source frame of the next read.
+    pos: u64,
+    /// Marker not pushed yet.
+    pending: bool,
+    pending_kind: SegKind,
+    pending_offset: f64,
+    /// A seek / offset at the very end is not a failure.
+    allow_empty: bool,
+}
+
+fn effective_end(s: &Source) -> u64 {
+    let len = s.info.length_frames;
+    if s.end_frame > 0 {
+        if len > 0 {
+            s.end_frame.min(len)
+        } else {
+            s.end_frame
+        }
+    } else {
+        len
+    }
+}
+
+fn ensure_len(buf: &mut Vec<f32>, len: usize) {
+    if buf.len() < len {
+        buf.resize(len, 0.0);
+    }
+}
+
+/// Positions `src` at absolute frame `frame`. When the decoder cannot seek
+/// there, reopens the file and reads forward.
+fn seek_source(src: &mut Source, frame: u64, scratch: &mut Vec<f32>, shared: &Shared) -> bool {
+    if src.dec.seek(frame) {
+        src.pos = frame;
+        return true;
+    }
+    // The decoder's position is now unspecified: start over.
+    let Ok(mut dec) = decoder::open(Path::new(&src.track.path)) else {
+        return false;
+    };
+    if dec.info().sample_rate != src.info.sample_rate || dec.info().channels != src.info.channels {
+        return false;
+    }
+    let ch = src.info.channels as usize;
+    ensure_len(scratch, DECODE_CHUNK * ch);
+    let mut pos = 0u64;
+    while pos < frame {
+        if shared.quitting.load(Ordering::Relaxed) {
+            return false;
+        }
+        let want = (frame - pos).min(DECODE_CHUNK as u64) as usize;
+        let n = dec.read(&mut scratch[..want * ch]);
+        if n == 0 {
+            return false;
+        }
+        pos += n as u64;
+    }
+    src.dec = dec;
+    src.pos = frame;
+    true
+}
+
+/// Writes the slot for `src` and pushes its marker at stream position `pos`.
+fn push_marker(
+    segs: &mut rtrb::Producer<Segment>,
+    shared: &Shared,
+    next_seq: &mut u64,
+    src: &Source,
+    gen: u64,
+    pos: u64,
+) -> bool {
+    if segs.is_full() {
+        return false;
+    }
+    let seq = *next_seq;
+    *next_seq += 1;
+    {
+        let mut slots = lock(&shared.slots);
+        let sl = &mut slots[slot_index(seq)];
+        sl.seq = seq;
+        sl.gen = gen;
+        sl.stream_pos = pos;
+        sl.instance = src.instance;
+        sl.offset = src.pending_offset;
+        sl.track.id = src.track.id;
+        sl.track.path.clone_from(&src.track.path);
+        sl.track.start = src.track.start;
+        sl.track.end = src.track.end;
+        let end = effective_end(src);
+        sl.info = StreamInfo {
+            codec: src.info.codec,
+            sample_rate: src.info.sample_rate,
+            channels: src.info.channels,
+            bitrate_kbps: src.info.bitrate_kbps,
+            duration: if end > src.start_frame {
+                (end - src.start_frame) as f64 / f64::from(src.info.sample_rate)
+            } else {
+                0.0
+            },
+        };
+    }
+    segs.push(Segment {
+        stream_pos: pos,
+        gen,
+        seq,
+        kind: src.pending_kind,
+    })
+    .is_ok()
+}
+
+enum OpenResult {
+    Ok,
+    Failed(String),
+    AtEnd,
+}
+
+/// The `play()` most recently handled: a `seek()` issued before it became
+/// audible refers to it.
+struct LastPlay {
+    track: EngineTrack,
+    /// Requested offset in seconds.
+    offset: f64,
+    gen: u64,
+    instance: u64,
+}
+
+struct Worker {
+    shared: Arc<Shared>,
+    cb: Callbacks,
+    output: Box<dyn Output>,
+    offline: bool,
+
+    // Device.
+    device_open: bool,
+    device_running: bool,
+    /// The consumer side while the device is not running.
+    renderer: Option<Renderer>,
+    fade_deadline: Option<Instant>,
+    ring_rate: u32,
+
+    // Producer side of the pipeline.
+    ring: rtrb::Producer<[f32; OUT_CHANNELS]>,
+    segs: rtrb::Producer<Segment>,
+    acts: rtrb::Consumer<Activation>,
+    ring_cap: usize,
+    /// Stream position at which the current ring started.
+    ring_base: u64,
+    /// Stream position of the next frame to commit.
+    wp: u64,
+
+    // Source and conversion.
+    cur: Option<Source>,
+    conv: Option<Converter>,
+    /// Input frames fed to `conv` since its last reset.
+    conv_in: u64,
+    /// Stream position of `conv`'s first output frame since its last reset.
+    conv_epoch: u64,
+    /// The previous track's converter, still to be flushed into the ring.
+    tail: Option<Converter>,
+    srcbuf: Vec<f32>,
+    src_off: usize,
+    src_len: usize,
+
+    prod_gen: u64,
+    instance_counter: u64,
+    fail_count: u32,
+    eos_pending: bool,
+    finish_gen: Option<u64>,
+    last_state: PlayState,
+    snapshot_seq: u64,
+    next_seq: u64,
+    last_play: Option<LastPlay>,
+}
+
+impl Worker {
+    // ------------------------------------------------------------------
+    // Callbacks
+    // ------------------------------------------------------------------
+
+    fn emit(&mut self, e: EngineEvent) {
+        let f = &mut self.cb.on_event;
+        let _ = catch_unwind(AssertUnwindSafe(|| f(e)));
+    }
+
+    fn ask_next(&mut self, finished: u64) -> Option<EngineTrack> {
+        let f = &mut self.cb.next_track;
+        catch_unwind(AssertUnwindSafe(|| f(finished))).unwrap_or(None)
+    }
+
+    fn superseded(&self, gen: u64) -> bool {
+        self.shared.flush_gen.load(Ordering::SeqCst) != gen
+            || self.shared.quitting.load(Ordering::SeqCst)
+    }
+
+    fn commands_pending(&self) -> bool {
+        let sh = &*self.shared;
+        sh.cmd_seq.load(Ordering::Relaxed) != self.snapshot_seq
+            || sh.dev_lost.load(Ordering::Relaxed)
+            || sh.dev_changed.load(Ordering::Relaxed)
+            || sh.quitting.load(Ordering::Relaxed)
+    }
+
+    // ------------------------------------------------------------------
+    // Pipeline and device
+    // ------------------------------------------------------------------
+
+    /// Replaces the ring and queues (the device is stopped). The new ring
+    /// starts at the current write position; nothing old survives.
+    fn rebuild_pipeline(&mut self, rate: u32) {
+        let (p, mut r) = new_pipeline(&self.shared, rate, self.wp, !self.offline);
+        if let Some(old) = self.renderer.take() {
+            let (new, old) = (&mut r.st, &old.st);
+            new.c_gen = old.c_gen;
+            new.gain = old.gain;
+            new.gain_target = old.gain_target;
+            new.last_vol = old.last_vol;
+            new.last_muted = old.last_muted;
+        }
+        self.ring = p.ring;
+        self.segs = p.segs;
+        self.acts = p.acts;
+        self.ring_cap = p.cap;
+        self.ring_base = self.wp;
+        self.renderer = Some(r);
+        self.shared.read_pos.store(self.wp, Ordering::Release);
+    }
+
+    fn open_output(&mut self) -> Result<(), OutputError> {
+        let sh = &self.shared;
+        sh.dev_lost.store(false, Ordering::SeqCst);
+        sh.dev_changed.store(false, Ordering::SeqCst);
+        let epoch = sh.dev_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let events = DeviceEvents {
+            shared: Arc::clone(sh),
+            epoch,
+        };
+        let output = &mut self.output;
+        let rate = match catch_unwind(AssertUnwindSafe(|| output.open(events))) {
+            Ok(Ok(rate)) => rate,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(OutputError::new("audio output crashed while opening")),
+        };
+        if !valid_rate(rate) {
+            let output = &mut self.output;
+            let _ = catch_unwind(AssertUnwindSafe(|| output.close()));
+            return Err(OutputError::new(format!(
+                "unsupported output sample rate: {rate} Hz"
+            )));
+        }
+        self.device_open = true;
+        self.on_rate_maybe_changed(rate);
+        Ok(())
+    }
+
+    fn close_output(&mut self) {
+        if self.device_open {
+            let output = &mut self.output;
+            let _ = catch_unwind(AssertUnwindSafe(|| output.close()));
+            self.device_open = false;
+        }
+    }
+
+    fn start_device(&mut self) -> bool {
+        if self.device_running {
+            return true;
+        }
+        if !self.device_open {
+            if let Err(e) = self.open_output() {
+                self.device_failed(e.message());
+                return false;
+            }
+        }
+        if self.renderer.is_none() {
+            let rate = self.ring_rate;
+            self.restart_stream(rate);
+        }
+        let Some(renderer) = self.renderer.take() else {
+            return false;
+        };
+        self.shared.faded.store(false, Ordering::SeqCst);
+        self.shared.run_req.store(true, Ordering::SeqCst);
+        let output = &mut self.output;
+        match catch_unwind(AssertUnwindSafe(|| output.start(renderer))) {
+            Ok(Ok(())) => {
+                self.device_running = true;
+                self.shared.dev_running.store(true, Ordering::SeqCst);
+                true
+            }
+            Ok(Err(StartError { error, renderer })) => {
+                self.renderer = Some(renderer);
+                self.close_output();
+                self.device_failed(&format!("cannot start output device: {error}"));
+                false
+            }
+            Err(_) => {
+                // The renderer went down with the backend's panic.
+                self.close_output();
+                let rate = self.ring_rate;
+                self.restart_stream(rate);
+                self.device_failed("audio output crashed while starting");
+                false
+            }
+        }
+    }
+
+    fn stop_device(&mut self) {
+        if !self.device_running {
+            return;
+        }
+        let output = &mut self.output;
+        let back = catch_unwind(AssertUnwindSafe(|| output.stop())).unwrap_or(None);
+        self.device_running = false;
+        self.shared.dev_running.store(false, Ordering::SeqCst);
+        self.fade_deadline = None;
+        match back {
+            Some(r) => self.renderer = Some(r),
+            None => {
+                // The backend lost the consumer side: start a new stream at
+                // the current position.
+                let rate = self.ring_rate;
+                self.restart_stream(rate);
+            }
+        }
+        if let Some(r) = self.renderer.as_mut() {
+            r.st.c_fade = 0.0;
+            // Publish the exact position now that the clock is not running.
+            r.st.publish_clock(r.st.rp, 0, 0);
+        }
+    }
+
+    fn device_failed(&mut self, why: &str) {
+        {
+            let _cmd = lock(&self.shared.cmd);
+            if self.shared.state() == PlayState::Playing {
+                self.shared.set_state(PlayState::Paused);
+            }
+            self.shared.run_req.store(false, Ordering::SeqCst);
+        }
+        let message = if why.is_empty() {
+            "audio output device error".to_owned()
+        } else {
+            why.to_owned()
+        };
+        self.emit(EngineEvent::DeviceError { message });
+    }
+
+    /// Decode thread, device running: waits (bounded) until the callback
+    /// has faded out after `run_req` was cleared.
+    fn wait_faded(&mut self, timeout: Duration) {
+        if self.offline {
+            return; // the test drives the callback
+        }
+        let deadline = Instant::now() + timeout;
+        while !self.shared.faded.load(Ordering::Acquire) {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            self.shared.wake.consume();
+            if self.shared.faded.load(Ordering::Acquire) {
+                break;
+            }
+            self.shared.wake.wait(Some(deadline - now));
+        }
+        // Wakeups consumed here may have been meant for the main loop.
+        self.shared.wake.rearm();
+    }
+
+    fn handle_device_lost(&mut self) {
+        let reason = lock(&self.shared.dev_reason).take();
+        let message = reason.unwrap_or_else(|| DEVICE_LOST_MESSAGE.to_owned());
+        self.emit(EngineEvent::DeviceError { message });
+        self.stop_device();
+        self.close_output();
+        if let Err(e) = self.open_output() {
+            self.device_failed(e.message());
+        }
+    }
+
+    fn handle_device_changed(&mut self) {
+        if !self.device_open {
+            return; // the next start opens the new default device
+        }
+        if self.device_running {
+            self.shared.run_req.store(false, Ordering::SeqCst);
+            self.wait_faded(FADE_WAIT);
+        }
+        self.stop_device();
+        self.close_output();
+        if let Err(e) = self.open_output() {
+            self.device_failed(e.message());
+        }
+    }
+
+    /// After the device was (re)opened at `rate`: if the output rate
+    /// changed, the ring holds audio at the wrong rate. Decode the audible
+    /// track again from its position.
+    fn on_rate_maybe_changed(&mut self, rate: u32) {
+        if rate != self.ring_rate {
+            self.restart_stream(rate);
+        }
+    }
+
+    /// Device stopped: rebuilds the pipeline for `rate` (publishing it as
+    /// the output rate) and restarts what was playing (or about to) from
+    /// where it is.
+    fn restart_stream(&mut self, rate: u32) {
+        let state = self.shared.state();
+        let aseq = self.shared.audible_seq.load(Ordering::SeqCst);
+        // A play() that has not become audible yet restarts at its offset
+        // (or where a later seek() sent it); otherwise the audible track
+        // restarts at its position. The seek in handle_seek() then picks the
+        // same track by the same rule.
+        let audible_gen = self.shared.with_audible_slot(|s| s.gen);
+        let play_pending = self.last_play.as_ref().and_then(|lp| {
+            audible_gen.is_none_or(|g| lp.gen > g).then(|| {
+                if self.shared.seek_override_gen.load(Ordering::SeqCst) > lp.gen {
+                    f64::from_bits(self.shared.seek_override_pos.load(Ordering::SeqCst))
+                } else {
+                    lp.offset
+                }
+            })
+        });
+        let restart = if state == PlayState::Stopped {
+            None
+        } else if let Some(off) = play_pending {
+            Some((off, 0))
+        } else if aseq != 0 {
+            self.shared.current_position().map(|p| (p, aseq))
+        } else {
+            None
+        };
+        // The position above was measured at the old rate; from here on
+        // everything is at the new one.
+        self.shared.out_rate.store(rate, Ordering::SeqCst);
+        self.drain_activations(); // the old queue goes away
+        let gen = {
+            // Under the command lock, like seek(): a concurrent seek's newer
+            // override must not be replaced by this older one.
+            let _cmd = lock(&self.shared.cmd);
+            let gen = self.shared.flush_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            if let Some((pos, _)) = restart {
+                self.shared
+                    .seek_override_pos
+                    .store(pos.to_bits(), Ordering::SeqCst);
+                self.shared.seek_override_gen.store(gen, Ordering::SeqCst);
+            }
+            gen
+        };
+        self.ring_rate = rate;
+        self.rebuild_pipeline(rate);
+        self.conv = None;
+        self.tail = None;
+        self.conv_in = 0;
+        self.src_off = 0;
+        self.src_len = 0;
+        self.prod_gen = gen;
+        if let Some((rate_in, ch)) = self
+            .cur
+            .as_ref()
+            .map(|s| (s.info.sample_rate, s.info.channels))
+        {
+            if !self.setup_converter(rate_in, ch, false) {
+                self.close_source();
+            }
+        }
+        // Decode the new stream before the main loop sleeps again.
+        self.shared.wake.rearm();
+        match restart {
+            Some((pos, seq)) => self.handle_seek(pos, seq, gen),
+            None if state != PlayState::Stopped => {
+                // Nothing audible and nothing pending: finish cleanly.
+                self.close_source();
+                self.eos_pending = true;
+            }
+            None => self.close_source(),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Producer
+    // ------------------------------------------------------------------
+
+    fn close_source(&mut self) {
+        self.cur = None;
+        self.src_off = 0;
+        self.src_len = 0;
+    }
+
+    /// Forgets the previous track's unflushed converter (a new generation
+    /// started); keeps it for reuse if there is no current converter.
+    fn discard_tail(&mut self) {
+        if let Some(mut t) = self.tail.take() {
+            if self.conv.is_none() {
+                t.reset();
+                self.conv = Some(t);
+                self.conv_in = 0;
+            }
+        }
+    }
+
+    /// Makes `conv` convert (`in_rate`, `in_ch`) to the output format.
+    /// `keep`: a gapless continuation; a matching converter keeps its state,
+    /// a converter that holds audio of the previous track is kept as the
+    /// tail to flush.
+    fn setup_converter(&mut self, in_rate: u32, in_ch: u32, keep: bool) -> bool {
+        let out_rate = self.shared.out_rate.load(Ordering::SeqCst);
+        if let Some(c) = self.conv.as_mut() {
+            if c.matches(in_rate, in_ch, out_rate) {
+                if !keep {
+                    c.reset();
+                    self.conv_in = 0;
+                }
+                return true;
+            }
+        }
+        if let Some(old) = self.conv.take() {
+            if keep && self.conv_in > 0 && !old.is_passthrough() && self.tail.is_none() {
+                self.tail = Some(old);
+            }
+        }
+        self.conv_in = 0;
+        match Converter::new(in_rate, in_ch, out_rate) {
+            Ok(c) => {
+                self.conv = Some(c);
+                ensure_len(&mut self.srcbuf, DECODE_CHUNK * in_ch as usize);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn open_source(&mut self, t: EngineTrack, offset: f64, keep: bool) -> OpenResult {
+        self.close_source();
+        let dec = match decoder::open(Path::new(&t.path)) {
+            Ok(d) => d,
+            Err(e) => return OpenResult::Failed(e.to_string()),
+        };
+        let info = dec.info().clone();
+        if info.sample_rate == 0 || info.channels == 0 {
+            return OpenResult::Failed("invalid stream format".to_owned());
+        }
+        self.instance_counter += 1;
+        let rate = f64::from(info.sample_rate);
+        let start = sane_seconds(t.start);
+        let stop = sane_seconds(t.end);
+        let offset = sane_seconds(offset);
+        let start_frame = frames_of(start, rate);
+        let end_frame = if stop > start {
+            frames_of(stop, rate)
+        } else {
+            0
+        };
+        let len = info.length_frames;
+        if len > 0 && start_frame >= len {
+            return OpenResult::Failed("CUE start is beyond the end of the file".to_owned());
+        }
+        if !self.setup_converter(info.sample_rate, info.channels, keep) {
+            return OpenResult::Failed("unsupported stream format".to_owned());
+        }
+        let mut src = Source {
+            dec,
+            track: t,
+            info,
+            instance: self.instance_counter,
+            start_frame,
+            end_frame,
+            pos: 0,
+            pending: true,
+            pending_kind: SegKind::Track,
+            pending_offset: 0.0,
+            allow_empty: offset > 0.0,
+        };
+        let target = start_frame.saturating_add(if offset > 0.0 {
+            frames_of(offset, rate)
+        } else {
+            0
+        });
+        let end = effective_end(&src);
+        if offset > 0.0 && end > 0 && target >= end {
+            return OpenResult::AtEnd;
+        }
+        if target > 0 && !seek_source(&mut src, target, &mut self.srcbuf, &self.shared) {
+            if offset > 0.0 && start_frame == 0 {
+                return OpenResult::AtEnd;
+            }
+            return OpenResult::Failed("seek failed".to_owned());
+        }
+        self.src_off = 0;
+        self.src_len = 0;
+        src.pending_offset = (target - start_frame) as f64 / rate;
+        self.cur = Some(src);
+        OpenResult::Ok
+    }
+
+    /// Opens `t` (following `next_track` on failures) as the new source.
+    /// Returns true if `t` itself (not a successor) is now the source.
+    fn open_chain(&mut self, mut t: EngineTrack, mut offset: f64, gen: u64, keep: bool) -> bool {
+        let mut first = true;
+        loop {
+            if self.superseded(gen) {
+                self.close_source();
+                return false;
+            }
+            let id = t.id;
+            match self.open_source(t, offset, keep) {
+                OpenResult::Ok => return first,
+                OpenResult::Failed(message) => {
+                    self.emit(EngineEvent::TrackFailed { id, message });
+                    self.fail_count += 1;
+                    if self.fail_count >= MAX_CONSECUTIVE_FAILURES {
+                        self.eos_pending = true;
+                        return false;
+                    }
+                }
+                OpenResult::AtEnd => {}
+            }
+            if self.superseded(gen) {
+                return false;
+            }
+            match self.ask_next(id) {
+                Some(next) => {
+                    t = next;
+                    offset = 0.0;
+                    first = false;
+                }
+                None => {
+                    self.eos_pending = true;
+                    return false;
+                }
+            }
+        }
+    }
+
+    /// The current source reached its end (or produced nothing).
+    fn track_ended(&mut self) {
+        let Some(src) = self.cur.take() else {
+            return;
+        };
+        let finished = src.track.id;
+        let empty = src.pending && !src.allow_empty;
+        drop(src);
+        self.close_source();
+        if empty {
+            self.emit(EngineEvent::TrackFailed {
+                id: finished,
+                message: "no audio data".to_owned(),
+            });
+            self.fail_count += 1;
+            if self.fail_count >= MAX_CONSECUTIVE_FAILURES {
+                self.eos_pending = true;
+                return;
+            }
+        }
+        match self.ask_next(finished) {
+            Some(next) => {
+                let gen = self.prod_gen;
+                self.open_chain(next, 0.0, gen, true);
+            }
+            None => self.eos_pending = true,
+        }
+    }
+
+    /// Writes decoded audio into the ring until it is full enough, the
+    /// stream ends, or a command arrives.
+    fn fill(&mut self) {
+        let cap = self.ring_cap;
+        for _ in 0..FILL_GUARD {
+            if self.eos_pending
+                && self.tail.is_none()
+                && self.conv_in > 0
+                && self.conv.as_ref().is_some_and(|c| !c.is_passthrough())
+            {
+                // The end of the stream: flush the converter first.
+                self.tail = self.conv.take();
+                self.conv_in = 0;
+            }
+            if self.tail.is_none() {
+                if self.eos_pending {
+                    if !self.segs.is_full() {
+                        let eos = Segment {
+                            stream_pos: self.wp,
+                            gen: self.prod_gen,
+                            seq: 0,
+                            kind: SegKind::Eos,
+                        };
+                        let _ = self.segs.push(eos);
+                        self.eos_pending = false;
+                    }
+                    return;
+                }
+                if self.cur.is_none() {
+                    return;
+                }
+            }
+            if self.commands_pending() {
+                return;
+            }
+            let pending = self.tail.is_none() && self.cur.as_ref().is_some_and(|s| s.pending);
+            let free = self.ring.slots();
+            // The last quarter of the ring is reserved for the start of a
+            // new generation (play / seek while playing): its first frames
+            // are then already in the ring when the callback finishes
+            // fading out the old audio, so the switch costs no extra
+            // silence.
+            let reserve = if pending { MIN_WRITE } else { cap / 4 };
+            if free < reserve + if pending { 0 } else { MIN_WRITE } {
+                self.shared.refill.store(false, Ordering::SeqCst);
+                if self.ring.slots() < cap / 2 {
+                    return; // the callback wakes us below half
+                }
+                continue;
+            }
+            if pending && self.segs.is_full() {
+                return; // the consumer pops on activation and wakes us
+            }
+            // A new generation's first chunk takes at most half of the free
+            // space, so several quick commands (seek-bar dragging) each get
+            // their start into the ring.
+            let writable = if pending {
+                MIN_WRITE.max(free / 2)
+            } else {
+                free - reserve
+            };
+            let idx = ((self.wp - self.ring_base) % cap as u64) as usize;
+            let contiguous = writable.min(cap - idx);
+            if self.tail.is_some() {
+                self.drain_tail(contiguous);
+                continue;
+            }
+            if !self.decode_step(contiguous) {
+                return;
+            }
+        }
+        // Guard hit: come back after looking at commands.
+        self.shared.wake.rearm();
+    }
+
+    /// Flushes the previous track's converter into the ring.
+    fn drain_tail(&mut self, max_frames: usize) {
+        let Some(tail) = self.tail.as_mut() else {
+            return;
+        };
+        let Ok(mut chunk) = self.ring.write_chunk(max_frames) else {
+            return;
+        };
+        let (first, _) = chunk.as_mut_slices();
+        let n = tail.flush(first.as_flattened_mut());
+        chunk.commit(n);
+        self.wp += n as u64;
+        if n == 0 {
+            if let Some(mut t) = self.tail.take() {
+                if self.conv.is_none() {
+                    t.reset();
+                    self.conv = Some(t);
+                    self.conv_in = 0;
+                }
+            }
+        }
+    }
+
+    /// Decodes and converts one chunk into at most `contiguous` frames of
+    /// ring space. Returns false to stop filling for now.
+    fn decode_step(&mut self, contiguous: usize) -> bool {
+        let (Some(src), Some(conv)) = (self.cur.as_mut(), self.conv.as_mut()) else {
+            self.close_source();
+            self.eos_pending = true;
+            return true;
+        };
+        let ch = src.info.channels as usize;
+        let end = effective_end(src);
+        let remaining = if end > 0 {
+            usize::try_from(end.saturating_sub(src.pos)).unwrap_or(usize::MAX)
+        } else {
+            usize::MAX
+        };
+
+        if conv.is_passthrough() && ch == OUT_CHANNELS {
+            // Same rate, stereo: decode straight into the ring.
+            let want = contiguous.min(DECODE_CHUNK * 2).min(remaining);
+            let mut n = 0;
+            if want > 0 {
+                let Ok(mut chunk) = self.ring.write_chunk(want) else {
+                    return false;
+                };
+                let (first, _) = chunk.as_mut_slices();
+                n = src.dec.read(first.as_flattened_mut()).min(want);
+                if n > 0 {
+                    if src.pending {
+                        if push_marker(
+                            &mut self.segs,
+                            &self.shared,
+                            &mut self.next_seq,
+                            src,
+                            self.prod_gen,
+                            self.wp,
+                        ) && src.pending_kind == SegKind::Track
+                        {
+                            self.fail_count = 0;
+                        }
+                        src.pending = false;
+                    }
+                    chunk.commit(n);
+                }
+            }
+            if n == 0 {
+                self.track_ended();
+                return true;
+            }
+            src.pos += n as u64;
+            self.wp += n as u64;
+            self.conv_in += n as u64;
+            return true;
+        }
+
+        if self.src_off == self.src_len {
+            let want = DECODE_CHUNK.min(remaining);
+            let n = if want > 0 {
+                src.dec.read(&mut self.srcbuf[..want * ch]).min(want)
+            } else {
+                0
+            };
+            if n == 0 {
+                self.track_ended();
+                return true;
+            }
+            src.pos += n as u64;
+            self.src_off = 0;
+            self.src_len = n;
+        }
+        if self.conv_in == 0 {
+            self.conv_epoch = self.wp;
+        }
+        if src.pending {
+            // The new track's first input frame lands on this output frame:
+            // the converter removes its own delay, so input frame k of this
+            // converter's stream is output frame k * out / in.
+            let boundary = if conv.is_passthrough() || self.conv_in == 0 {
+                self.wp
+            } else {
+                let num = u128::from(self.conv_in) * u128::from(conv.out_rate())
+                    + u128::from(conv.in_rate() / 2);
+                let at = u64::try_from(num / u128::from(conv.in_rate())).unwrap_or(u64::MAX);
+                self.conv_epoch.saturating_add(at).max(self.wp)
+            };
+            if push_marker(
+                &mut self.segs,
+                &self.shared,
+                &mut self.next_seq,
+                src,
+                self.prod_gen,
+                boundary,
+            ) && src.pending_kind == SegKind::Track
+            {
+                self.fail_count = 0;
+            }
+            src.pending = false;
+        }
+        // Bounded output chunk: input left over stays in `srcbuf`.
+        let Ok(mut chunk) = self.ring.write_chunk(contiguous.min(DECODE_CHUNK * 2)) else {
+            return false;
+        };
+        let (first, _) = chunk.as_mut_slices();
+        let input = &self.srcbuf[self.src_off * ch..self.src_len * ch];
+        let (used, written) = conv.process(input, first.as_flattened_mut());
+        chunk.commit(written);
+        self.src_off += used;
+        self.conv_in += used as u64;
+        self.wp += written as u64;
+        // A converter that neither takes input nor gives output with free
+        // space cannot happen; never spin on it.
+        used > 0 || written > 0
+    }
+
+    // ------------------------------------------------------------------
+    // Commands
+    // ------------------------------------------------------------------
+
+    fn handle_play(&mut self, req: PlayReq, gen: u64) {
+        self.close_source();
+        self.discard_tail();
+        self.eos_pending = false;
+        self.prod_gen = gen;
+        self.fail_count = 0;
+        let offset = sane_seconds(req.offset);
+        self.last_play = Some(LastPlay {
+            track: req.track.clone(),
+            offset,
+            gen,
+            instance: 0,
+        });
+        if self.open_chain(req.track, offset, gen, false) {
+            let inst = self.cur.as_ref().map(|s| s.instance);
+            if let (Some(lp), Some(inst)) = (self.last_play.as_mut(), inst) {
+                lp.instance = inst;
+            }
+        }
+    }
+
+    fn handle_seek(&mut self, pos: f64, captured: u64, gen: u64) {
+        self.prod_gen = gen;
+        self.eos_pending = false;
+        self.discard_tail();
+        let pos = sane_seconds(pos);
+        // The track to seek in: the one audible when seek() was called...
+        let audible = self.shared.audible_seq.load(Ordering::SeqCst);
+        let target = {
+            let slots = lock(&self.shared.slots);
+            [captured, audible].into_iter().find_map(|s| {
+                let sl = &slots[slot_index(s)];
+                (s != 0 && sl.seq == s).then(|| (sl.gen, sl.instance, sl.track.clone()))
+            })
+        };
+        // ...unless a play() newer than that is still on its way to the
+        // speakers: then the seek is meant for the new track (which also
+        // still has to report TrackStarted).
+        let use_play = match (&self.last_play, &target) {
+            (Some(lp), Some((tgen, _, _))) => lp.gen > *tgen,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        let mut kind = if use_play {
+            SegKind::Track
+        } else {
+            SegKind::Seek
+        };
+        let want = if use_play {
+            self.last_play
+                .as_ref()
+                .map(|lp| (lp.instance, lp.track.clone()))
+        } else if let Some((_, inst, track)) = target {
+            Some((inst, track))
+        } else {
+            self.cur.as_ref().map(|s| (s.instance, s.track.clone()))
+        };
+        let Some((want_instance, want_track)) = want else {
+            self.close_source();
+            self.eos_pending = true; // nothing to seek in
+            return;
+        };
+        if !self
+            .cur
+            .as_ref()
+            .is_some_and(|s| s.instance == want_instance)
+        {
+            self.reopen_at(want_track, pos, gen, kind, use_play);
+            return;
+        }
+        let Some(src) = self.cur.as_mut() else {
+            return;
+        };
+        let rate = f64::from(src.info.sample_rate);
+        let frame = src.start_frame.saturating_add(frames_of(pos, rate));
+        let end = effective_end(src);
+        if end > 0 && frame >= end {
+            // Past the end: continue with the next track.
+            let finished = src.track.id;
+            self.close_source();
+            match self.ask_next(finished) {
+                Some(next) => {
+                    self.fail_count = 0;
+                    self.open_chain(next, 0.0, gen, false);
+                }
+                None => self.eos_pending = true,
+            }
+            return;
+        }
+        if !seek_source(src, frame, &mut self.srcbuf, &self.shared) {
+            // Cannot get there in this decoder: reopen and read up.
+            let t = src.track.clone();
+            self.reopen_at(t, pos, gen, kind, use_play);
+            return;
+        }
+        if src.pending && src.pending_kind == SegKind::Track {
+            kind = SegKind::Track; // never started yet
+        }
+        src.pending = true;
+        src.pending_kind = kind;
+        src.pending_offset = (frame - src.start_frame) as f64 / rate;
+        src.allow_empty = true;
+        if let Some(c) = self.conv.as_mut() {
+            c.reset();
+        }
+        self.conv_in = 0;
+        self.src_off = 0;
+        self.src_len = 0;
+    }
+
+    fn reopen_at(&mut self, t: EngineTrack, pos: f64, gen: u64, kind: SegKind, is_play: bool) {
+        self.close_source();
+        self.fail_count = 0;
+        if self.open_chain(t, pos, gen, false) {
+            if let Some(s) = self.cur.as_mut() {
+                if s.pending {
+                    s.pending_kind = kind;
+                }
+                if is_play {
+                    if let Some(lp) = self.last_play.as_mut() {
+                        lp.instance = s.instance;
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_stop(&mut self, gen: u64) {
+        self.close_source();
+        self.discard_tail();
+        self.eos_pending = false;
+        self.prod_gen = gen;
+        self.last_play = None;
+    }
+
+    // ------------------------------------------------------------------
+    // Events and state
+    // ------------------------------------------------------------------
+
+    fn consumer_sync(&mut self) {
+        if !self.device_running {
+            if let Some(r) = self.renderer.as_mut() {
+                r.st.sync();
+            }
+        }
+    }
+
+    fn drain_activations(&mut self) {
+        while let Ok(a) = self.acts.pop() {
+            match a.kind {
+                SegKind::Eos => self.finish_gen = Some(a.gen),
+                SegKind::Track => {
+                    let id = {
+                        let slots = lock(&self.shared.slots);
+                        let sl = &slots[slot_index(a.seq)];
+                        (sl.seq == a.seq).then_some(sl.track.id)
+                    };
+                    if let Some(id) = id {
+                        self.emit(EngineEvent::TrackStarted { id });
+                    }
+                }
+                SegKind::Seek => {}
+            }
+        }
+    }
+
+    fn check_finish(&mut self) {
+        let Some(fgen) = self.finish_gen.take() else {
+            return;
+        };
+        let finished = {
+            let cmd = lock(&self.shared.cmd);
+            let sh = &*self.shared;
+            if sh.flush_gen.load(Ordering::SeqCst) == fgen
+                && cmd.play.is_none()
+                && sh.state() != PlayState::Stopped
+            {
+                sh.set_state(PlayState::Stopped);
+                sh.run_req.store(false, Ordering::SeqCst);
+                true
+            } else {
+                false
+            }
+        };
+        if finished {
+            self.close_source();
+            if !self.device_running {
+                self.shared.audible_seq.store(0, Ordering::SeqCst);
+            }
+            self.emit_state();
+            self.emit(EngineEvent::PlaybackFinished);
+        }
+    }
+
+    fn emit_state(&mut self) {
+        let s = self.shared.state();
+        if s == self.last_state {
+            return;
+        }
+        self.last_state = s;
+        let id = if s == PlayState::Stopped {
+            0
+        } else {
+            self.shared.current_id()
+        };
+        self.emit(EngineEvent::StateChanged { state: s, id });
+    }
+
+    /// Starts or stops the device to match the state. Returns the wait
+    /// timeout (None = until woken).
+    fn update_device(&mut self) -> Option<Duration> {
+        let st = self.shared.state();
+        if st == PlayState::Playing {
+            self.shared.run_req.store(true, Ordering::SeqCst);
+            self.fade_deadline = None;
+            if !self.device_running {
+                self.start_device();
+            }
+            return None;
+        }
+        self.shared.run_req.store(false, Ordering::SeqCst);
+        if self.device_running {
+            let faded = self.shared.faded.load(Ordering::Acquire);
+            if !faded && !self.offline {
+                let now = Instant::now();
+                let deadline = *self.fade_deadline.get_or_insert(now + FADE_WAIT);
+                if now < deadline {
+                    return Some(deadline - now + Duration::from_millis(1));
+                }
+            } else if !faded {
+                return None; // offline: the test drives the callback
+            }
+            self.stop_device();
+        }
+        if st == PlayState::Stopped {
+            self.shared.audible_seq.store(0, Ordering::SeqCst);
+            self.consumer_sync();
+        }
+        None
+    }
+
+    // ------------------------------------------------------------------
+    // Main loop
+    // ------------------------------------------------------------------
+
+    fn iteration(
+        &mut self,
+        play: Option<PlayReq>,
+        seek: Option<SeekReq>,
+        stop: bool,
+        gen: u64,
+    ) -> Option<Duration> {
+        let sh = Arc::clone(&self.shared);
+        if sh.dev_lost.swap(false, Ordering::SeqCst) {
+            sh.dev_changed.store(false, Ordering::SeqCst);
+            self.handle_device_lost();
+        } else if sh.dev_changed.swap(false, Ordering::SeqCst) {
+            self.handle_device_changed();
+        }
+        if stop {
+            self.handle_stop(gen);
+        }
+        if let Some(p) = play {
+            self.handle_play(p, gen);
+        } else if let Some(s) = seek {
+            self.handle_seek(s.pos, s.audible, gen);
+        }
+        sh.processed_seq.store(self.snapshot_seq, Ordering::SeqCst);
+        self.emit_state();
+        let wp_before = self.wp;
+        self.consumer_sync();
+        self.fill();
+        self.consumer_sync();
+        self.drain_activations();
+        self.check_finish();
+        let timeout = self.update_device();
+        if !self.device_running {
+            self.consumer_sync();
+            self.drain_activations();
+            self.check_finish();
+            // Device stopped (paused): keep the ring topped up so resume
+            // starts with plenty of audio. Only while that makes progress.
+            if self.wp != wp_before && self.ring.slots() > self.ring_cap / 2 {
+                sh.wake.rearm();
+            }
+        }
+        self.emit_state();
+        timeout
+    }
+
+    /// After a panic in the engine itself (a bug): drop the source and end
+    /// the stream cleanly rather than leave the thread dead.
+    fn recover(&mut self) {
+        self.close_source();
+        self.tail = None;
+        self.conv = None;
+        self.conv_in = 0;
+        self.eos_pending = self.shared.state() != PlayState::Stopped;
+        if self.renderer.is_none() && !self.device_running {
+            let rate = self.ring_rate;
+            self.rebuild_pipeline(rate);
+        }
+    }
+
+    fn run(&mut self) {
+        loop {
+            self.shared.wake.consume();
+            self.shared.loops.fetch_add(1, Ordering::Relaxed);
+            let (play, seek, stop, gen) = {
+                let mut cmd = lock(&self.shared.cmd);
+                if cmd.quit {
+                    break;
+                }
+                let play = cmd.play.take();
+                let seek = cmd.seek.take();
+                let stop = std::mem::take(&mut cmd.stop);
+                let gen = self.shared.flush_gen.load(Ordering::SeqCst);
+                self.snapshot_seq = self.shared.cmd_seq.load(Ordering::SeqCst);
+                (play, seek, stop, gen)
+            };
+            let timeout =
+                match catch_unwind(AssertUnwindSafe(|| self.iteration(play, seek, stop, gen))) {
+                    Ok(t) => t,
+                    Err(_) => {
+                        self.recover();
+                        None
+                    }
+                };
+            let sh = &*self.shared;
+            if sh.cmd_seq.load(Ordering::SeqCst) != self.snapshot_seq
+                || !self.acts.is_empty()
+                || sh.dev_lost.load(Ordering::SeqCst)
+                || sh.dev_changed.load(Ordering::SeqCst)
+            {
+                continue;
+            }
+            if self.offline {
+                sh.set_idle(true);
+            }
+            if !sh.wake.pending() {
+                sh.wake.wait(timeout);
+            }
+            if self.offline {
+                sh.set_idle(false);
+            }
+        }
+        // Shutdown: short fade, then stop.
+        if self.device_running {
+            self.shared.run_req.store(false, Ordering::SeqCst);
+            self.wait_faded(SHUTDOWN_FADE_WAIT);
+            self.stop_device();
+        }
+        self.close_source();
+        self.tail = None;
+        self.close_output();
+    }
+}
+
+fn worker_main(
+    shared: Arc<Shared>,
+    cb: Callbacks,
+    output: Box<dyn Output>,
+    ready: mpsc::SyncSender<()>,
+) {
+    let body_shared = Arc::clone(&shared);
+    // Each loop iteration contains its own panics; this only guards setup
+    // and shutdown, so that `render_offline` never waits for a dead thread.
+    let _ = catch_unwind(AssertUnwindSafe(move || {
+        worker_body(body_shared, cb, output, ready);
+    }));
+    let mut g = lock(&shared.idle);
+    g.exited = true;
+    g.idle = true;
+    shared.idle_cv.notify_all();
+}
+
+fn worker_body(
+    shared: Arc<Shared>,
+    cb: Callbacks,
+    mut output: Box<dyn Output>,
+    ready: mpsc::SyncSender<()>,
+) {
+    let _ = shared.wake.thread.set(thread::current());
+    let _ = shared.decode_thread.set(thread::current().id());
+    let offline = shared.offline;
+
+    // Open the device first to learn its rate. Failing is not fatal: play()
+    // retries and reports DeviceError, so the app starts without audio
+    // hardware.
+    let epoch = shared.dev_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    let events = DeviceEvents {
+        shared: Arc::clone(&shared),
+        epoch,
+    };
+    let opened = match catch_unwind(AssertUnwindSafe(|| output.open(events))) {
+        Ok(Ok(rate)) if valid_rate(rate) => Some(rate),
+        Ok(Ok(_)) => {
+            let _ = catch_unwind(AssertUnwindSafe(|| output.close()));
+            None
+        }
+        _ => None,
+    };
+    if let Some(rate) = opened {
+        shared.out_rate.store(rate, Ordering::SeqCst);
+    }
+    let rate = shared.out_rate.load(Ordering::SeqCst);
+    let (p, r) = new_pipeline(&shared, rate, 0, !offline);
+    let mut w = Worker {
+        shared: Arc::clone(&shared),
+        cb,
+        output,
+        offline,
+        device_open: opened.is_some(),
+        device_running: false,
+        renderer: Some(r),
+        fade_deadline: None,
+        ring_rate: rate,
+        ring: p.ring,
+        segs: p.segs,
+        acts: p.acts,
+        ring_cap: p.cap,
+        ring_base: 0,
+        wp: 0,
+        cur: None,
+        conv: None,
+        conv_in: 0,
+        conv_epoch: 0,
+        tail: None,
+        srcbuf: Vec::new(),
+        src_off: 0,
+        src_len: 0,
+        prod_gen: 0,
+        instance_counter: 0,
+        fail_count: 0,
+        eos_pending: false,
+        finish_gen: None,
+        last_state: PlayState::Stopped,
+        snapshot_seq: 0,
+        next_seq: 1,
+        last_play: None,
+    };
+    let _ = ready.send(());
+    drop(ready);
+    w.run();
+}
+
+// ---------------------------------------------------------------------------
+// The public engine
+// ---------------------------------------------------------------------------
+
+/// The audio engine: plays tracks gaplessly through an [`Output`].
+///
+/// Every method takes `&self` and may be called from any thread; the engine
+/// is `Send + Sync`, so it can be shared (`Arc<AudioEngine>`). Commands are
+/// cheap and never wait for the decode thread: their effect is visible in
+/// [`state`](AudioEngine::state) at once and audible within a few
+/// milliseconds. Dropping the engine stops playback (with a short fade) and
+/// joins its threads.
+pub struct AudioEngine {
+    shared: Arc<Shared>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+    offline: Option<Arc<OfflineSlot>>,
+}
+
+impl fmt::Debug for AudioEngine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AudioEngine")
+            .field("state", &self.state())
+            .field("output_sample_rate", &self.output_sample_rate())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AudioEngine {
+    /// Creates the engine and starts its decode thread, which opens the
+    /// output device. Fails only if the thread cannot be started (or the
+    /// offline rate is invalid). A missing or failing output device is not
+    /// fatal: `play()` retries opening it and reports
+    /// [`EngineEvent::DeviceError`] (the state becomes Paused) if that
+    /// fails.
+    pub fn new(callbacks: Callbacks, options: EngineOptions) -> Result<AudioEngine, EngineError> {
+        let (output, slot, rate): (Box<dyn Output>, _, u32) = match options.output {
+            EngineOutput::Device(o) => (o, None, DEFAULT_RATE),
+            EngineOutput::Offline { sample_rate } => {
+                let rate = if sample_rate == 0 {
+                    DEFAULT_RATE
+                } else {
+                    sample_rate
+                };
+                if !valid_rate(rate) {
+                    return Err(EngineError::InvalidSampleRate(sample_rate));
+                }
+                let (o, slot) = OfflineOutput::new(rate);
+                (Box::new(o), Some(slot), rate)
+            }
+        };
+        let shared = Arc::new(Shared::new(rate, slot.is_some()));
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let thread_shared = Arc::clone(&shared);
+        let handle = thread::Builder::new()
+            .name("wp-audio-decode".to_owned())
+            .spawn(move || worker_main(thread_shared, callbacks, output, ready_tx))
+            .map_err(|e| EngineError::Thread(e.kind()))?;
+        // Wait until the device has been opened (or not).
+        let _ = ready_rx.recv();
+        Ok(AudioEngine {
+            shared,
+            thread: Mutex::new(Some(handle)),
+            offline: slot,
+        })
+    }
+
+    /// Records a command and wakes the decode thread. `f` runs under the
+    /// command lock and returns false to drop the command.
+    fn command(&self, f: impl FnOnce(&Shared, &mut Commands) -> bool) {
+        let sh = &*self.shared;
+        {
+            let mut cmd = lock(&sh.cmd);
+            if cmd.quit || !f(sh, &mut cmd) {
+                return;
+            }
+            sh.cmd_seq.fetch_add(1, Ordering::SeqCst);
+        }
+        sh.wake.post();
+    }
+
+    /// Starts playing `track` immediately (discarding anything queued), from
+    /// `offset` seconds into it (NaN or negative = 0). The state becomes
+    /// Playing at once; [`EngineEvent::TrackStarted`] follows when it is
+    /// audible.
+    pub fn play(&self, track: EngineTrack, offset: f64) {
+        self.command(|sh, cmd| {
+            cmd.play = Some(PlayReq {
+                track,
+                offset: sane_seconds(offset),
+            });
+            cmd.stop = false;
+            cmd.seek = None;
+            sh.flush_gen.fetch_add(1, Ordering::SeqCst);
+            sh.set_state(PlayState::Playing);
+            sh.run_req.store(true, Ordering::SeqCst);
+            true
+        });
+    }
+
+    /// Pauses (with a short fade) if playing.
+    pub fn pause(&self) {
+        self.command(|sh, _| {
+            if sh.state() != PlayState::Playing {
+                return false;
+            }
+            sh.set_state(PlayState::Paused);
+            sh.run_req.store(false, Ordering::SeqCst);
+            true
+        });
+    }
+
+    /// Resumes (with a short fade-in) if paused.
+    pub fn resume(&self) {
+        self.command(|sh, _| {
+            if sh.state() != PlayState::Paused {
+                return false;
+            }
+            sh.set_state(PlayState::Playing);
+            sh.run_req.store(true, Ordering::SeqCst);
+            true
+        });
+    }
+
+    /// Pauses if playing, resumes if paused.
+    pub fn toggle_pause(&self) {
+        match self.state() {
+            PlayState::Playing => self.pause(),
+            PlayState::Paused => self.resume(),
+            PlayState::Stopped => {}
+        }
+    }
+
+    /// Stops playback (with a short fade). No `PlaybackFinished` follows.
+    pub fn stop(&self) {
+        self.command(|sh, cmd| {
+            cmd.play = None;
+            cmd.seek = None;
+            cmd.stop = true;
+            sh.flush_gen.fetch_add(1, Ordering::SeqCst);
+            sh.set_state(PlayState::Stopped);
+            sh.run_req.store(false, Ordering::SeqCst);
+            true
+        });
+    }
+
+    /// Seeks to `seconds` into the current track (the audible one, or the
+    /// one a pending `play()` is about to start). Ignored when stopped or
+    /// for NaN; negative = 0; past the end continues with the next track.
+    /// [`position`](AudioEngine::position) shows the target at once.
+    pub fn seek(&self, seconds: f64) {
+        if seconds.is_nan() {
+            return;
+        }
+        let seconds = sane_seconds(seconds);
+        self.command(|sh, cmd| {
+            if sh.state() == PlayState::Stopped {
+                return false;
+            }
+            if let Some(p) = cmd.play.as_mut() {
+                p.offset = seconds;
+            } else {
+                cmd.seek = Some(SeekReq {
+                    pos: seconds,
+                    audible: sh.audible_seq.load(Ordering::SeqCst),
+                });
+            }
+            let gen = sh.flush_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            sh.seek_override_pos
+                .store(seconds.to_bits(), Ordering::SeqCst);
+            sh.seek_override_gen.store(gen, Ordering::SeqCst);
+            true
+        });
+    }
+
+    /// The transport state.
+    pub fn state(&self) -> PlayState {
+        self.shared.state()
+    }
+
+    /// The audible track's id (0 = none).
+    pub fn current_id(&self) -> u64 {
+        if self.state() == PlayState::Stopped {
+            return 0;
+        }
+        self.shared.current_id()
+    }
+
+    /// Seconds into the audible track (0 when stopped).
+    pub fn position(&self) -> f64 {
+        if self.state() == PlayState::Stopped {
+            return 0.0;
+        }
+        self.shared.current_position().unwrap_or(0.0)
+    }
+
+    /// The audible track's duration in seconds (0 = unknown or stopped).
+    pub fn duration(&self) -> f64 {
+        if self.state() == PlayState::Stopped {
+            return 0.0;
+        }
+        self.shared
+            .with_audible_slot(|s| s.info.duration)
+            .unwrap_or(0.0)
+    }
+
+    /// The audible track's stream (default when stopped).
+    pub fn stream_info(&self) -> StreamInfo {
+        if self.state() == PlayState::Stopped {
+            return StreamInfo::default();
+        }
+        self.shared
+            .with_audible_slot(|s| s.info)
+            .unwrap_or_default()
+    }
+
+    /// Sets the volume slider value, 0..=1 (clamped; NaN is ignored). The
+    /// gain is `v³` (perceptual); changes are ramped over 20 ms.
+    pub fn set_volume(&self, v: f32) {
+        if v.is_nan() {
+            return;
+        }
+        self.shared
+            .volume
+            .store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// The volume slider value.
+    pub fn volume(&self) -> f32 {
+        f32::from_bits(self.shared.volume.load(Ordering::Relaxed))
+    }
+
+    /// Mutes or unmutes (ramped like a volume change).
+    pub fn set_muted(&self, muted: bool) {
+        self.shared.muted.store(muted, Ordering::Relaxed);
+    }
+
+    /// Whether muted.
+    pub fn muted(&self) -> bool {
+        self.shared.muted.load(Ordering::Relaxed)
+    }
+
+    /// The output sample rate in use (the device's rate, or the offline
+    /// rate).
+    pub fn output_sample_rate(&self) -> u32 {
+        self.shared.out_rate.load(Ordering::SeqCst)
+    }
+
+    /// Offline mode only ([`EngineOutput::Offline`]): first waits (up to
+    /// about 5 s) until the decode thread has handled every earlier call
+    /// and is idle, then renders `out.len() / 2` stereo frames exactly as
+    /// the device callback would. Returns the frames rendered, or 0 (and
+    /// writes silence) while the virtual device is stopped (paused or
+    /// stopped). An empty `out` only waits. Outside offline mode it writes
+    /// silence and returns 0.
+    pub fn render_offline(&self, out: &mut [f32]) -> usize {
+        let Some(slot) = self.offline.as_ref() else {
+            out.fill(0.0);
+            return 0;
+        };
+        self.wait_idle();
+        if out.is_empty() {
+            return 0;
+        }
+        slot.render(out)
+    }
+
+    /// Offline mode: waits until the decode thread has handled every
+    /// command and wakeup so far and is blocked.
+    fn wait_idle(&self) {
+        let sh = &*self.shared;
+        let deadline = Instant::now() + OFFLINE_IDLE_WAIT;
+        let mut g = lock(&sh.idle);
+        loop {
+            if g.exited {
+                return;
+            }
+            if g.idle
+                && !sh.wake.pending()
+                && sh.processed_seq.load(Ordering::SeqCst) == sh.cmd_seq.load(Ordering::SeqCst)
+            {
+                return;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return;
+            }
+            g = match sh.idle_cv.wait_timeout(g, deadline - now) {
+                Ok((g, _)) => g,
+                Err(e) => e.into_inner().0,
+            };
+        }
+    }
+
+    /// Stops playback and the engine's threads; afterwards every command is
+    /// ignored. Idempotent. Called from inside a callback (on the decode
+    /// thread) it only requests the stop; dropping the engine (or calling
+    /// `shutdown` again from another thread) then joins.
+    pub fn shutdown(&self) {
+        let sh = &*self.shared;
+        {
+            let mut cmd = lock(&sh.cmd);
+            cmd.quit = true;
+            sh.quitting.store(true, Ordering::SeqCst);
+            sh.cmd_seq.fetch_add(1, Ordering::SeqCst);
+        }
+        sh.wake.post();
+        if sh.decode_thread.get().copied() == Some(thread::current().id()) {
+            return; // cannot join ourselves
+        }
+        let handle = lock(&self.thread).take();
+        if let Some(h) = handle {
+            let _ = h.join();
+        }
+    }
+
+    /// Diagnostics for tests: decode-loop iterations so far.
+    #[cfg(test)]
+    fn decode_loops(&self) -> u64 {
+        self.shared.loops.load(Ordering::Relaxed)
+    }
+
+    /// Diagnostics for tests: callbacks that ran out of audio while playing.
+    #[cfg(test)]
+    fn underruns(&self) -> u64 {
+        self.shared.underruns.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;

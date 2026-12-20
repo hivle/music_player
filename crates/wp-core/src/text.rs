@@ -238,7 +238,9 @@ pub fn decode(bytes: &[u8], encoding: Encoding) -> Cow<'_, str> {
                 // Windows-1252 by the WHATWG table: the five bytes it leaves
                 // undefined map to the C1 controls, as Windows does.
                 None if encoding == Encoding::Latin1 => {
-                    encoding_rs::WINDOWS_1252.decode_without_bom_handling(body).0
+                    encoding_rs::WINDOWS_1252
+                        .decode_without_bom_handling(body)
+                        .0
                 }
                 // ASCII, UTF-8: one U+FFFD per maximal ill-formed subpart.
                 None => String::from_utf8_lossy(body),
@@ -308,7 +310,7 @@ fn decode_utf16(bytes: &[u8], le: bool) -> String {
 }
 
 fn utf16_is_well_formed(bytes: &[u8], le: bool) -> bool {
-    bytes.len() % 2 == 0 && char::decode_utf16(utf16_units(bytes, le)).all(|r| r.is_ok())
+    bytes.len().is_multiple_of(2) && char::decode_utf16(utf16_units(bytes, le)).all(|r| r.is_ok())
 }
 
 /// UTF-16 without a BOM: only recognised when NUL bytes sit consistently in
@@ -701,7 +703,11 @@ fn score_unit(cand: Cand, c: char, unit: &[u8]) -> i32 {
             if is_ideograph(c) {
                 let code = u32::from(lead) << 8 | u32::from(trail);
                 // Level 1 (frequent) vs level 2.
-                let base = if (0xA440..=0xC67E).contains(&code) { 2 } else { 0 };
+                let base = if (0xA440..=0xC67E).contains(&code) {
+                    2
+                } else {
+                    0
+                };
                 if freq_flags(c) & cjk_freq::TRADITIONAL != 0 {
                     base + 3
                 } else {
@@ -766,7 +772,11 @@ fn evaluate(bytes: &[u8], cand: Cand) -> CandResult {
         // Japanese written in GBK reads as Big5 rows A4/A5, which hold many
         // frequent characters. Real Chinese rarely has three such in a row.
         if cand == Cand::Big5 {
-            kana_run = if gbk_kana_shaped(unit) { kana_run + 1 } else { 0 };
+            kana_run = if gbk_kana_shaped(unit) {
+                kana_run + 1
+            } else {
+                0
+            };
             if kana_run >= 3 {
                 s = -1;
             }
@@ -811,7 +821,17 @@ fn latin1_class(b: u8, cp1252: bool) -> L1 {
         0xD7 | 0xF7 => L1::Symbol,
         0xC0..=0xFF => L1::Letter,
         // ¡ © ª « ® ° ² ³ ´ µ · º » ¿ and the no-break space
-        0xA0 | 0xA1 | 0xA9 | 0xAA | 0xAB | 0xAE | 0xB0 | 0xB2..=0xB5 | 0xB7 | 0xBA | 0xBB
+        0xA0
+        | 0xA1
+        | 0xA9
+        | 0xAA
+        | 0xAB
+        | 0xAE
+        | 0xB0
+        | 0xB2..=0xB5
+        | 0xB7
+        | 0xBA
+        | 0xBB
         | 0xBF => L1::Punct,
         // ¢ £ ¤ ¥ ¦ § ¨ ¬ ¯ ± ¶ ¸ ¹ ¼ ½ ¾ and the soft hyphen
         0xA0..=0xBF => L1::Symbol,
@@ -833,7 +853,9 @@ fn latin1_class(b: u8, cp1252: bool) -> L1 {
 fn latin1_score(bytes: &[u8], cp1252: bool) -> Option<i32> {
     let (mut good, mut bad) = (0i32, 0i32);
     let mut prev = L1::Ascii;
-    let mut cur = bytes.first().map_or(L1::Ascii, |&b| latin1_class(b, cp1252));
+    let mut cur = bytes
+        .first()
+        .map_or(L1::Ascii, |&b| latin1_class(b, cp1252));
     for (i, &b) in bytes.iter().enumerate() {
         let next_byte = bytes.get(i + 1).copied();
         let next = next_byte.map_or(L1::Ascii, |b| latin1_class(b, cp1252));
@@ -912,7 +934,7 @@ fn detect_legacy(bytes: &[u8], prefs: Prefs) -> Encoding {
     let mut best: Option<(Cand, i32)> = None;
     for cand in prefs.tie_order() {
         let r = evaluate(bytes, cand);
-        if r.valid && best.map_or(true, |(_, score)| r.score > score) {
+        if r.valid && best.is_none_or(|(_, score)| r.score > score) {
             best = Some((cand, r.score));
         }
     }
@@ -954,7 +976,7 @@ fn repair_with(text: &str, prefs: Prefs) -> Cow<'_, str> {
         if !r.valid || !r.clean || r.score < min_score {
             continue;
         }
-        if best.map_or(true, |(_, score)| r.score > score) {
+        if best.is_none_or(|(_, score)| r.score > score) {
             best = Some((cand, r.score));
         }
     }
@@ -1085,7 +1107,10 @@ pub fn contains_folded(folded_haystack: &str, folded_needle: &str) -> bool {
 /// (U+00A0), ideographic space (U+3000) and the BOM (U+FEFF).
 pub fn trim(text: &str) -> &str {
     text.trim_matches(|c: char| {
-        matches!(c, ' ' | '\t'..='\r' | '\0' | '\u{A0}' | '\u{3000}' | '\u{FEFF}')
+        matches!(
+            c,
+            ' ' | '\t'..='\r' | '\0' | '\u{A0}' | '\u{3000}' | '\u{FEFF}'
+        )
     })
 }
 

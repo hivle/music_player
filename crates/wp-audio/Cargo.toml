@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-symphonia = { workspace = true, features = ["opt-simd", "mp3", "flac", "wav", "pcm", "adpcm", "ogg", "vorbis", "isomp4", "aac", "alac", "aiff"] }
+symphonia = { workspace = true, features = ["opt-simd", "mp3", "flac", "wav", "pcm", "adpcm", "ogg", "vorbis", "isomp4", "aac", "alac", "aiff", "id3v2", "id3v1", "ape"] }
 rubato = { workspace = true }
 rtrb = { workspace = true }
 

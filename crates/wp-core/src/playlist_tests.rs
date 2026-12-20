@@ -1,0 +1,1197 @@
+//! Tests for `playlist`, ported from `winplayer/tests/test_playlist.cpp`
+//! (same case names) plus cases for the Rust API. Names and titles are
+//! invented.
+
+use super::*;
+use std::collections::BTreeSet;
+use std::time::Instant;
+
+#[allow(non_snake_case)]
+fn E(
+    path: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    track_no: i32,
+    duration: f64,
+) -> PlaylistEntry {
+    PlaylistEntry {
+        path: path.into(),
+        title: title.into(),
+        artist: artist.into(),
+        album: album.into(),
+        track_no,
+        duration: (duration > 0.0).then_some(duration),
+        ..PlaylistEntry::default()
+    }
+}
+
+/// Entry with just a path (and optionally a title).
+fn p(path: &str) -> PlaylistEntry {
+    PlaylistEntry::new(path)
+}
+
+fn pt(path: &str, title: &str) -> PlaylistEntry {
+    E(path, title, "", "", 0, -1.0)
+}
+
+#[allow(non_snake_case)]
+fn CueE(path: &str, start: f64, end: f64, track_no: i32, title: &str) -> PlaylistEntry {
+    PlaylistEntry {
+        cue: true,
+        start,
+        end,
+        track_no,
+        duration: (end > 0.0).then_some(end - start),
+        ..pt(path, title)
+    }
+}
+
+/// One row per letter; the title is the letter.
+fn fill_letters(pl: &mut Playlist, letters: &str) {
+    let v: Vec<_> = letters
+        .chars()
+        .map(|c| pt(&format!("/m/{c}.mp3"), &c.to_string()))
+        .collect();
+    pl.add(&v, None);
+}
+
+fn titles(pl: &Playlist) -> String {
+    pl.items().iter().map(|t| t.title.as_str()).collect()
+}
+
+fn ids(pl: &Playlist) -> Vec<u64> {
+    pl.items().iter().map(|t| t.id).collect()
+}
+
+/// Every row's id maps back to its row.
+fn index_consistent(pl: &Playlist) -> bool {
+    (0..pl.len()).all(|i| {
+        pl.index_of(pl[i].id) == Some(i) && std::ptr::eq(pl.find(pl[i].id).unwrap(), &pl[i])
+    })
+}
+
+fn playable_ids(pl: &Playlist) -> Vec<u64> {
+    let mut v: Vec<u64> = pl
+        .items()
+        .iter()
+        .filter(|t| t.playable())
+        .map(|t| t.id)
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// `advance()` `count` times in `mode`, checking `peek_next() == advance()`.
+/// `None` results are recorded as 0.
+fn run(pl: &mut Playlist, mode: PlayMode, count: usize, user: bool) -> Vec<u64> {
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let peek = pl.peek_next(mode);
+        let before = pl.current();
+        let got = pl.advance(mode, user);
+        assert_eq!(peek, got);
+        assert_eq!(pl.current(), got.or(before));
+        out.push(got.unwrap_or(0));
+    }
+    out
+}
+
+fn sorted(mut v: Vec<u64>) -> Vec<u64> {
+    v.sort_unstable();
+    v
+}
+
+#[test]
+fn play_mode_names() {
+    assert_eq!(PlayMode::Sequential.name(), "Sequential");
+    assert_eq!(PlayMode::RepeatAll.name(), "RepeatAll");
+    assert_eq!(PlayMode::RepeatOne.name(), "RepeatOne");
+    assert_eq!(PlayMode::Shuffle.name(), "Shuffle");
+    // The `playback.mode` setting stores 0..=3 like the C++ app.
+    for (i, m) in PlayMode::ALL.iter().enumerate() {
+        assert_eq!(m.index(), i as i32);
+        assert_eq!(PlayMode::from_index(i as i32), Some(*m));
+    }
+    assert_eq!(PlayMode::from_index(-1), None);
+    assert_eq!(PlayMode::from_index(4), None);
+    assert_eq!(PlayMode::Sequential.next(), PlayMode::RepeatAll);
+    assert_eq!(PlayMode::Shuffle.next(), PlayMode::Sequential);
+}
+
+#[test]
+fn add_assigns_ids_and_hints() {
+    let mut pl = Playlist::new("Default");
+    assert_eq!(pl.name, "Default");
+    assert_eq!(pl.len(), 0);
+    assert!(pl.is_empty());
+    assert!(!pl.modified());
+    assert_eq!(pl.index_of(1), None);
+    assert_eq!(pl.index_of(0), None);
+    assert!(pl.find(12345).is_none());
+
+    let mut cue = CueE("/m/img.flac", 60.0, 180.0, 2, "Cue Two");
+    cue.duration = None; // hint missing: derived from the range
+    assert_eq!(
+        pl.add(
+            &[
+                E("/m/a.mp3", "A", "Art", "Alb", 3, 61.5),
+                p("/m/b.mp3"),
+                cue
+            ],
+            None
+        ),
+        Some(0)
+    );
+    assert_eq!(pl.len(), 3);
+    assert!(pl.modified());
+    let v1 = pl.version();
+    assert!(v1 > 0);
+    let a = &pl[0];
+    assert_ne!(a.id, 0);
+    assert_eq!(a.path, "/m/a.mp3");
+    assert_eq!(a.title, "A");
+    assert_eq!(a.artist, "Art");
+    assert_eq!(a.album, "Alb");
+    assert_eq!(a.track_no, 3);
+    assert_eq!(a.duration, 61.5);
+    assert_eq!(a.state, TrackState::Unloaded);
+    assert_eq!(pl[1].duration, 0.0); // no hint → 0 (unknown)
+    assert!(pl[2].cue);
+    assert_eq!(pl[2].start, 60.0);
+    assert_eq!(pl[2].end, 180.0);
+    assert_eq!(pl[2].duration, 120.0);
+    assert_eq!(pl[2].track_no, 2);
+    assert!(pl[0].id < pl[1].id && pl[1].id < pl[2].id);
+    assert!(index_consistent(&pl));
+
+    // Insert in the middle, past the end, and nothing.
+    assert_eq!(
+        pl.add(&[pt("/m/x.mp3", "X"), pt("/m/y.mp3", "Y")], Some(1)),
+        Some(1)
+    );
+    assert_eq!(pl[1].title, "X");
+    assert_eq!(pl[2].title, "Y");
+    assert_eq!(pl[3].path, "/m/b.mp3");
+    assert!(pl.version() > v1);
+    assert!(index_consistent(&pl));
+    assert_eq!(pl.add(&[pt("/m/z.mp3", "Z")], Some(1000)), Some(5));
+    assert_eq!(pl.add(&[pt("/m/w.mp3", "W")], Some(0)), Some(0));
+    let v2 = pl.version();
+    assert_eq!(pl.add(&[], None), None);
+    assert_eq!(pl.version(), v2);
+    assert!(index_consistent(&pl));
+
+    // Ids are unique across playlists (one process-wide counter).
+    let mut other = Playlist::default();
+    other.add(&[p("/m/a.mp3")], None);
+    let all: BTreeSet<u64> = ids(&pl).into_iter().collect();
+    assert!(!all.contains(&other[0].id));
+    assert!(other[0].id > *all.iter().next_back().unwrap());
+    assert_eq!(other.index_of(pl[0].id), None);
+
+    pl.clear_modified();
+    assert!(!pl.modified());
+    assert!(pl.get(6).is_some() && pl.get(7).is_none());
+}
+
+#[test]
+fn index_survives_incremental_growth() {
+    let mut pl = Playlist::default();
+    for i in 0..1500 {
+        pl.add(&[p(&format!("/m/{i}.mp3"))], None);
+    }
+    assert_eq!(pl.len(), 1500);
+    assert!(index_consistent(&pl));
+    pl.add(&[p("/m/front.mp3")], Some(0));
+    assert!(index_consistent(&pl));
+    assert_eq!(pl.index_of(pl[0].id), Some(0));
+}
+
+#[test]
+fn remove_rows() {
+    let mut pl = Playlist::default();
+    fill_letters(&mut pl, "ABCDEF");
+    let (a, d) = (pl[0].id, pl[3].id);
+    let v = pl.version();
+    pl.remove(&[3, 0, 3, 99, usize::MAX]);
+    assert_eq!(titles(&pl), "BCEF");
+    assert_eq!(pl.index_of(a), None);
+    assert_eq!(pl.index_of(d), None);
+    assert!(pl.find(a).is_none());
+    assert!(index_consistent(&pl));
+    assert!(pl.version() > v);
+    let v2 = pl.version();
+    pl.remove(&[]);
+    pl.remove(&[7, 4]);
+    assert_eq!(pl.version(), v2);
+    pl.remove(&[0, 1, 2, 3]);
+    assert_eq!(pl.len(), 0);
+    assert!(index_consistent(&pl));
+}
+
+#[test]
+fn move_rows_drag_and_drop() {
+    let mut pl = Playlist::default();
+    let reset = |pl: &mut Playlist| {
+        pl.clear();
+        fill_letters(pl, "ABCDEF");
+    };
+    reset(&mut pl);
+    assert_eq!(pl.move_rows(&[4, 1], 0), Some(0)); // any order in, row order kept
+    assert_eq!(titles(&pl), "BEACDF");
+    assert!(index_consistent(&pl));
+
+    reset(&mut pl);
+    assert_eq!(pl.move_rows(&[0, 2], 6), Some(4)); // to == len(): end
+    assert_eq!(titles(&pl), "BDEFAC");
+    assert!(index_consistent(&pl));
+
+    reset(&mut pl);
+    assert_eq!(pl.move_rows(&[1, 3], 5), Some(3)); // before F
+    assert_eq!(titles(&pl), "ACEBDF");
+
+    reset(&mut pl);
+    assert_eq!(pl.move_rows(&[4, 5], 1), Some(1));
+    assert_eq!(titles(&pl), "AEFBCD");
+
+    reset(&mut pl);
+    assert_eq!(pl.move_rows(&[5], 0), Some(0));
+    assert_eq!(titles(&pl), "FABCDE");
+
+    reset(&mut pl);
+    assert_eq!(pl.move_rows(&[0, 5], 3), Some(2)); // non-contiguous both sides of `to`
+    assert_eq!(titles(&pl), "BCAFDE");
+    assert!(index_consistent(&pl));
+
+    // Dropping a selection onto itself changes nothing.
+    reset(&mut pl);
+    let v = pl.version();
+    assert_eq!(pl.move_rows(&[2, 3], 3), Some(2));
+    assert_eq!(pl.move_rows(&[2, 3], 2), Some(2));
+    assert_eq!(pl.move_rows(&[2, 3], 4), Some(2));
+    assert_eq!(pl.move_rows(&[5], 6), Some(5));
+    assert_eq!(titles(&pl), "ABCDEF");
+    assert_eq!(pl.version(), v);
+
+    // Out-of-range input.
+    assert_eq!(pl.move_rows(&[], 0), None);
+    assert_eq!(pl.move_rows(&[9, usize::MAX], 0), None);
+    assert_eq!(pl.move_rows(&[1], 0), Some(0));
+    assert_eq!(titles(&pl), "BACDEF");
+    assert_eq!(pl.move_rows(&[0], 100), Some(5)); // `to` clamped
+    assert_eq!(titles(&pl), "ACDEFB");
+    assert!(index_consistent(&pl));
+    assert_eq!(Playlist::default().move_rows(&[0], 0), None);
+}
+
+#[test]
+fn sort_by_each_key() {
+    let mut pl = Playlist::default();
+    pl.add(
+        &[
+            E("/m/c/10.mp3", "Track 10", "beta", "Second", 2, 30.0),
+            E("/m/c/2.mp3", "track 2", "Alpha", "First", 1, 10.0),
+            E("/m/a/1.mp3", "Track 1", "alpha", "Second", 1, 20.0),
+            E("/m/b/x.mp3", "", "Beta", "First", 3, 0.0), // no title: sorts by file name "x"
+        ],
+        None,
+    );
+    let paths_of =
+        |pl: &Playlist| -> String { pl.items().iter().map(|t| format!("{} ", t.path)).collect() };
+    pl.sort(SortKey::Title, false);
+    assert_eq!(titles(&pl), "Track 1track 2Track 10");
+    assert_eq!(pl[3].path, "/m/b/x.mp3");
+    assert!(index_consistent(&pl));
+    pl.sort(SortKey::Title, true);
+    assert_eq!(pl[0].path, "/m/b/x.mp3");
+    assert_eq!(pl[3].title, "Track 1");
+
+    // Artist (case-folded), then album, then track number.
+    pl.sort(SortKey::Artist, false);
+    assert_eq!(
+        paths_of(&pl),
+        "/m/c/2.mp3 /m/a/1.mp3 /m/b/x.mp3 /m/c/10.mp3 "
+    );
+    pl.sort(SortKey::Album, false); // First(1: 2.mp3, 3: x) Second(1: 1.mp3, 2: 10.mp3)
+    assert_eq!(
+        paths_of(&pl),
+        "/m/c/2.mp3 /m/b/x.mp3 /m/a/1.mp3 /m/c/10.mp3 "
+    );
+    pl.sort(SortKey::Path, false);
+    assert_eq!(
+        paths_of(&pl),
+        "/m/a/1.mp3 /m/b/x.mp3 /m/c/2.mp3 /m/c/10.mp3 "
+    );
+    pl.sort(SortKey::Duration, false);
+    assert_eq!(
+        paths_of(&pl),
+        "/m/b/x.mp3 /m/c/2.mp3 /m/a/1.mp3 /m/c/10.mp3 "
+    );
+    pl.sort(SortKey::Duration, true);
+    assert_eq!(
+        paths_of(&pl),
+        "/m/c/10.mp3 /m/a/1.mp3 /m/c/2.mp3 /m/b/x.mp3 "
+    );
+    pl.sort(SortKey::TrackNo, false); // 1 (First, Second), 2, 3
+    assert_eq!(
+        paths_of(&pl),
+        "/m/c/2.mp3 /m/a/1.mp3 /m/c/10.mp3 /m/b/x.mp3 "
+    );
+    pl.sort(SortKey::Reverse, false);
+    assert_eq!(
+        paths_of(&pl),
+        "/m/b/x.mp3 /m/c/10.mp3 /m/a/1.mp3 /m/c/2.mp3 "
+    );
+    assert!(index_consistent(&pl));
+
+    // Sorting an already sorted list is not a change.
+    pl.sort(SortKey::Path, false);
+    let v = pl.version();
+    pl.sort(SortKey::Path, false);
+    assert_eq!(pl.version(), v);
+    assert!(pl.modified());
+
+    // Random keeps the same rows.
+    let before = sorted(ids(&pl));
+    pl.sort(SortKey::Random, false);
+    assert_eq!(sorted(ids(&pl)), before);
+    assert!(index_consistent(&pl));
+
+    // One row or none: nothing to do.
+    let mut one = Playlist::default();
+    fill_letters(&mut one, "A");
+    let v = one.version();
+    one.sort(SortKey::Reverse, false);
+    one.sort(SortKey::Title, true);
+    assert_eq!(one.version(), v);
+}
+
+#[test]
+fn sort_is_stable_and_folds_cjk() {
+    let mut pl = Playlist::default();
+    // Katakana and hiragana fold together; fullwidth digits/letters to ASCII.
+    pl.add(
+        &[
+            E("/m/1.mp3", "サクラ", "", "B", 0, -1.0),
+            E("/m/2.mp3", "さくら", "", "A", 0, -1.0),
+            pt("/m/3.mp3", "Ａbc"),
+            pt("/m/4.mp3", "abd"),
+        ],
+        None,
+    );
+    pl.sort(SortKey::Title, false);
+    assert_eq!(pl[0].path, "/m/3.mp3");
+    assert_eq!(pl[1].path, "/m/4.mp3");
+    assert_eq!(pl[2].path, "/m/2.mp3"); // equal titles: album A before B
+    assert_eq!(pl[3].path, "/m/1.mp3");
+
+    // Exact ties keep their order (stable), ascending and descending.
+    let mut dup = Playlist::default();
+    dup.add(
+        &[
+            pt("/m/s.mp3", "Same"),
+            pt("/m/s.mp3", "Same"),
+            pt("/m/s.mp3", "Same"),
+            pt("/m/a.mp3", "Aaa"),
+        ],
+        None,
+    );
+    let (i0, i1, i2) = (dup[0].id, dup[1].id, dup[2].id);
+    dup.sort(SortKey::Title, false);
+    assert_eq!((dup[1].id, dup[2].id, dup[3].id), (i0, i1, i2));
+    dup.sort(SortKey::Title, true);
+    assert_eq!((dup[0].id, dup[1].id, dup[2].id), (i0, i1, i2));
+
+    // CUE tracks of one image: track number, then start.
+    let mut cue = Playlist::default();
+    cue.add(
+        &[
+            CueE("/m/img.flac", 200.0, 0.0, 3, ""),
+            CueE("/m/img.flac", 0.0, 100.0, 1, ""),
+            CueE("/m/img.flac", 100.0, 200.0, 2, ""),
+        ],
+        None,
+    );
+    cue.sort(SortKey::Album, false);
+    assert_eq!(cue[0].track_no, 1);
+    assert_eq!(cue[2].track_no, 3);
+    cue.sort(SortKey::Path, false);
+    assert_eq!(cue[0].start, 0.0);
+    assert_eq!(cue[2].start, 200.0);
+}
+
+#[test]
+fn sort_order_matches_natural_compare() {
+    // Random titles from a nasty alphabet (digit runs with leading zeros,
+    // fullwidth digits and letters, case, CJK, kana, punctuation) must come
+    // out ordered by text::natural_compare on the folded strings.
+    let atoms = [
+        "0",
+        "1",
+        "2",
+        "9",
+        "00",
+        "007",
+        "10",
+        "a",
+        "A",
+        "b",
+        "Z",
+        " ",
+        "-",
+        ".",
+        "_",
+        "１",
+        "Ａ",
+        "七",
+        "サ",
+        "さ",
+        "É",
+        "é",
+        "~",
+        "9999999999999999999999",
+        // a run of 70 digits: its length byte is an ASCII capital letter
+        "1234567890123456789012345678901234567890123456789012345678901234567890",
+    ];
+    let mut seed: u64 = 12345;
+    let mut rnd = |n: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((seed >> 33) % n as u64) as usize
+    };
+    let mut v = Vec::new();
+    for i in 0..3000 {
+        let len = 1 + rnd(6);
+        let t: String = (0..len).map(|_| atoms[rnd(atoms.len())]).collect();
+        v.push(pt(&format!("/m/{i}.mp3"), &t));
+    }
+    let mut pl = Playlist::default();
+    pl.add(&v, None);
+    for desc in [false, true] {
+        pl.sort(SortKey::Title, desc);
+        let bad = (1..pl.len())
+            .filter(|&i| {
+                let c = text::natural_compare(
+                    &text::fold_case(&pl[i - 1].title),
+                    &text::fold_case(&pl[i].title),
+                );
+                if desc {
+                    c == Ordering::Less
+                } else {
+                    c == Ordering::Greater
+                }
+            })
+            .count();
+        assert_eq!(bad, 0, "descending = {desc}");
+    }
+    pl.sort(SortKey::Path, false);
+    let bad = (1..pl.len())
+        .filter(|&i| {
+            text::natural_compare(
+                &text::fold_case(&pl[i - 1].path),
+                &text::fold_case(&pl[i].path),
+            ) == Ordering::Greater
+        })
+        .count();
+    assert_eq!(bad, 0);
+    assert!(index_consistent(&pl));
+}
+
+#[test]
+fn clear_remove_missing_and_duplicates() {
+    let mut pl = Playlist::default();
+    pl.add(
+        &[
+            p("/m/a.mp3"),
+            p("/m/./a.mp3"),
+            p("/m/x/../a.mp3"),
+            p("/m/b.mp3"),
+            p("/m//b.mp3"),
+            CueE("/m/img.flac", 0.0, 100.0, 1, ""),
+            CueE("/m/img.flac", 100.0, 0.0, 2, ""),
+            CueE("/m/img.flac", 0.0, 100.0, 1, ""),
+            CueE("/m/img.flac", 0.0000001, 100.0000001, 1, ""), // same range at ms resolution
+            p("/m/img.flac"), // whole file: different from its CUE tracks
+            p("/m/A.mp3"),    // case differs
+        ],
+        None,
+    );
+    let first_a = pl[0].id;
+    if cfg!(windows) {
+        assert_eq!(pl.remove_duplicates(), 6); // case-insensitive file system
+        assert_eq!(pl.len(), 5);
+    } else {
+        assert_eq!(pl.remove_duplicates(), 5);
+        assert_eq!(pl.len(), 6);
+    }
+    assert_eq!(pl[0].id, first_a); // keeps the first
+    assert!(index_consistent(&pl));
+    assert_eq!(pl.remove_duplicates(), 0);
+
+    let mut m = Playlist::default();
+    fill_letters(&mut m, "ABCDE");
+    m.set_state(m[1].id, TrackState::Missing);
+    m.set_state(m[3].id, TrackState::Unplayable);
+    m.set_state(m[4].id, TrackState::Loaded);
+    assert_eq!(m.remove_missing(), 2);
+    assert_eq!(titles(&m), "ACE");
+    assert_eq!(m.remove_missing(), 0);
+
+    let v = m.version();
+    m.clear();
+    assert_eq!(m.len(), 0);
+    assert!(m.version() > v);
+    assert_eq!(m.index_of(1), None);
+    let v2 = m.version();
+    m.clear();
+    assert_eq!(m.version(), v2);
+    assert_eq!(m.total_duration(), 0.0);
+    assert_eq!(m.peek_next(PlayMode::Shuffle), None);
+    assert_eq!(m.advance(PlayMode::RepeatAll, true), None);
+    assert_eq!(m.previous(PlayMode::Shuffle), None);
+    m.reshuffle();
+    fill_letters(&mut m, "XY"); // usable again after clear()
+    assert!(index_consistent(&m));
+    assert!(m.advance(PlayMode::Shuffle, false).is_some());
+}
+
+#[test]
+fn dedupe_key_details() {
+    assert!(looks_normalized(if cfg!(windows) {
+        "C:\\m\\a.mp3"
+    } else {
+        "/m/a.mp3"
+    }));
+    assert!(!looks_normalized("/"));
+    assert!(!looks_normalized("m/a.mp3"));
+    assert!(!looks_normalized(if cfg!(windows) {
+        "C:\\m\\..\\a"
+    } else {
+        "/m/../a"
+    }));
+    assert!(!looks_normalized(if cfg!(windows) {
+        "C:\\m\\"
+    } else {
+        "/m/"
+    }));
+    if cfg!(windows) {
+        assert!(looks_normalized("\\\\nas\\share\\a.mp3"));
+        assert!(!looks_normalized("C:/m/a.mp3"));
+    }
+    // Relative paths are made absolute, so two spellings meet.
+    let t = |path: &str| TrackInfo {
+        path: path.into(),
+        ..TrackInfo::default()
+    };
+    assert_eq!(dedupe_key(&t("x/../y.mp3")), dedupe_key(&t("y.mp3")));
+    assert_eq!(
+        dedupe_key(&t("y.mp3")),
+        dedupe_key(&t(&paths::absolute("y.mp3")))
+    );
+}
+
+#[test]
+fn apply_tags_and_state() {
+    let mut pl = Playlist::default();
+    let mut last = CueE("/m/img.flac", 60.0, 0.0, 3, "Cue Title");
+    last.artist = "Cue Artist".into();
+    pl.add(
+        &[
+            E("/m/a.mp3", "Hint", "Hint Artist", "Hint Album", 0, 100.0),
+            last,
+            CueE("/m/img.flac", 0.0, 60.0, 2, "Mid"),
+            pt("/m/b.mp3", "B"),
+        ],
+        None,
+    );
+    let (a, c3, c2, b) = (pl[0].id, pl[1].id, pl[2].id, pl[3].id);
+
+    let r = TagFields {
+        title: "Real Title".into(),
+        track_no: 4,
+        duration: 200.5,
+        bitrate: 320,
+        sample_rate: 44100,
+        channels: 2,
+        ..TagFields::default()
+    };
+    let mut v = pl.version();
+    pl.apply_tags(a, &r);
+    let t = pl.find(a).unwrap();
+    assert_eq!(t.title, "Real Title");
+    assert_eq!(t.artist, "Hint Artist"); // empty tag keeps the hint
+    assert_eq!(t.album, "Hint Album");
+    assert_eq!(t.track_no, 4);
+    assert_eq!(t.duration, 200.5);
+    assert_eq!(t.bitrate, 320);
+    assert_eq!(t.sample_rate, 44100);
+    assert_eq!(t.channels, 2);
+    assert_eq!(t.state, TrackState::Loaded);
+    assert!(pl.version() > v);
+    v = pl.version();
+    pl.apply_tags(a, &r); // nothing new: no change
+    assert_eq!(pl.version(), v);
+
+    // CUE sub-tracks only take audio properties (+ duration for the last one).
+    let img = TagFields {
+        title: "Image Title".into(),
+        artist: "Image Artist".into(),
+        album: "Image Album".into(),
+        track_no: 9,
+        duration: 300.0,
+        bitrate: 900,
+        sample_rate: 48000,
+        channels: 2,
+        ..TagFields::default()
+    };
+    pl.apply_tags(c3, &img);
+    let t = pl.find(c3).unwrap();
+    assert_eq!(t.title, "Cue Title");
+    assert_eq!(t.artist, "Cue Artist");
+    assert_eq!(t.album, "");
+    assert_eq!(t.track_no, 3);
+    assert_eq!(t.duration, 240.0); // 300 - 60
+    assert_eq!(t.bitrate, 900);
+    assert_eq!(t.sample_rate, 48000);
+    assert_eq!(t.state, TrackState::Loaded);
+    pl.apply_tags(c2, &img);
+    assert_eq!(pl.find(c2).unwrap().duration, 60.0); // has an end: keeps the range length
+    assert_eq!(pl.find(c2).unwrap().title, "Mid");
+
+    // A failed read marks an Unloaded row loaded, nothing else.
+    pl.mark_tags_failed(b);
+    assert_eq!(pl.find(b).unwrap().state, TrackState::Loaded);
+    assert_eq!(pl.find(b).unwrap().title, "B");
+    pl.set_state(b, TrackState::Missing);
+    pl.mark_tags_failed(b);
+    assert_eq!(pl.find(b).unwrap().state, TrackState::Missing);
+    pl.apply_tags(b, &r); // readable again → the file is back
+    assert_eq!(pl.find(b).unwrap().state, TrackState::Loaded);
+    pl.set_state(b, TrackState::Unplayable);
+    pl.apply_tags(b, &r);
+    assert_eq!(pl.find(b).unwrap().state, TrackState::Unplayable);
+
+    v = pl.version();
+    pl.apply_tags(999_999_999, &r); // unknown id
+    pl.mark_tags_failed(999_999_999);
+    pl.set_state(999_999_999, TrackState::Missing);
+    pl.set_state(b, TrackState::Unplayable); // same state
+    assert_eq!(pl.version(), v);
+    pl.clear_modified();
+    pl.set_state(b, TrackState::Loaded);
+    assert!(pl.version() > v);
+    assert!(pl.modified());
+
+    assert!((pl.total_duration() - (200.5 + 240.0 + 60.0 + 200.5)).abs() < 1e-9);
+
+    // Non-finite or negative durations are ignored.
+    let bad = TagFields {
+        duration: f64::NAN,
+        ..TagFields::default()
+    };
+    let v = pl.version();
+    pl.apply_tags(a, &bad);
+    pl.apply_tags(
+        a,
+        &TagFields {
+            duration: -5.0,
+            ..TagFields::default()
+        },
+    );
+    pl.apply_tags(
+        a,
+        &TagFields {
+            duration: f64::INFINITY,
+            ..TagFields::default()
+        },
+    );
+    assert_eq!(pl.find(a).unwrap().duration, 200.5);
+    assert_eq!(pl.version(), v);
+}
+
+#[test]
+fn apply_tags_album_fields() {
+    let mut pl = Playlist::default();
+    pl.add(
+        &[
+            pt("/m/a.mp3", "A"),
+            CueE("/m/img.flac", 0.0, 60.0, 1, "Cue One"),
+        ],
+        None,
+    );
+    let (a, c) = (pl[0].id, pl[1].id);
+    let mut r = TagFields {
+        album_artist: "群星".into(),
+        year: 2004,
+        disc_no: 2,
+        ..TagFields::default()
+    };
+    let mut v = pl.version();
+    pl.apply_tags(a, &r);
+    assert_eq!(pl.find(a).unwrap().album_artist, "群星");
+    assert_eq!(pl.find(a).unwrap().year, 2004);
+    assert_eq!(pl.find(a).unwrap().disc_no, 2);
+    assert!(pl.version() > v);
+    v = pl.version();
+    pl.apply_tags(a, &r);
+    assert_eq!(pl.version(), v); // unchanged
+    pl.apply_tags(a, &TagFields::default()); // empty fields keep what is there
+    assert_eq!(pl.find(a).unwrap().album_artist, "群星");
+    assert_eq!(pl.find(a).unwrap().year, 2004);
+    assert_eq!(pl.version(), v);
+    // CUE sub-tracks take the album fields of their audio file.
+    r.title = "File Title".into();
+    pl.apply_tags(c, &r);
+    let t = pl.find(c).unwrap();
+    assert_eq!(t.title, "Cue One");
+    assert_eq!(t.album_artist, "群星");
+    assert_eq!(t.year, 2004);
+    assert_eq!(t.disc_no, 2);
+}
+
+#[test]
+fn add_tracks_keeps_fields_and_assigns_ids() {
+    let mut pl = Playlist::default();
+    fill_letters(&mut pl, "xy");
+    pl.set_current(Some(pl[1].id));
+    let mut lib: Vec<TrackInfo> = (0..3)
+        .map(|i| TrackInfo {
+            path: format!("/lib/{i}.flac"),
+            title: ((b'a' + i as u8) as char).to_string(),
+            artist: "歌手".into(),
+            album: "专辑".into(),
+            album_artist: "群星".into(),
+            year: 2010,
+            disc_no: 1,
+            track_no: i + 1,
+            duration: 100.0 + f64::from(i),
+            bitrate: 900,
+            sample_rate: 44100,
+            channels: 2,
+            state: TrackState::Loaded,
+            ..TrackInfo::default()
+        })
+        .collect();
+    lib[2].cue = true;
+    lib[2].start = 30.0;
+    lib[2].end = 60.0;
+    lib[1].state = TrackState::Unplayable;
+    let v = pl.version();
+    assert_eq!(pl.add_tracks(&[], None), None);
+    assert_eq!(pl.version(), v);
+    assert_eq!(pl.add_tracks(&lib, Some(1)), Some(1)); // insert before "y"
+    assert_eq!(titles(&pl), "xabcy");
+    assert!(pl.version() > v);
+    assert!(pl.modified());
+    assert!(index_consistent(&pl));
+    let all: BTreeSet<u64> = ids(&pl).into_iter().collect();
+    assert!(!all.contains(&0));
+    assert_eq!(all.len(), 5);
+    let b = &pl[2];
+    assert_eq!(b.path, "/lib/1.flac");
+    assert_eq!(b.album_artist, "群星");
+    assert_eq!(b.year, 2010);
+    assert_eq!(b.disc_no, 1);
+    assert_eq!(b.track_no, 2);
+    assert_eq!(b.duration, 101.0);
+    assert_eq!(b.bitrate, 900);
+    assert_eq!(b.state, TrackState::Unplayable); // state kept
+    assert!(pl[3].cue);
+    assert_eq!(pl[3].start, 30.0);
+    assert_eq!(pl[3].end, 60.0);
+    assert_eq!(pl[1].state, TrackState::Loaded);
+    assert_eq!(pl.current(), Some(pl[4].id)); // cursor follows its row
+                                              // Adding the same library tracks again gives new ids; append by default.
+    assert_eq!(pl.add_tracks(&lib, None), Some(5));
+    assert_eq!(titles(&pl), "xabcyabc");
+    assert_ne!(pl[5].id, pl[1].id);
+    assert!(index_consistent(&pl));
+    // Navigation covers the new rows (Unplayable ones skipped).
+    pl.set_current(None);
+    let seen: BTreeSet<u64> = (0..16)
+        .filter_map(|_| pl.advance(PlayMode::Shuffle, false))
+        .collect();
+    assert_eq!(seen.len(), 6);
+}
+
+#[test]
+fn nav_sequential() {
+    let mut pl = Playlist::default();
+    fill_letters(&mut pl, "ABCDE");
+    let id = ids(&pl);
+    pl.set_state(id[2], TrackState::Unplayable);
+    pl.set_state(id[4], TrackState::Missing);
+    let v = pl.version();
+
+    assert_eq!(pl.current(), None);
+    let seq = run(&mut pl, PlayMode::Sequential, 4, false);
+    assert_eq!(seq[0], id[0]); // no current: first playable
+    assert_eq!(seq[1], id[1]);
+    assert_eq!(seq[2], id[3]); // skips the unplayable row
+    assert_eq!(seq[3], 0); // end (the last row is missing)
+    assert_eq!(pl.current(), Some(id[3])); // cursor stays on the last track
+    assert_eq!(pl.version(), v); // navigation is not an edit
+
+    assert_eq!(pl.previous(PlayMode::Sequential), Some(id[1]));
+    assert_eq!(pl.previous(PlayMode::Sequential), Some(id[0]));
+    assert_eq!(pl.previous(PlayMode::Sequential), None); // no wrap
+    assert_eq!(pl.current(), Some(id[0]));
+
+    // The current row was removed: next = first playable.
+    pl.set_current(Some(id[3]));
+    pl.remove(&[3]);
+    assert_eq!(pl.peek_next(PlayMode::Sequential), Some(id[0]));
+    assert_eq!(pl.advance(PlayMode::Sequential, false), Some(id[0]));
+    pl.set_current(None);
+    assert_eq!(pl.previous(PlayMode::Sequential), Some(id[0]));
+
+    // An unplayable current row still navigates from its position.
+    pl.set_current(Some(id[2]));
+    assert_eq!(pl.peek_next(PlayMode::Sequential), None);
+    assert_eq!(pl.previous(PlayMode::Sequential), Some(id[1]));
+
+    pl.set_current(Some(0)); // 0 is "none" too
+    assert_eq!(pl.current(), None);
+    pl.set_state(id[0], TrackState::Missing);
+    pl.set_state(id[1], TrackState::Missing);
+    assert_eq!(pl.advance(PlayMode::Sequential, true), None); // nothing playable
+    assert_eq!(pl.advance(PlayMode::RepeatAll, true), None);
+    assert_eq!(pl.advance(PlayMode::Shuffle, true), None);
+    assert_eq!(pl.previous(PlayMode::RepeatOne), None);
+}
+
+#[test]
+fn nav_repeat_all_and_one() {
+    let mut pl = Playlist::default();
+    fill_letters(&mut pl, "ABCD");
+    let id = ids(&pl);
+    pl.set_state(id[0], TrackState::Missing);
+
+    pl.set_current(Some(id[3]));
+    assert_eq!(pl.peek_next(PlayMode::RepeatAll), Some(id[1])); // wraps, skipping A
+    let all = run(&mut pl, PlayMode::RepeatAll, 5, false);
+    assert_eq!(all, [id[1], id[2], id[3], id[1], id[2]]);
+    pl.set_current(Some(id[1]));
+    assert_eq!(pl.previous(PlayMode::RepeatAll), Some(id[3])); // wraps backwards
+    assert_eq!(pl.previous(PlayMode::RepeatAll), Some(id[2]));
+
+    // RepeatOne: auto-advance repeats; user next/prev move and wrap.
+    pl.set_current(Some(id[2]));
+    assert_eq!(pl.peek_next(PlayMode::RepeatOne), Some(id[2]));
+    let one = run(&mut pl, PlayMode::RepeatOne, 3, false);
+    assert_eq!(one, [id[2], id[2], id[2]]);
+    assert_eq!(pl.advance(PlayMode::RepeatOne, true), Some(id[3]));
+    assert_eq!(pl.advance(PlayMode::RepeatOne, true), Some(id[1]));
+    assert_eq!(pl.previous(PlayMode::RepeatOne), Some(id[3]));
+    assert_eq!(pl.current(), Some(id[3]));
+    // ... but not onto an unplayable current track.
+    pl.set_state(id[3], TrackState::Unplayable);
+    assert_eq!(pl.peek_next(PlayMode::RepeatOne), Some(id[1]));
+    assert_eq!(pl.advance(PlayMode::RepeatOne, false), Some(id[1]));
+    // No current: first playable.
+    pl.set_current(None);
+    assert_eq!(pl.peek_next(PlayMode::RepeatOne), Some(id[1]));
+
+    // A single playable track repeats in RepeatAll too.
+    let mut single = Playlist::default();
+    fill_letters(&mut single, "Q");
+    let q = single[0].id;
+    assert_eq!(single.advance(PlayMode::RepeatAll, false), Some(q));
+    assert_eq!(single.advance(PlayMode::RepeatAll, true), Some(q));
+    assert_eq!(single.previous(PlayMode::RepeatAll), Some(q));
+    assert_eq!(single.advance(PlayMode::Sequential, true), None);
+}
+
+#[test]
+fn nav_shuffle_cycles() {
+    for user in [false, true] {
+        let mut pl = Playlist::default();
+        fill_letters(&mut pl, "ABCDEFGHIJKLMNOPQRST");
+        pl.set_state(pl[3].id, TrackState::Missing);
+        pl.set_state(pl[7].id, TrackState::Unplayable);
+        pl.set_state(pl[19].id, TrackState::Missing);
+        let want = playable_ids(&pl);
+        assert_eq!(want.len(), 17);
+
+        let mut cycles = Vec::new();
+        for _ in 0..8 {
+            let got = run(&mut pl, PlayMode::Shuffle, want.len(), user);
+            assert_eq!(sorted(got.clone()), want); // each playable id exactly once per cycle
+            cycles.push(got);
+        }
+        for c in 1..cycles.len() {
+            assert_ne!(cycles[c][0], *cycles[c - 1].last().unwrap()); // no immediate repeat
+        }
+        assert!(cycles[1..].iter().any(|c| *c != cycles[0])); // a new permutation per cycle
+    }
+
+    // Two tracks: never the same one twice in a row.
+    let mut two = Playlist::default();
+    fill_letters(&mut two, "AB");
+    let seq = run(&mut two, PlayMode::Shuffle, 40, false);
+    for w in seq.windows(2) {
+        assert_ne!(w[0], w[1]);
+    }
+
+    // One track: repeats (nothing else to play).
+    let mut one = Playlist::default();
+    fill_letters(&mut one, "A");
+    let a = one[0].id;
+    assert_eq!(run(&mut one, PlayMode::Shuffle, 3, false), [a, a, a]);
+}
+
+#[test]
+fn nav_shuffle_previous_and_reshuffle() {
+    let mut pl = Playlist::default();
+    fill_letters(&mut pl, "ABCDEFGHIJ");
+    let fwd = run(&mut pl, PlayMode::Shuffle, 6, false);
+    for k in (0..=4).rev() {
+        assert_eq!(pl.previous(PlayMode::Shuffle), Some(fwd[k]));
+    }
+    // Forward again replays the same order.
+    let again = run(&mut pl, PlayMode::Shuffle, 5, false);
+    assert_eq!(again[..], fwd[1..6]);
+    // At the start of the permutation, previous wraps to its end.
+    for _ in 0..5 {
+        pl.previous(PlayMode::Shuffle);
+    }
+    assert_eq!(pl.current(), Some(fwd[0]));
+    let wrapped = pl.previous(PlayMode::Shuffle).unwrap();
+    assert_ne!(wrapped, fwd[0]);
+    assert!(!fwd.contains(&wrapped));
+
+    // reshuffle(): the playing track opens a new cycle; all others follow once.
+    let fifth = pl[4].id;
+    pl.set_current(Some(fifth));
+    pl.reshuffle();
+    assert_eq!(pl.current(), Some(fifth));
+    let mut rest = run(&mut pl, PlayMode::Shuffle, 9, false);
+    rest.push(fifth);
+    assert_eq!(sorted(rest), playable_ids(&pl));
+
+    // Previous with no current: the first playable of the cycle.
+    let mut fresh = Playlist::default();
+    fill_letters(&mut fresh, "ABC");
+    fresh.set_state(fresh[0].id, TrackState::Missing);
+    let first = fresh.previous(PlayMode::Shuffle).unwrap();
+    assert_ne!(first, fresh[0].id);
+}
+
+#[test]
+fn nav_shuffle_with_mutations() {
+    let mut pl = Playlist::default();
+    fill_letters(&mut pl, "ABCDEFGHIJ");
+    let played = run(&mut pl, PlayMode::Shuffle, 4, false);
+
+    // Added ids join the current cycle, after the cursor.
+    pl.add(&[p("/m/n1.mp3"), p("/m/n2.mp3"), p("/m/n3.mp3")], None);
+    pl.add(&[p("/m/n4.mp3"), p("/m/n5.mp3")], Some(2));
+    let rest = run(&mut pl, PlayMode::Shuffle, 6 + 5, false);
+    let all = sorted([played, rest].concat());
+    assert_eq!(all, playable_ids(&pl)); // also: no duplicates
+
+    // Removing unplayed ids mid-cycle: the rest still plays exactly once.
+    let mut r = Playlist::default();
+    fill_letters(&mut r, "ABCDEFGHIJ");
+    let played = run(&mut r, PlayMode::Shuffle, 3, false);
+    let drop: Vec<usize> = (0..r.len())
+        .filter(|&i| !played.contains(&r[i].id))
+        .take(2)
+        .collect();
+    r.remove(&drop);
+    let rest = run(&mut r, PlayMode::Shuffle, 5, false);
+    assert_eq!(sorted([played, rest].concat()), playable_ids(&r));
+
+    // A track becoming unplayable mid-cycle is skipped.
+    let mut u = Playlist::default();
+    fill_letters(&mut u, "ABCDEF");
+    let played = run(&mut u, PlayMode::Shuffle, 2, false);
+    let victim = u
+        .items()
+        .iter()
+        .rev()
+        .find(|t| !played.contains(&t.id))
+        .unwrap()
+        .id;
+    u.set_state(victim, TrackState::Unplayable);
+    let rest = run(&mut u, PlayMode::Shuffle, 3, false);
+    assert!(!rest.contains(&victim));
+    assert_eq!(sorted([played, rest].concat()), playable_ids(&u));
+
+    // The user picks an unplayed track: the cycle continues without losing
+    // or repeating anything.
+    let mut s = Playlist::default();
+    fill_letters(&mut s, "ABCDEFGH");
+    let mut played = run(&mut s, PlayMode::Shuffle, 2, false);
+    let pick = s
+        .items()
+        .iter()
+        .find(|t| !played.contains(&t.id))
+        .unwrap()
+        .id;
+    s.set_current(Some(pick));
+    played.push(pick);
+    let rest = run(&mut s, PlayMode::Shuffle, 5, false);
+    assert_eq!(sorted([played, rest].concat()), playable_ids(&s));
+
+    // Sequential play keeps the shuffle cycle in step: switching to shuffle
+    // continues with tracks not yet played.
+    let mut m = Playlist::default();
+    fill_letters(&mut m, "ABCDEF");
+    let played = run(&mut m, PlayMode::Sequential, 2, false);
+    let rest = run(&mut m, PlayMode::Shuffle, 4, false);
+    assert_eq!(sorted([played, rest].concat()), playable_ids(&m));
+
+    // Removing the current track: next is the first playable of the cycle.
+    let mut c = Playlist::default();
+    fill_letters(&mut c, "ABCDE");
+    run(&mut c, PlayMode::Shuffle, 2, false);
+    let cur = c.index_of(c.current().unwrap()).unwrap();
+    c.remove(&[cur]);
+    let peek = c.peek_next(PlayMode::Shuffle).unwrap();
+    assert!(c.index_of(peek).is_some());
+    assert_eq!(c.advance(PlayMode::Shuffle, false), Some(peek));
+
+    // Sorting and moving rows does not disturb the cycle.
+    let mut o = Playlist::default();
+    fill_letters(&mut o, "ABCDEFG");
+    let played = run(&mut o, PlayMode::Shuffle, 3, false);
+    o.sort(SortKey::Reverse, false);
+    o.move_rows(&[0, 1], 5);
+    let rest = run(&mut o, PlayMode::Shuffle, 4, false);
+    assert_eq!(sorted([played, rest].concat()), playable_ids(&o));
+}
+
+#[test]
+fn filter_queries() {
+    let mut pl = Playlist::default();
+    pl.add(
+        &[
+            E("/m/lin/01.mp3", "夜航", "林雨", "夜航", 0, -1.0),
+            E("/m/x/hello.MP3", "Hello World", "Mira", "25", 0, -1.0),
+            E("/m/sakura.flac", "サクラ", "Kazeoto", "", 0, -1.0),
+            p("/m/Unknown Song.ogg"),
+            E("/m/w.wav", "ＦＵＬＬ", "Ｗidth", "", 0, -1.0),
+            E("/m/e.mp3", "CafÉ", "", "Été", 0, -1.0),
+        ],
+        None,
+    );
+    let f = |q: &str| pl.filter(q);
+    assert_eq!(f(""), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(f("  \t "), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(f("林雨"), [0]);
+    assert_eq!(f("夜航 林"), [0]);
+    assert_eq!(f("林雨\u{3000}夜"), [0]); // ideographic space
+    assert_eq!(f("hello mira"), [1]);
+    assert!(f("HELLO zzz").is_empty());
+    assert_eq!(f("さくら"), [2]); // hiragana finds katakana
+    assert_eq!(f("song"), [3]); // file name
+    assert_eq!(f(".mp3"), [0, 1, 5]);
+    assert_eq!(f("full width"), [4]);
+    assert_eq!(f("café été"), [5]);
+    assert!(f("lin").is_empty()); // folder names are not searched
+    assert_eq!(f("world\nmira").len(), 1);
+    assert!(f("world\nmira25").is_empty()); // fields do not run together
+}
+
+#[test]
+fn perf_20k_items() {
+    let n = 20_000usize;
+    let artists = ["Alpha", "Beta", "林雨", "Gamma Band", "星河"];
+    let entries: Vec<PlaylistEntry> = (0..n)
+        .map(|i| {
+            let k = (i * 7919) % n; // scrambled numbering
+            let title = if k.is_multiple_of(3) {
+                format!("歌曲 {k}")
+            } else {
+                format!("Song {k}")
+            };
+            let dir = if cfg!(windows) {
+                format!("C:\\music\\album {}\\", k % 500)
+            } else {
+                format!("/music/album {}/", k % 500)
+            };
+            E(
+                &format!("{dir}{k} track.mp3"),
+                &title,
+                artists[k % 5],
+                &format!("Album {}", k % 500),
+                (k % 12) as i32 + 1,
+                180.0 + (k % 60) as f64,
+            )
+        })
+        .collect();
+    let ms = |t0: Instant| t0.elapsed().as_secs_f64() * 1000.0;
+    let mut pl = Playlist::default();
+    let t0 = Instant::now();
+    pl.add(&entries, None);
+    let t_add = ms(t0);
+
+    let t0 = Instant::now();
+    pl.sort(SortKey::Title, false);
+    let t_sort_title = ms(t0);
+    let t0 = Instant::now();
+    pl.sort(SortKey::Artist, false);
+    let t_sort_artist = ms(t0);
+    let t0 = Instant::now();
+    pl.sort(SortKey::Path, false);
+    let t_sort_path = ms(t0);
+
+    let t0 = Instant::now();
+    let hits = pl.filter("song 12");
+    let t_filter = ms(t0);
+    let t0 = Instant::now();
+    let cjk_hits = pl.filter("林雨 歌曲");
+    let t_filter_cjk = ms(t0);
+
+    let t0 = Instant::now();
+    let ok = (0..n).all(|i| pl.index_of(pl[i].id) == Some(i));
+    let t_index = ms(t0);
+
+    let t0 = Instant::now();
+    for _ in 0..100 {
+        pl.advance(PlayMode::Shuffle, false);
+    }
+    let t_shuffle = ms(t0);
+
+    let t0 = Instant::now();
+    let dups = pl.remove_duplicates();
+    let t_dedupe = ms(t0);
+
+    println!(
+        "    20k: add {t_add:.1} ms, sort title {t_sort_title:.1} / artist {t_sort_artist:.1} / path {t_sort_path:.1} ms, \
+         filter {t_filter:.1} / cjk {t_filter_cjk:.1} ms ({}, {} hits), index_of x20k {t_index:.1} ms, \
+         100 shuffle steps {t_shuffle:.1} ms, dedupe {t_dedupe:.1} ms",
+        hits.len(),
+        cjk_hits.len()
+    );
+    assert!(ok);
+    assert_eq!(dups, 0);
+    assert!(!hits.is_empty());
+    assert!(!cjk_hits.is_empty());
+    // Generous bounds for unoptimised debug builds; release is far below
+    // 100 ms for each (see the printed timings with --release).
+    let bound = if cfg!(debug_assertions) {
+        2000.0
+    } else {
+        100.0
+    };
+    assert!(t_add < bound, "add {t_add} ms");
+    assert!(t_sort_title < bound, "sort {t_sort_title} ms");
+    assert!(t_filter < bound, "filter {t_filter} ms");
+    assert!(t_filter_cjk < bound, "filter {t_filter_cjk} ms");
+}
+
+#[test]
+fn natural_key_ascii_matches_folded() {
+    // The ASCII fast path (no fold_case) must give the same key bytes.
+    for s in ["Track 10", "ABC007xyz", "a-B_c.D", "9999999999", "Z0"] {
+        let mut fast = Vec::new();
+        append_natural_key(&mut fast, s.as_bytes());
+        let mut slow = Vec::new();
+        append_natural_key(&mut slow, text::fold_case(s).as_bytes());
+        assert_eq!(fast, slow, "{s}");
+    }
+}
