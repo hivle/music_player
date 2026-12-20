@@ -37,6 +37,11 @@ pub const WM_APP_OPEN: u32 = WM_APP + 7;
 ///
 /// [`AppEvent`]: crate::app::AppEvent
 pub const WM_APP_EVENTS: u32 = WM_APP + 8;
+/// Lyrics for the now-playing track were loaded ([`Wake::Lyrics`]).
+pub const WM_APP_LYRICS: u32 = WM_APP + 9;
+/// Re-deliver wakes that arrived while the App was borrowed (sink window
+/// only; see `app::win`).
+pub const WM_APP_RETRY: u32 = WM_APP + 10;
 
 /// Why a worker thread woke the UI thread. Each kind is coalesced: one wake
 /// is posted until the UI thread has processed it.
@@ -52,17 +57,24 @@ pub enum Wake {
     Covers,
     /// App events to deliver.
     Events,
+    /// Lyrics loaded.
+    Lyrics,
 }
 
 impl Wake {
     /// Every kind.
-    pub const ALL: [Wake; 5] = [
+    pub const ALL: [Wake; 6] = [
         Wake::Engine,
         Wake::Tags,
         Wake::Library,
         Wake::Covers,
         Wake::Events,
+        Wake::Lyrics,
     ];
+
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
 
     /// The window message that carries this wake on Windows.
     pub fn message(self) -> u32 {
@@ -72,6 +84,7 @@ impl Wake {
             Wake::Library => WM_APP_LIBRARY,
             Wake::Covers => WM_APP_COVER,
             Wake::Events => WM_APP_EVENTS,
+            Wake::Lyrics => WM_APP_LYRICS,
         }
     }
 
@@ -121,4 +134,19 @@ pub trait Host {
     /// a timer. When it fires the platform calls `App::on_timer(timer)`;
     /// one-shot timers are stopped by the controller itself.
     fn set_timer(&self, timer: Timer, period_ms: Option<u32>);
+    /// The now-playing track or the play state may have changed: update the
+    /// tray tooltip and the media flyout (SMTC). Called often; compare with
+    /// what was last shown. `track` is `None` when nothing is loaded.
+    fn now_playing(
+        &self,
+        track: Option<&wp_core::track::TrackInfo>,
+        state: wp_audio::engine::PlayState,
+    ) {
+        let _ = (track, state);
+    }
+    /// The notification-area icon exists (close-to-tray can hide the
+    /// window).
+    fn has_tray(&self) -> bool {
+        false
+    }
 }

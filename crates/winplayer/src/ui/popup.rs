@@ -1,0 +1,1540 @@
+//! Skinned popups, drawn as owned tool windows (native menus cannot take
+//! the design's skin): the settings menu, the playlist picker drop-down,
+//! the Up next popup, list context menus, their submenus and the small
+//! name prompt (New playlist / Rename).
+//!
+//! Menus never take activation: the owner window keeps the focus and
+//! forwards keys ([`PopupWin::key`]); a click elsewhere or deactivating
+//! the owner closes them. The name prompt is the exception (it holds an
+//! EDIT).
+
+use std::rc::Rc;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SetFocus, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetParent, GetWindowRect, PostMessageW, SendMessageW, MA_NOACTIVATE, WA_INACTIVE, WM_ACTIVATE,
+    WM_APP, WM_CHAR, WM_CTLCOLOREDIT, WM_KEYDOWN, WM_MOUSEACTIVATE, WM_RBUTTONUP,
+};
+
+use wp_ui::edit::NativeEdit;
+use wp_ui::geom::Rect;
+use wp_ui::gfx::TextStyle;
+use wp_ui::icons::{self, Icon};
+use wp_ui::paint::Painter;
+use wp_ui::skin::{self, State};
+use wp_ui::theme::{self, Font, Mode, C, G};
+use wp_ui::window::{Handler, Hit, Key, MouseEvent, Ui};
+
+use super::draw::{self, Frame};
+use super::model::*;
+use super::screens::{Do, Owner, Shared, Snap};
+use super::text::{self, tr};
+
+/// Which popup (for the openers' pressed looks and toggling).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// Settings menu.
+    Settings,
+    /// Playlist picker drop-down.
+    Picker,
+    /// Up next.
+    UpNext,
+    /// A context menu.
+    Context,
+    /// A submenu.
+    Sub,
+    /// The name prompt.
+    Prompt,
+}
+
+/// What the name prompt is for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum PromptFor {
+    /// A new playlist.
+    NewPlaylist,
+    /// A new playlist holding these rows.
+    NewWith(Rows),
+    /// Rename a playlist (id, current name).
+    Rename(u64, String),
+}
+
+/// A popup to open.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum PopupReq {
+    /// Settings ▾.
+    Settings,
+    /// The playlist picker drop-down.
+    Picker,
+    /// Up next (click NEXT).
+    UpNext,
+    /// Right click on list rows.
+    Context {
+        /// The rows.
+        rows: Rows,
+        /// The list they are in.
+        kind: ListKind,
+    },
+    /// Right click on the picker (or a playlist in its drop-down).
+    PlaylistMenu(u64),
+    /// Submenu: Add to playlist.
+    AddTo(Rows),
+    /// Submenu: music folders.
+    Folders,
+    /// Submenu: options.
+    Options,
+    /// Submenu: sort a playlist.
+    SortBy(u64),
+    /// The name prompt.
+    Prompt(PromptFor),
+}
+
+impl PopupReq {
+    pub fn kind(&self) -> Kind {
+        match self {
+            PopupReq::Settings => Kind::Settings,
+            PopupReq::Picker => Kind::Picker,
+            PopupReq::UpNext => Kind::UpNext,
+            PopupReq::Context { .. } | PopupReq::PlaylistMenu(_) => Kind::Context,
+            PopupReq::AddTo(_) | PopupReq::Folders | PopupReq::Options | PopupReq::SortBy(_) => {
+                Kind::Sub
+            }
+            PopupReq::Prompt(_) => Kind::Prompt,
+        }
+    }
+
+    /// Popups whose content follows the model while open.
+    fn live(&self) -> bool {
+        matches!(
+            self,
+            PopupReq::UpNext
+                | PopupReq::Picker
+                | PopupReq::Folders
+                | PopupReq::Options
+                | PopupReq::Settings
+        )
+    }
+}
+
+/// Where a popup opens.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Anchor {
+    /// The window it hangs from.
+    pub owner: Owner,
+    /// Owner client DIPs.
+    pub x: f32,
+    /// Owner client DIPs.
+    pub y: f32,
+    /// `x` is the popup's right edge.
+    pub right_aligned: bool,
+    /// `y` is the popup's bottom edge.
+    pub above: bool,
+    /// Screen pixels instead of `x`, `y` (submenus).
+    pub screen: Option<(i32, i32)>,
+}
+
+impl Anchor {
+    /// At a client point of the owner.
+    pub fn at(owner: Owner, x: f32, y: f32) -> Anchor {
+        Anchor {
+            owner,
+            x,
+            y,
+            right_aligned: false,
+            above: false,
+            screen: None,
+        }
+    }
+
+    /// The settings menu: under the caption group, right edge on the gutter.
+    pub fn settings() -> Anchor {
+        Anchor {
+            right_aligned: true,
+            ..Anchor::at(Owner::Main, 331.0, 21.0)
+        }
+    }
+
+    /// The picker drop-down: under the picker.
+    pub fn picker() -> Anchor {
+        Anchor::at(Owner::Main, 9.0, 244.0)
+    }
+
+    /// Up next: under the LCD.
+    pub fn up_next() -> Anchor {
+        Anchor::at(Owner::Main, 81.0, 100.0)
+    }
+}
+
+/// What a menu entry does.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Act {
+    /// Nothing (disabled).
+    None,
+    /// A model command.
+    Cmd(Command),
+    /// A theme choice.
+    Theme(Mode),
+    /// Opens a submenu.
+    Sub(PopupReq),
+    /// Opens the name prompt.
+    Prompt(PromptFor),
+}
+
+/// The gutter mark of an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mark {
+    None,
+    Radio,
+    Check,
+    Icon(Icon),
+}
+
+/// A menu entry.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Entry {
+    pub text: String,
+    pub hint: String,
+    pub mark: Mark,
+    pub bold: bool,
+    /// The accent note before the hint (picker: playing from here).
+    pub note: bool,
+    pub enabled: bool,
+    /// × on hover (music folders).
+    pub remove: Option<Command>,
+    pub act: Act,
+}
+
+fn entry(text: &str, act: Act) -> Item {
+    Item::Entry(Entry {
+        text: text.into(),
+        hint: String::new(),
+        mark: Mark::None,
+        bold: false,
+        note: false,
+        enabled: act != Act::None,
+        remove: None,
+        act,
+    })
+}
+
+fn with(i: Item, f: impl FnOnce(&mut Entry)) -> Item {
+    match i {
+        Item::Entry(mut e) => {
+            f(&mut e);
+            Item::Entry(e)
+        }
+        other => other,
+    }
+}
+
+/// A menu line.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Item {
+    /// A bold band ("Theme").
+    Header(String),
+    /// The etched separator.
+    Sep,
+    /// An entry.
+    Entry(Entry),
+}
+
+const ITEM_H: f32 = 22.0;
+const SEP_H: f32 = 7.0;
+const PAD: f32 = 3.0;
+
+fn item_h(i: &Item, first: bool) -> f32 {
+    match i {
+        Item::Header(_) => {
+            if first {
+                22.0
+            } else {
+                23.0
+            }
+        }
+        Item::Sep => SEP_H,
+        Item::Entry(_) => ITEM_H,
+    }
+}
+
+/// Height of a menu with these items.
+pub(super) fn menu_height(items: &[Item]) -> f32 {
+    2.0 * PAD
+        + items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| item_h(it, i == 0))
+            .sum::<f32>()
+}
+
+/// Up next popup content.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct UpNextBody {
+    data: UpNext,
+    mode: String,
+}
+
+/// The name prompt.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PromptBody {
+    title: String,
+    initial: String,
+    what: PromptFor,
+}
+
+/// A popup's content.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Body {
+    /// A menu: items, width, rounded top corners (context menus).
+    Menu {
+        items: Vec<Item>,
+        w: f32,
+        round_top: bool,
+    },
+    /// Up next.
+    UpNext(UpNextBody),
+    /// The name prompt.
+    Prompt(PromptBody),
+}
+
+const UQ_ROWS: usize = 5;
+
+impl Body {
+    /// Size in DIPs.
+    pub fn size(&self) -> (f32, f32) {
+        match self {
+            Body::Menu { items, w, .. } => (*w, menu_height(items)),
+            Body::UpNext(u) => {
+                let rows = u.data.rows.len().clamp(1, UQ_ROWS) as f32;
+                let foot = if u.data.total > UQ_ROWS { 24.0 } else { 0.0 };
+                (250.0, 2.0 * PAD + 22.0 + rows * 24.0 + foot)
+            }
+            Body::Prompt(_) => (250.0, 2.0 * PAD + 22.0 + 8.0 + 22.0 + 8.0 + 24.0 + 8.0),
+        }
+    }
+}
+
+fn repeat_mode(p: &Player) -> String {
+    let r = match p.repeat {
+        Repeat::Off => tr("Repeat off", "不循环"),
+        Repeat::All => tr("Repeat all", "列表循环"),
+        Repeat::One => tr("Repeat one", "单曲循环"),
+    };
+    if p.shuffle {
+        format!("{} · {r}", tr("Shuffle", "随机"))
+    } else {
+        r.into()
+    }
+}
+
+/// The items of a list context menu.
+pub(super) fn context_len(kind: ListKind) -> Vec<Item> {
+    context_items(&Rows::default(), kind)
+}
+
+fn context_items(rows: &Rows, kind: ListKind) -> Vec<Item> {
+    let mut v = vec![
+        with(
+            entry(tr("Play", "播放"), Act::Cmd(Command::Play(rows.clone()))),
+            |e| {
+                e.bold = true;
+                e.mark = Mark::Icon(Icon::RowPlay);
+            },
+        ),
+        entry(
+            tr("Play next", "下一首播放"),
+            Act::Cmd(Command::PlayNext(rows.clone())),
+        ),
+        with(
+            entry(
+                tr("Add to playlist", "添加到歌单"),
+                Act::Sub(PopupReq::AddTo(rows.clone())),
+            ),
+            |_| {},
+        ),
+        Item::Sep,
+        with(
+            entry(
+                tr("Show in folder", "在文件夹中显示"),
+                Act::Cmd(Command::ShowInFolder(rows.clone())),
+            ),
+            |e| e.mark = Mark::Icon(Icon::Folder),
+        ),
+    ];
+    match kind {
+        ListKind::Playlist => v.push(entry(
+            tr("Remove from playlist", "从歌单移除"),
+            Act::Cmd(Command::Remove(rows.clone())),
+        )),
+        // The history is read-only apart from "Clear history" (DESIGN.md,
+        // as the C++ app).
+        ListKind::History => v.push(entry(
+            tr("Clear history…", "清空历史…"),
+            Act::Cmd(Command::ClearHistory),
+        )),
+        _ => {}
+    }
+    v
+}
+
+fn menu(items: Vec<Item>, w: f32, round_top: bool) -> Body {
+    Body::Menu {
+        items,
+        w,
+        round_top,
+    }
+}
+
+/// Builds a popup's content from the model snapshot.
+pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
+    match req {
+        PopupReq::Settings => {
+            let mode = theme::mode();
+            let radio = |m: Mode| if m == mode { Mark::Radio } else { Mark::None };
+            let now = if theme::current().is_dark() {
+                tr("now Dark", "当前：深色")
+            } else {
+                tr("now Light", "当前：浅色")
+            };
+            let items = vec![
+                Item::Header(tr("Theme", "主题").into()),
+                with(entry(tr("Light", "浅色"), Act::Theme(Mode::Light)), |e| {
+                    e.mark = radio(Mode::Light)
+                }),
+                with(entry(tr("Dark", "深色"), Act::Theme(Mode::Dark)), |e| {
+                    e.mark = radio(Mode::Dark)
+                }),
+                with(
+                    entry(
+                        tr("Follow Windows", "跟随 Windows"),
+                        Act::Theme(Mode::FollowWindows),
+                    ),
+                    |e| {
+                        e.mark = radio(Mode::FollowWindows);
+                        if mode == Mode::FollowWindows {
+                            e.hint = now.into();
+                        }
+                    },
+                ),
+                Item::Sep,
+                with(
+                    entry(
+                        tr("Music folders…", "音乐文件夹…"),
+                        Act::Sub(PopupReq::Folders),
+                    ),
+                    |e| e.mark = Mark::Icon(Icon::Folder),
+                ),
+                entry(tr("Options", "选项"), Act::Sub(PopupReq::Options)),
+                with(
+                    entry(
+                        tr("About WinPlayer", "关于 WinPlayer"),
+                        Act::Cmd(Command::About),
+                    ),
+                    |e| e.mark = Mark::Icon(Icon::Info),
+                ),
+                entry(tr("Exit", "退出"), Act::Cmd(Command::Exit)),
+            ];
+            menu(items, 214.0, false)
+        }
+        PopupReq::Picker => {
+            let mut items: Vec<Item> = s
+                .playlists
+                .iter()
+                .map(|p| {
+                    let shown = p.id == s.view.playlist;
+                    with(entry(&p.name, Act::Cmd(Command::ShowPlaylist(p.id))), |e| {
+                        e.bold = shown;
+                        e.mark = if shown { Mark::Radio } else { Mark::None };
+                        e.note = p.playing;
+                        e.hint = text::count(p.songs);
+                    })
+                })
+                .collect();
+            items.push(Item::Sep);
+            items.push(with(
+                entry(
+                    tr("New playlist…", "新建歌单…"),
+                    Act::Prompt(PromptFor::NewPlaylist),
+                ),
+                |e| e.mark = Mark::Icon(Icon::Plus),
+            ));
+            menu(items, 206.0, false)
+        }
+        PopupReq::UpNext => Body::UpNext(UpNextBody {
+            data: s.up_next.clone(),
+            mode: repeat_mode(&s.player),
+        }),
+        PopupReq::Context { rows, kind } => menu(context_items(rows, *kind), 176.0, true),
+        PopupReq::PlaylistMenu(id) => {
+            let name = s
+                .playlists
+                .iter()
+                .find(|p| p.id == *id)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            let items = vec![
+                entry(
+                    tr("Rename…", "重命名…"),
+                    Act::Prompt(PromptFor::Rename(*id, name)),
+                ),
+                entry(tr("Sort by", "排序"), Act::Sub(PopupReq::SortBy(*id))),
+                entry(
+                    tr("Export…", "导出…"),
+                    Act::Cmd(Command::ExportPlaylist(*id)),
+                ),
+                Item::Sep,
+                with(
+                    entry(
+                        tr("New playlist…", "新建歌单…"),
+                        Act::Prompt(PromptFor::NewPlaylist),
+                    ),
+                    |e| e.mark = Mark::Icon(Icon::Plus),
+                ),
+                entry(
+                    tr("Import playlist…", "导入歌单…"),
+                    Act::Cmd(Command::ImportPlaylist),
+                ),
+                Item::Sep,
+                entry(tr("Delete", "删除"), Act::Cmd(Command::DeletePlaylist(*id))),
+            ];
+            menu(items, 176.0, true)
+        }
+        PopupReq::AddTo(rows) => {
+            let mut items: Vec<Item> = s
+                .playlists
+                .iter()
+                .map(|p| {
+                    with(
+                        entry(
+                            &p.name,
+                            Act::Cmd(Command::AddToPlaylist(rows.clone(), Target::Playlist(p.id))),
+                        ),
+                        |e| e.hint = text::count(p.songs),
+                    )
+                })
+                .collect();
+            if !items.is_empty() {
+                items.push(Item::Sep);
+            }
+            items.push(with(
+                entry(
+                    tr("New playlist…", "新建歌单…"),
+                    Act::Prompt(PromptFor::NewWith(rows.clone())),
+                ),
+                |e| e.mark = Mark::Icon(Icon::Plus),
+            ));
+            menu(items, 190.0, true)
+        }
+        PopupReq::Folders => {
+            let mut items = vec![Item::Header(tr("Music folders", "音乐文件夹").into())];
+            for (i, f) in s.settings.folders.iter().enumerate() {
+                let shown = super::text::short_path(f, 34);
+                items.push(with(entry(&shown, Act::None), |e| {
+                    e.enabled = true;
+                    e.mark = Mark::Icon(Icon::Folder);
+                    e.remove = Some(Command::RemoveMusicFolder(i));
+                }));
+            }
+            items.push(Item::Sep);
+            items.push(with(
+                entry(
+                    tr("Add music folder…", "添加音乐文件夹…"),
+                    Act::Cmd(Command::AddMusicFolder),
+                ),
+                |e| e.mark = Mark::Icon(Icon::FolderAdd),
+            ));
+            items.push(with(
+                entry(
+                    tr("Rescan library", "重新扫描音乐库"),
+                    if s.settings.scanning {
+                        Act::None
+                    } else {
+                        Act::Cmd(Command::Rescan)
+                    },
+                ),
+                |e| {
+                    if s.settings.scanning {
+                        e.hint = tr("scanning…", "扫描中…").into();
+                    }
+                },
+            ));
+            menu(items, 260.0, true)
+        }
+        PopupReq::Options => {
+            let st = &s.settings;
+            let check = |on: bool| if on { Mark::Check } else { Mark::None };
+            let lang = |l: Language| {
+                if st.language == l {
+                    Mark::Radio
+                } else {
+                    Mark::None
+                }
+            };
+            let items = vec![
+                with(
+                    entry(
+                        tr("Close button minimises to tray", "关闭按钮最小化到托盘"),
+                        Act::Cmd(Command::SetCloseToTray(!st.close_to_tray)),
+                    ),
+                    |e| e.mark = check(st.close_to_tray),
+                ),
+                with(
+                    entry(
+                        tr("Resume the last song on start", "启动时继续上次的歌曲"),
+                        Act::Cmd(Command::SetResume(!st.resume)),
+                    ),
+                    |e| e.mark = check(st.resume),
+                ),
+                with(
+                    entry(
+                        tr("Import playlist…", "导入歌单…"),
+                        Act::Cmd(Command::ImportPlaylist),
+                    ),
+                    |_| {},
+                ),
+                Item::Header(tr("Language (after restart)", "语言（重启后生效）").into()),
+                with(
+                    entry(
+                        tr("Automatic", "自动"),
+                        Act::Cmd(Command::SetLanguage(Language::Auto)),
+                    ),
+                    |e| e.mark = lang(Language::Auto),
+                ),
+                with(
+                    entry("English", Act::Cmd(Command::SetLanguage(Language::English))),
+                    |e| e.mark = lang(Language::English),
+                ),
+                with(
+                    entry("中文", Act::Cmd(Command::SetLanguage(Language::Chinese))),
+                    |e| e.mark = lang(Language::Chinese),
+                ),
+            ];
+            menu(items, 236.0, true)
+        }
+        PopupReq::SortBy(id) => {
+            let items = vec![
+                entry(
+                    tr("Title", "标题"),
+                    Act::Cmd(Command::SortPlaylist(*id, SortKey::Title)),
+                ),
+                entry(
+                    tr("Artist", "歌手"),
+                    Act::Cmd(Command::SortPlaylist(*id, SortKey::Artist)),
+                ),
+                entry(
+                    tr("Album", "专辑"),
+                    Act::Cmd(Command::SortPlaylist(*id, SortKey::Album)),
+                ),
+            ];
+            menu(items, 140.0, true)
+        }
+        PopupReq::Prompt(what) => {
+            let (title, initial) = match what {
+                PromptFor::NewPlaylist | PromptFor::NewWith(_) => (
+                    tr("New playlist", "新建歌单").to_string(),
+                    tr("New playlist", "新建歌单").to_string(),
+                ),
+                PromptFor::Rename(_, name) => {
+                    (tr("Rename playlist", "重命名歌单").into(), name.clone())
+                }
+            };
+            Body::Prompt(PromptBody {
+                title,
+                initial,
+                what: what.clone(),
+            })
+        }
+    }
+}
+
+const PROMPT_EDIT: u16 = 1101;
+/// `EM_SETSEL` (Win32 UI Controls).
+const EM_SETSEL: u32 = 0x00B1;
+const WM_PROMPT_KEY: u32 = WM_APP + 0x42;
+
+/// A popup window's handler.
+pub(super) struct PopupWin {
+    sh: Rc<Shared>,
+    req: PopupReq,
+    body: Body,
+    owner: Owner,
+    level: usize,
+    hover: Option<usize>,
+    /// Up next: over the × of the hovered row.
+    over_x: bool,
+    press: Option<(usize, f32)>,
+    drag_to: Option<usize>,
+    edit: Option<NativeEdit>,
+    /// Prompt buttons: hovered / pressed (0 = OK, 1 = Cancel).
+    btn_hover: Option<usize>,
+    done: bool,
+}
+
+impl PopupWin {
+    pub fn new(sh: Rc<Shared>, req: PopupReq, body: Body, owner: Owner, level: usize) -> PopupWin {
+        PopupWin {
+            sh,
+            req,
+            body,
+            owner,
+            level,
+            hover: None,
+            over_x: false,
+            press: None,
+            drag_to: None,
+            edit: None,
+            btn_hover: None,
+            done: false,
+        }
+    }
+
+    /// The model changed while open (Up next edits, playlists, folders).
+    pub fn sync(&mut self, ui: &mut Ui, s: &Snap) {
+        if !self.req.live() {
+            return;
+        }
+        let body = build(&self.req, s);
+        if body != self.body {
+            self.body = body;
+            let (w, h) = self.body.size();
+            ui.set_size(w, h);
+            if let Some(hv) = self.hover {
+                if hv >= self.count() {
+                    self.hover = None;
+                }
+            }
+            ui.invalidate();
+        }
+    }
+
+    fn count(&self) -> usize {
+        match &self.body {
+            Body::Menu { items, .. } => items.len(),
+            Body::UpNext(u) => u.data.rows.len().min(UQ_ROWS),
+            Body::Prompt(_) => 0,
+        }
+    }
+
+    /// The prompt window was activated: its EDIT takes the focus.
+    pub fn activated(&mut self, ui: &mut Ui) {
+        let Body::Prompt(p) = &self.body else { return };
+        let (w, _) = self.body.size();
+        let r = Rect::new(
+            PAD + 8.0 + 6.0,
+            PAD + 22.0 + 8.0 + 3.0,
+            w - PAD - 8.0 - 6.0,
+            PAD + 22.0 + 8.0 + 19.0,
+        );
+        self.edit = NativeEdit::create(ui.hwnd(), PROMPT_EDIT, r, ui.dpi(), 12.0);
+        if let Some(ed) = &self.edit {
+            ed.set_text(&p.initial);
+            // SAFETY: our own child EDIT: subclass, focus, select all.
+            unsafe {
+                let _ = SetWindowSubclass(ed.hwnd(), Some(prompt_edit_proc), 2, 0);
+                let _ = SetFocus(Some(ed.hwnd()));
+                SendMessageW(ed.hwnd(), EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            }
+        }
+    }
+
+    /// Shows the pointer over an item (demo).
+    pub fn set_hover(&mut self, ui: &mut Ui, i: Option<usize>) {
+        self.hover = i;
+        ui.invalidate();
+    }
+
+    fn item_rects(&self) -> Vec<(f32, f32)> {
+        let mut out = Vec::new();
+        if let Body::Menu { items, .. } = &self.body {
+            let mut y = PAD;
+            for (i, it) in items.iter().enumerate() {
+                let h = item_h(it, i == 0);
+                out.push((y, y + h));
+                y += h;
+            }
+        }
+        out
+    }
+
+    fn entry(&self, i: usize) -> Option<&Entry> {
+        match &self.body {
+            Body::Menu { items, .. } => match items.get(i) {
+                Some(Item::Entry(e)) => Some(e),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn index_at(&self, ui: &Ui, x: f32, y: f32) -> Option<usize> {
+        let (w, _) = ui.size();
+        if x < PAD || x >= w - PAD {
+            return None;
+        }
+        match &self.body {
+            Body::Menu { .. } => self
+                .item_rects()
+                .iter()
+                .position(|&(t, b)| y >= t && y < b)
+                .filter(|&i| self.entry(i).is_some_and(|e| e.enabled)),
+            Body::UpNext(u) => {
+                let top = PAD + 22.0;
+                if y < top {
+                    return None;
+                }
+                let i = ((y - top) / 24.0) as usize;
+                (i < u.data.rows.len().min(UQ_ROWS)).then_some(i)
+            }
+            Body::Prompt(_) => None,
+        }
+    }
+
+    fn remove_box(&self, ui: &Ui, i: usize) -> Rect {
+        let (w, _) = ui.size();
+        match &self.body {
+            Body::UpNext(_) => {
+                let top = PAD + 22.0 + i as f32 * 24.0;
+                Rect::xywh(w - PAD - 1.0 - 6.0 - 16.0, top + 4.0, 16.0, 16.0)
+            }
+            _ => {
+                let (t, _) = self.item_rects().get(i).copied().unwrap_or((0.0, 0.0));
+                Rect::xywh(w - PAD - 1.0 - 5.0 - 16.0, t + 3.0, 16.0, 16.0)
+            }
+        }
+    }
+
+    fn hover_changed(&mut self, ui: &mut Ui) {
+        // A submenu entry under the pointer opens its submenu; another
+        // entry closes it.
+        let sub = self
+            .hover
+            .and_then(|i| self.entry(i).map(|e| (i, e.act.clone())));
+        match sub {
+            Some((i, Act::Sub(req))) => self.open_sub(ui, i, req),
+            _ => self.sh.send(Do::Close(self.level + 1)),
+        }
+    }
+
+    fn open_sub(&self, ui: &Ui, i: usize, req: PopupReq) {
+        let already = self
+            .sh
+            .popups
+            .borrow()
+            .get(self.level + 1)
+            .is_some_and(|(r, w)| *r == req && w.alive());
+        if already {
+            return;
+        }
+        let (w, _) = ui.size();
+        let (t, _) = self.item_rects().get(i).copied().unwrap_or((0.0, 0.0));
+        let mut wr = RECT::default();
+        // SAFETY: reads our own window's rectangle.
+        unsafe {
+            let _ = GetWindowRect(ui.hwnd(), &mut wr);
+        }
+        let s = ui.scale();
+        let anchor = super::popup::Anchor {
+            screen: Some((
+                wr.left + ((w - 2.0) * s).round() as i32,
+                wr.top + ((t - PAD) * s).round() as i32,
+            )),
+            ..Anchor::at(self.owner, 0.0, 0.0)
+        };
+        self.sh.send(Do::Open(req, anchor, self.level + 1));
+    }
+
+    fn activate(&mut self, ui: &mut Ui, i: usize) {
+        match &self.body {
+            Body::Menu { .. } => {
+                let Some(e) = self.entry(i).cloned() else {
+                    return;
+                };
+                if !e.enabled {
+                    return;
+                }
+                match e.act {
+                    Act::None => {}
+                    Act::Sub(req) => self.open_sub(ui, i, req),
+                    Act::Cmd(c) => {
+                        self.sh.send(Do::Close(0));
+                        self.sh.cmd(c);
+                    }
+                    Act::Theme(m) => {
+                        self.sh.send(Do::Close(0));
+                        self.sh.send(Do::Theme(m));
+                    }
+                    Act::Prompt(p) => {
+                        self.sh.send(Do::Close(0));
+                        self.sh.send(Do::Open(
+                            PopupReq::Prompt(p),
+                            Anchor::at(self.owner, 45.0, 60.0),
+                            0,
+                        ));
+                    }
+                }
+            }
+            Body::UpNext(_) => {
+                self.sh.send(Do::Close(0));
+                self.sh.cmd(Command::UpNextPlay(i));
+            }
+            Body::Prompt(_) => {}
+        }
+    }
+
+    fn commit(&mut self, ok: bool) {
+        if self.done {
+            return;
+        }
+        self.done = true;
+        let Body::Prompt(p) = &self.body else { return };
+        let name = self
+            .edit
+            .as_ref()
+            .map(|e| e.text().trim().to_string())
+            .unwrap_or_default();
+        if ok && !name.is_empty() {
+            match &p.what {
+                PromptFor::NewPlaylist => self.sh.cmd(Command::NewPlaylist(name)),
+                PromptFor::NewWith(rows) => self
+                    .sh
+                    .cmd(Command::AddToPlaylist(rows.clone(), Target::New(name))),
+                PromptFor::Rename(id, old) => {
+                    if &name != old {
+                        self.sh.cmd(Command::RenamePlaylist(*id, name));
+                    }
+                }
+            }
+        }
+        self.sh.send(Do::Close(0));
+    }
+
+    /// A key forwarded by the owner window. True if used.
+    pub fn key(&mut self, ui: &mut Ui, k: Key) -> bool {
+        let n = self.count();
+        if k.vk == VK_ESCAPE.0 {
+            self.sh.send(Do::Close(self.level));
+            return true;
+        }
+        if k.vk == VK_DOWN.0 || k.vk == VK_UP.0 {
+            if n == 0 {
+                return true;
+            }
+            let dir: i64 = if k.vk == VK_DOWN.0 { 1 } else { -1 };
+            let mut i = self
+                .hover
+                .map_or(if dir > 0 { -1 } else { n as i64 }, |h| h as i64);
+            for _ in 0..n {
+                i = (i + dir).rem_euclid(n as i64);
+                let ok = match &self.body {
+                    Body::Menu { .. } => self.entry(i as usize).is_some_and(|e| e.enabled),
+                    _ => true,
+                };
+                if ok {
+                    break;
+                }
+            }
+            self.hover = Some(i as usize);
+            ui.invalidate();
+            return true;
+        }
+        if k.vk == VK_RETURN.0 || (k.vk == VK_RIGHT.0 && matches!(self.body, Body::Menu { .. })) {
+            if let Some(i) = self.hover {
+                let is_sub = self.entry(i).is_some_and(|e| matches!(e.act, Act::Sub(_)));
+                if k.vk == VK_RETURN.0 || is_sub {
+                    self.activate(ui, i);
+                }
+            }
+            return true;
+        }
+        if k.vk == VK_LEFT.0 && self.level > 0 {
+            self.sh.send(Do::Close(self.level));
+            return true;
+        }
+        if k.vk == VK_DELETE.0 {
+            if let (Body::UpNext(_), Some(i)) = (&self.body, self.hover) {
+                self.sh.cmd(Command::UpNextRemove(i));
+                return true;
+            }
+        }
+        false
+    }
+
+    // ---- painting ----
+
+    fn paint_menu(&self, p: &mut Painter, items: &[Item], w: f32, h: f32, round_top: bool) {
+        let t = p.theme;
+        let r = Rect::new(0.0, 0.0, w, h);
+        skin::menu_body(p, r, round_top, false);
+        // The gutter line stops at headers (they cover it).
+        let mut y = PAD;
+        let mut seg_top = PAD;
+        let gutter = |p: &mut Painter, a: f32, b: f32| {
+            if b > a {
+                p.vline(29.0, a, b, t.c(C::MenuGutterDark));
+                p.vline(30.0, a, b, t.c(C::MenuGutterLight));
+            }
+        };
+        for (i, it) in items.iter().enumerate() {
+            let ih = item_h(it, i == 0);
+            if let Item::Header(_) = it {
+                gutter(p, seg_top, y);
+                seg_top = y + ih;
+            }
+            y += ih;
+        }
+        gutter(p, seg_top, h - PAD);
+        let mut y = PAD;
+        for (i, it) in items.iter().enumerate() {
+            let ih = item_h(it, i == 0);
+            match it {
+                Item::Header(text) => {
+                    let top = if i == 0 { y } else { y + 1.0 };
+                    let band = Rect::new(PAD, top, w - PAD, top + 21.0);
+                    p.fill_rect(band, t.g(G::MenuHead));
+                    if i > 0 {
+                        p.hline(band.l, band.r, band.t, t.c(C::MenuGutterDark));
+                    }
+                    p.hline(band.l, band.r, band.b - 1.0, t.c(C::MenuGutterDark));
+                    p.text_drop(
+                        text,
+                        Rect::new(band.l + 8.0, band.t, band.r - 6.0, band.b - 1.0),
+                        &TextStyle::role(Font::MenuHeader),
+                        t.c(C::MenuHeadText),
+                        t.c(C::TextDrop),
+                    );
+                }
+                Item::Sep => {
+                    p.hline(PAD + 32.0, w - PAD, y + 2.0, t.c(C::MenuGutterDark));
+                    p.hline(PAD + 32.0, w - PAD, y + 3.0, t.c(C::MenuGutterLight));
+                }
+                Item::Entry(e) => {
+                    let box_r = Rect::new(PAD, y, w - PAD, y + ih);
+                    let hov = self.hover == Some(i) && e.enabled;
+                    if hov {
+                        skin::menu_hover(p, box_r);
+                    }
+                    let gut = Rect::new(PAD + 1.0, y, PAD + 29.0, y + ih);
+                    let fg = if e.enabled {
+                        t.c(C::MenuText)
+                    } else {
+                        t.c(C::Text3)
+                    };
+                    match e.mark {
+                        Mark::None => {}
+                        Mark::Radio => {
+                            icons::draw(p, Icon::Radio, gut.centered(16.0, 16.0), t.c(C::RadioDot))
+                        }
+                        Mark::Check => draw::check(p, gut.centered(16.0, 16.0), fg),
+                        Mark::Icon(ic) => {
+                            let (iw, ihh) = ic.size();
+                            icons::draw(p, ic, gut.centered(iw, ihh), fg);
+                        }
+                    }
+                    let mut right = w - PAD - 1.0 - 8.0;
+                    let sub = matches!(e.act, Act::Sub(_));
+                    if sub {
+                        icons::draw(
+                            p,
+                            Icon::SubMenu,
+                            Rect::xywh(right - 2.0, (box_r.cy() - 3.5).round(), 4.0, 7.0),
+                            fg,
+                        );
+                        right -= 10.0;
+                    }
+                    if hov && e.remove.is_some() {
+                        let b = self.remove_box_menu(w, y);
+                        x_button(p, b, self.over_x);
+                        right = b.l - 4.0;
+                    } else if !e.hint.is_empty() {
+                        let hs = TextStyle::role(Font::MenuHint).right().no_ellipsis();
+                        let hw = draw::text_w(&e.hint, &hs);
+                        p.text(
+                            &e.hint,
+                            Rect::new(right - hw - 2.0, y, right, y + ih),
+                            &hs,
+                            t.c(C::MenuText2),
+                        );
+                        right -= hw + 5.0;
+                        if e.note {
+                            icons::draw(
+                                p,
+                                Icon::NoteMark,
+                                Rect::xywh(right - 10.0, (box_r.cy() - 6.0).round(), 10.0, 12.0),
+                                t.c(C::PlayingText),
+                            );
+                            right -= 10.0 + 4.0;
+                        }
+                    }
+                    let st = if e.bold {
+                        TextStyle::role(Font::MenuItem).bold()
+                    } else {
+                        TextStyle::role(Font::MenuItem)
+                    };
+                    p.text(&e.text, Rect::new(40.0, y, right - 4.0, y + ih), &st, fg);
+                }
+            }
+            y += ih;
+        }
+    }
+
+    fn remove_box_menu(&self, w: f32, y: f32) -> Rect {
+        Rect::xywh(w - PAD - 1.0 - 5.0 - 16.0, y + 3.0, 16.0, 16.0)
+    }
+
+    fn paint_up_next(&self, p: &mut Painter, u: &UpNextBody, w: f32, h: f32, scale: f32) {
+        let t = p.theme;
+        skin::menu_body(p, Rect::new(0.0, 0.0, w, h), false, false);
+        let head = Rect::new(PAD, PAD, w - PAD, PAD + 22.0);
+        p.fill_rect(head, t.g(G::MenuHead));
+        p.hline(head.l, head.r, head.b - 1.0, t.c(C::MenuGutterDark));
+        let bold = TextStyle::role(Font::MenuItem).bold().no_ellipsis();
+        let lab = tr("Up next", "接下来");
+        let lw = draw::text_w(lab, &bold);
+        p.text_drop(
+            lab,
+            Rect::new(head.l + 6.0, head.t, head.l + 6.0 + lw + 2.0, head.b - 1.0),
+            &bold,
+            t.c(C::MenuHeadText),
+            t.c(C::TextDrop),
+        );
+        let src = if u.data.source.is_empty() {
+            u.mode.clone()
+        } else {
+            format!("{} {} · {}", tr("from", "来自"), u.data.source, u.mode)
+        };
+        p.text(
+            &src,
+            Rect::new(head.l + 6.0 + lw + 6.0, head.t, head.r - 6.0, head.b - 1.0),
+            &TextStyle::role(Font::MenuHint).right(),
+            t.c(C::MenuText2),
+        );
+        if u.data.rows.is_empty() {
+            p.text(
+                tr("Nothing after this song", "这是最后一首"),
+                Rect::new(PAD + 10.0, head.b, w - PAD - 6.0, head.b + 24.0),
+                &TextStyle::role(Font::MenuItem),
+                t.c(C::MenuText2),
+            );
+        }
+        for (i, row) in u.data.rows.iter().take(UQ_ROWS).enumerate() {
+            let top = head.b + i as f32 * 24.0;
+            let r = Rect::new(PAD, top, w - PAD, top + 24.0);
+            let hov = self.hover == Some(i) && self.drag_to.is_none();
+            if hov {
+                skin::menu_hover(p, r);
+            }
+            let num = TextStyle::role(Font::RowNumber).right().no_ellipsis();
+            p.text(
+                &(i + 1).to_string(),
+                Rect::new(r.l + 1.0 + 4.0, top, r.l + 1.0 + 4.0 + 14.0, top + 24.0),
+                &num,
+                t.c(C::MenuText2),
+            );
+            let cov = Rect::xywh(r.l + 1.0 + 4.0 + 14.0 + 6.0, top + 4.0, 16.0, 16.0);
+            draw::cover(p, &self.sh, row.cover, cov, scale, Frame::Flat);
+            let x0 = cov.r + 6.0;
+            let right = if hov {
+                let b = Rect::xywh(r.r - 1.0 - 6.0 - 16.0, top + 4.0, 16.0, 16.0);
+                x_button(p, b, self.over_x);
+                b.l - 6.0
+            } else {
+                let tm = text::duration(row.seconds as u64);
+                let ts = TextStyle::role(Font::RowTime).right().no_ellipsis();
+                let tw = draw::text_w(&tm, &ts);
+                p.text(
+                    &tm,
+                    Rect::new(r.r - 1.0 - 6.0 - tw - 2.0, top, r.r - 1.0 - 6.0, top + 24.0),
+                    &ts,
+                    t.c(C::MenuText2),
+                );
+                r.r - 1.0 - 6.0 - tw - 6.0
+            };
+            let st = TextStyle::role(Font::MenuItem);
+            let tw = draw::text_w(&row.title, &st);
+            let room = right - x0;
+            p.text(
+                &row.title,
+                Rect::new(x0, top, right, top + 24.0),
+                &st,
+                t.c(C::MenuText),
+            );
+            let aw = room - tw - 4.0;
+            if aw >= 40.0 && !row.artist.is_empty() {
+                p.text(
+                    &row.artist,
+                    Rect::new(x0 + tw + 4.0, top + 0.5, right, top + 24.5),
+                    &TextStyle::role(Font::MenuHint),
+                    t.c(C::MenuText2),
+                );
+            }
+        }
+        if let Some(at) = self.drag_to {
+            let y = head.b + at as f32 * 24.0;
+            p.fill_rect(
+                Rect::new(PAD + 4.0, y - 1.0, w - PAD - 4.0, y + 1.0),
+                draw::accent(p),
+            );
+        }
+        if u.data.total > UQ_ROWS {
+            let top = h - PAD - 22.0;
+            p.hline(PAD, w - PAD, top - 1.0, t.c(C::MenuGutterDark));
+            let more = u.data.total - UQ_ROWS;
+            let s = if text::is_chinese() {
+                format!("还有 {more} 首 · 拖动可调整顺序")
+            } else {
+                format!("+ {more} more · drag to reorder")
+            };
+            p.text(
+                &s,
+                Rect::new(PAD + 6.0, top, w - PAD - 6.0, top + 22.0),
+                &TextStyle::role(Font::MenuHint),
+                t.c(C::MenuText2),
+            );
+        }
+    }
+
+    fn prompt_buttons(&self, w: f32) -> [Rect; 2] {
+        let y = PAD + 22.0 + 8.0 + 22.0 + 8.0;
+        let cancel = Rect::xywh(w - PAD - 8.0 - 72.0, y, 72.0, 24.0);
+        let ok = Rect::xywh(cancel.l - 6.0 - 72.0, y, 72.0, 24.0);
+        [ok, cancel]
+    }
+
+    fn paint_prompt(&self, p: &mut Painter, pb: &PromptBody, w: f32, h: f32) {
+        let t = p.theme;
+        skin::menu_body(p, Rect::new(0.0, 0.0, w, h), true, false);
+        let head = Rect::new(PAD, PAD, w - PAD, PAD + 22.0);
+        p.fill_rect(head, t.g(G::MenuHead));
+        p.hline(head.l, head.r, head.b - 1.0, t.c(C::MenuGutterDark));
+        p.text_drop(
+            &pb.title,
+            Rect::new(head.l + 8.0, head.t, head.r - 6.0, head.b - 1.0),
+            &TextStyle::role(Font::MenuHeader),
+            t.c(C::MenuHeadText),
+            t.c(C::TextDrop),
+        );
+        let field = Rect::new(PAD + 8.0, head.b + 8.0, w - PAD - 8.0, head.b + 30.0);
+        skin::field(p, field, true, 2.0);
+        if self.edit.is_none() {
+            p.text(
+                &pb.initial,
+                Rect::new(field.l + 6.0, field.t, field.r - 6.0, field.b),
+                &TextStyle::role(Font::Base),
+                t.c(C::Text),
+            );
+        }
+        let labels = [tr("OK", "确定"), tr("Cancel", "取消")];
+        for (i, r) in self.prompt_buttons(w).into_iter().enumerate() {
+            let st = if self.btn_hover == Some(i) {
+                if self.press.is_some() {
+                    State::Pressed
+                } else {
+                    State::Hover
+                }
+            } else {
+                State::Normal
+            };
+            let (fg, dy) = skin::push_button(p, r, st, false, false, i == 0);
+            p.text_drop(
+                labels[i],
+                r.offset(0.0, dy),
+                &TextStyle::role(Font::Button).center(),
+                fg,
+                t.c(C::TextDrop),
+            );
+        }
+    }
+}
+
+/// The small × button (remove from Up next / folders).
+fn x_button(p: &mut Painter, b: Rect, hot: bool) {
+    let t = p.theme;
+    p.fill_round(b, 2.0, if hot { t.g(G::BtnHover) } else { t.g(G::Btn) });
+    p.stroke_round(
+        b,
+        2.0,
+        if hot {
+            t.c(C::BtnHoverBorder)
+        } else {
+            t.c(C::BtnBorder)
+        },
+    );
+    icons::draw(p, Icon::Remove, b.centered(8.0, 8.0), t.c(C::BtnGlyph));
+}
+
+/// The prompt EDIT's subclass: Enter / Esc go to the popup.
+extern "system" fn prompt_edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    // SAFETY: forwards to our parent / the default subclass procedure.
+    unsafe {
+        if msg == WM_KEYDOWN && (wp.0 as u16 == VK_RETURN.0 || wp.0 as u16 == VK_ESCAPE.0) {
+            if let Ok(parent) = GetParent(hwnd) {
+                let _ = PostMessageW(Some(parent), WM_PROMPT_KEY, wp, LPARAM(0));
+            }
+            return LRESULT(0);
+        }
+        if msg == WM_CHAR && matches!(wp.0, 0x0D | 0x1B) {
+            return LRESULT(0);
+        }
+        if msg == WM_CHAR && wp.0 == 0x01 {
+            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            return LRESULT(0);
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
+    }
+}
+
+impl Handler for PopupWin {
+    fn paint(&mut self, ui: &Ui, p: &mut Painter) {
+        let (w, h) = ui.size();
+        match &self.body {
+            Body::Menu {
+                items, round_top, ..
+            } => {
+                let items = items.clone();
+                self.paint_menu(p, &items, w, h, *round_top);
+            }
+            Body::UpNext(u) => {
+                let u = u.clone();
+                self.paint_up_next(p, &u, w, h, ui.scale());
+            }
+            Body::Prompt(pb) => {
+                let pb = pb.clone();
+                self.paint_prompt(p, &pb, w, h);
+            }
+        }
+    }
+
+    fn hit_test(&mut self, _ui: &Ui, _x: f32, _y: f32) -> Option<Hit> {
+        Some(Hit::Client)
+    }
+
+    fn mouse(&mut self, ui: &mut Ui, m: MouseEvent) -> bool {
+        if let Body::Prompt(_) = &self.body {
+            let (w, _) = ui.size();
+            let btns = self.prompt_buttons(w);
+            return match m {
+                MouseEvent::Move(x, y) => {
+                    let h = btns.iter().position(|b| b.contains(x, y));
+                    if h != self.btn_hover {
+                        self.btn_hover = h;
+                        ui.invalidate();
+                    }
+                    false
+                }
+                MouseEvent::Down(x, y) => {
+                    self.press = btns.iter().position(|b| b.contains(x, y)).map(|i| (i, y));
+                    ui.invalidate();
+                    true
+                }
+                MouseEvent::Up(x, y) => {
+                    if let Some((i, _)) = self.press.take() {
+                        if btns[i].contains(x, y) {
+                            self.commit(i == 0);
+                        }
+                    }
+                    ui.invalidate();
+                    false
+                }
+                MouseEvent::Leave => {
+                    self.btn_hover = None;
+                    ui.invalidate();
+                    false
+                }
+                MouseEvent::Double(..) => false,
+            };
+        }
+        match m {
+            MouseEvent::Move(x, y) => {
+                if let (Some((from, y0)), Body::UpNext(u)) = (self.press, &self.body) {
+                    if (y - y0).abs() > 4.0 || self.drag_to.is_some() {
+                        let n = u.data.rows.len().min(UQ_ROWS);
+                        let at = (((y - PAD - 22.0) / 24.0) + 0.5)
+                            .floor()
+                            .clamp(0.0, n as f32) as usize;
+                        let _ = from;
+                        if self.drag_to != Some(at) {
+                            self.drag_to = Some(at);
+                            ui.invalidate();
+                        }
+                        return true;
+                    }
+                }
+                let h = self.index_at(ui, x, y);
+                let over_x = h.is_some_and(|i| {
+                    let b = match &self.body {
+                        Body::UpNext(_) => self.remove_box(ui, i),
+                        _ => {
+                            let (w, _) = ui.size();
+                            let t = self.item_rects().get(i).map_or(0.0, |r| r.0);
+                            self.remove_box_menu(w, t)
+                        }
+                    };
+                    b.inflate(1.0, 1.0).contains(x, y)
+                });
+                if h != self.hover || over_x != self.over_x {
+                    let changed = h != self.hover;
+                    self.hover = h;
+                    self.over_x = over_x;
+                    ui.invalidate();
+                    if changed && h.is_some() {
+                        self.hover_changed(ui);
+                    }
+                }
+                false
+            }
+            MouseEvent::Leave => {
+                // Keep the hover on an entry whose submenu is open.
+                let keep = self
+                    .hover
+                    .and_then(|i| self.entry(i))
+                    .is_some_and(|e| matches!(e.act, Act::Sub(_)));
+                if !keep && self.hover.take().is_some() {
+                    ui.invalidate();
+                }
+                self.over_x = false;
+                false
+            }
+            MouseEvent::Down(x, y) => {
+                if let Some(i) = self.index_at(ui, x, y) {
+                    self.press = Some((i, y));
+                }
+                true
+            }
+            MouseEvent::Double(x, y) => {
+                if let (Body::UpNext(_), Some(i)) = (&self.body, self.index_at(ui, x, y)) {
+                    self.press = None;
+                    self.activate(ui, i);
+                }
+                true
+            }
+            MouseEvent::Up(x, y) => {
+                let press = self.press.take();
+                if let Some(to) = self.drag_to.take() {
+                    if let Some((from, _)) = press {
+                        let to = if to > from { to - 1 } else { to };
+                        if to != from {
+                            self.sh.cmd(Command::UpNextMove(from, to));
+                        }
+                    }
+                    ui.invalidate();
+                    return false;
+                }
+                let Some(i) = self.index_at(ui, x, y) else {
+                    return false;
+                };
+                if press.map(|p| p.0) != Some(i) {
+                    return false;
+                }
+                if self.over_x {
+                    match &self.body {
+                        Body::UpNext(_) => self.sh.cmd(Command::UpNextRemove(i)),
+                        _ => {
+                            if let Some(c) = self.entry(i).and_then(|e| e.remove.clone()) {
+                                self.sh.cmd(c);
+                            }
+                        }
+                    }
+                    return false;
+                }
+                if let Body::Menu { .. } = &self.body {
+                    self.activate(ui, i);
+                }
+                false
+            }
+        }
+    }
+
+    fn message(&mut self, ui: &mut Ui, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        let prompt = matches!(self.body, Body::Prompt(_));
+        match msg {
+            WM_MOUSEACTIVATE if !prompt => Some(LRESULT(MA_NOACTIVATE as isize)),
+            WM_ACTIVATE if !prompt => {
+                // A click activated the menu (focus): closing it is up to
+                // the window that takes over, unless that is not ours.
+                let to = HWND(lp.0 as _);
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE
+                    && !self.sh.is_popup(to)
+                    && self.sh.owner_hwnd(self.owner) != Some(to)
+                {
+                    self.sh.send(Do::Close(0));
+                }
+                None
+            }
+            WM_ACTIVATE if prompt => {
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                    // Clicked away: cancel (after this message).
+                    if !self.done {
+                        self.done = true;
+                        self.sh.send(Do::Close(0));
+                    }
+                }
+                None
+            }
+            WM_RBUTTONUP if self.req == PopupReq::Picker => {
+                // Right click on a playlist: its menu (Rename, Delete …).
+                let s = ui.scale();
+                let (x, y) = (
+                    (lp.0 & 0xFFFF) as i16 as f32 / s,
+                    ((lp.0 >> 16) & 0xFFFF) as i16 as f32 / s,
+                );
+                let id = self.index_at(ui, x, y).and_then(|i| match self.entry(i) {
+                    Some(Entry {
+                        act: Act::Cmd(Command::ShowPlaylist(id)),
+                        ..
+                    }) => Some(*id),
+                    _ => None,
+                });
+                if let Some(id) = id {
+                    let mut wr = RECT::default();
+                    // SAFETY: reads our own window's rectangle.
+                    unsafe {
+                        let _ = GetWindowRect(ui.hwnd(), &mut wr);
+                    }
+                    let anchor = Anchor {
+                        screen: Some((
+                            wr.left + (x * s).round() as i32,
+                            wr.top + (y * s).round() as i32,
+                        )),
+                        ..Anchor::at(self.owner, 0.0, 0.0)
+                    };
+                    self.sh
+                        .send(Do::Open(PopupReq::PlaylistMenu(id), anchor, self.level + 1));
+                }
+                Some(LRESULT(0))
+            }
+            WM_PROMPT_KEY => {
+                self.commit(wp.0 as u16 == VK_RETURN.0);
+                Some(LRESULT(0))
+            }
+            WM_CTLCOLOREDIT => {
+                let theme = ui.theme();
+                self.edit.as_mut()?.ctl_color(wp, lp, &theme)
+            }
+            _ => None,
+        }
+    }
+
+    fn key(&mut self, ui: &mut Ui, k: Key) -> bool {
+        if matches!(self.body, Body::Prompt(_)) {
+            if k.vk == VK_RETURN.0 || k.vk == VK_ESCAPE.0 {
+                self.commit(k.vk == VK_RETURN.0);
+                return true;
+            }
+            return false;
+        }
+        PopupWin::key(self, ui, k)
+    }
+
+    fn close(&mut self, _ui: &mut Ui) -> bool {
+        true
+    }
+}

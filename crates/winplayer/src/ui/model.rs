@@ -359,6 +359,10 @@ pub struct SettingsState {
     pub resume: bool,
     /// UI language.
     pub language: Language,
+    /// Theme choice (`theme=` in settings.ini). The screens apply it when
+    /// it changes; the skin button and the menu report changes back with
+    /// [`Command::ThemeChanged`].
+    pub theme: wp_ui::theme::Mode,
 }
 
 /// Rows of the list on screen (indices into [`ListData::rows`]).

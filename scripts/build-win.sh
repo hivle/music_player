@@ -6,4 +6,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release --target x86_64-pc-windows-gnu -p winplayer
-ls -la target/x86_64-pc-windows-gnu/release/WinPlayer.exe
+ls -la "${CARGO_TARGET_DIR:-target}/x86_64-pc-windows-gnu/release/WinPlayer.exe"

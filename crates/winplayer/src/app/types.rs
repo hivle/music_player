@@ -272,15 +272,18 @@ impl Language {
     }
 }
 
-/// Something that changed. Delivered on the UI thread, after the change, by
-/// [`AppHandle::dispatch`](crate::app::AppHandle::dispatch) (posted as
-/// `WM_APP_EVENTS`, so never inside the call that caused it). Read the new
-/// state from the [`App`](crate::app::App).
+/// Something that changed. Queued by the [`App`](crate::app::App) and
+/// handed out by [`App::take_events`](crate::app::App::take_events) after a
+/// [`Wake::Events`](crate::app::Wake::Events) (on Windows the sink window
+/// does this on `WM_APP_EVENTS` and calls the subscribers), so never inside
+/// the call that caused it. Consecutive duplicates are merged. Read the new
+/// state from the `App`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppEvent {
     /// The now-playing track changed, or its tags were read. Lyrics follow
-    /// with [`LyricsChanged`](Self::LyricsChanged); its cover is requested
-    /// from the cover cache by the UI.
+    /// with [`LyricsChanged`](Self::LyricsChanged) once loaded (meanwhile
+    /// [`App::lyrics_loading`](crate::app::App::lyrics_loading) is true);
+    /// the UI asks the cover cache for its cover.
     TrackChanged,
     /// Playing / paused / stopped (also sent after a seek while paused).
     PlayState(PlayState),
@@ -321,6 +324,9 @@ pub enum AppEvent {
     ModesChanged(PlayModes),
     /// A tab's search text changed.
     SearchChanged(Tab),
+    /// Navigation state changed ([`App::nav`](crate::app::App::nav): tab,
+    /// album page, shown playlist, Lyrics view, mini mode).
+    NavChanged,
     /// Music folders, close-to-tray, resume or language changed.
     SettingsChanged,
     /// A track could not be played (it is marked unplayable and skipped).
@@ -402,5 +408,57 @@ impl Command {
     /// The command with this [`code`](Self::code).
     pub fn from_code(code: usize) -> Option<Command> {
         Command::ALL.get(code).copied()
+    }
+}
+
+/// Navigation state of the main window: which list is on screen. Kept by
+/// the controller so search text, "Back to <tab>" and the shown playlist
+/// survive view changes ([`AppEvent::NavChanged`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nav {
+    /// The selected tab.
+    pub tab: Tab,
+    /// Albums tab: the opened album page ([`wp_core::library::Album::key`]).
+    pub album: Option<String>,
+    /// The playlist shown on the Playlist tab.
+    pub playlist: Option<PlaylistId>,
+    /// The Lyrics view is open (it covers the tabs; "Back to `tab`").
+    pub lyrics: bool,
+    /// Mini mode.
+    pub mini: bool,
+}
+
+impl Default for Nav {
+    fn default() -> Self {
+        Nav {
+            tab: Tab::Albums,
+            album: None,
+            playlist: None,
+            lyrics: false,
+            mini: false,
+        }
+    }
+}
+
+/// The file dialogs, each remembering its last folder in
+/// `shell.last_dir.<kind>` (the C++ keys).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DialogKind {
+    /// Open music files (`audio`).
+    Audio,
+    /// Pick a music folder (`folder`; remembers the folder's parent).
+    Folder,
+    /// Import / export a playlist (`playlist`).
+    Playlist,
+}
+
+impl DialogKind {
+    /// The settings key.
+    pub fn key(self) -> &'static str {
+        match self {
+            DialogKind::Audio => "shell.last_dir.audio",
+            DialogKind::Folder => "shell.last_dir.folder",
+            DialogKind::Playlist => "shell.last_dir.playlist",
+        }
     }
 }

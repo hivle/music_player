@@ -698,8 +698,12 @@ dependencies = [
 name = "winplayer"
 version = "2.0.0"
 dependencies = [
+ "encoding_rs",
+ "windows",
+ "windows-core",
  "wp-audio",
  "wp-core",
+ "wp-ui",
 ]
 
 [[package]]

@@ -408,7 +408,11 @@ pub struct Ui {
     tip_widget: Option<WidgetId>,
     tip_visible: bool,
     anim_requested: bool,
+    /// Period the handler asked for ([`Ui::tick_after`]); 0 = frame rate.
+    anim_ms: u32,
     timer_on: bool,
+    /// Period of the running animation timer.
+    timer_ms: u32,
     probe_on: bool,
     last_tick: i64,
     theme: Theme,
@@ -432,7 +436,9 @@ impl Ui {
             tip_widget: None,
             tip_visible: false,
             anim_requested: false,
+            anim_ms: 0,
             timer_on: false,
+            timer_ms: 0,
             probe_on: false,
             last_tick: 0,
             theme: theme::current(),
@@ -506,6 +512,21 @@ impl Ui {
                 self.cancel_press();
             }
         }
+        self.update_animation();
+        Some(r)
+    }
+
+    /// Like [`Ui::update`] but repaints nothing: for a change whose
+    /// visible area the caller knows to be smaller than the widget (call
+    /// [`Ui::invalidate_rect`] with it). The widget's rectangle, visibility
+    /// and enabled state must not change.
+    pub fn update_quiet<W: Widget, R>(
+        &mut self,
+        id: WidgetId,
+        f: impl FnOnce(&mut W) -> R,
+    ) -> Option<R> {
+        let w = self.widgets.get_mut(id.0 as usize)?;
+        let r = f(w.as_any_mut().downcast_mut()?);
         self.update_animation();
         Some(r)
     }
@@ -703,6 +724,20 @@ impl Ui {
     /// [`Ui::stop_animation`].
     pub fn start_animation(&mut self) {
         self.anim_requested = true;
+        self.anim_ms = 0;
+        self.update_animation();
+    }
+
+    /// Requests one [`Handler::tick`] in about `ms` milliseconds (10..=1000)
+    /// instead of at the frame rate: for content that changes at known
+    /// times (a clock), so an idle-looking window wakes only when something
+    /// will change. Ticks repeat at that period until the next call to
+    /// `tick_after`, [`Ui::start_animation`] or [`Ui::stop_animation`]; like
+    /// animation ticks they pause while the window is hidden, minimised or
+    /// cloaked. A widget that wants ticks gets the frame rate.
+    pub fn tick_after(&mut self, ms: u32) {
+        self.anim_requested = true;
+        self.anim_ms = ms.clamp(10, 1000);
         self.update_animation();
     }
 
@@ -749,24 +784,32 @@ impl Ui {
         if self.hwnd.is_invalid() {
             return;
         }
-        let want = self.anim_requested
-            || self
-                .widgets
-                .iter()
-                .any(|w| w.base().visible && w.wants_tick());
+        let widget_ticks = self
+            .widgets
+            .iter()
+            .any(|w| w.base().visible && w.wants_tick());
+        let want = self.anim_requested || widget_ticks;
         let vis = want && self.is_really_visible();
-        if vis != self.timer_on {
-            if vis {
-                set_coalescable_timer(self.hwnd, TIMER_ANIM, 33, 10);
+        let ms = if self.anim_ms == 0 || widget_ticks {
+            33
+        } else {
+            self.anim_ms
+        };
+        if vis && (!self.timer_on || ms != self.timer_ms) {
+            // SetTimer on a running id restarts its countdown.
+            set_coalescable_timer(self.hwnd, TIMER_ANIM, ms, (ms / 8).clamp(10, 32));
+            if !self.timer_on {
                 self.last_tick = perf_counter();
-            } else {
-                // SAFETY: plain call on our own window.
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd), TIMER_ANIM);
-                }
             }
-            self.timer_on = vis;
+            self.timer_ms = ms;
         }
+        if !vis && self.timer_on {
+            // SAFETY: plain call on our own window.
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_ANIM);
+            }
+        }
+        self.timer_on = vis;
         // Cloaked windows get no message when uncloaked: probe slowly instead.
         // SAFETY: queries on our own window.
         let probe = want
@@ -1634,14 +1677,76 @@ pub fn quit(code: i32) {
 /// Runs the message loop until `WM_QUIT`; returns its exit code.
 pub fn run() -> i32 {
     let mut msg = MSG::default();
+    let tracing = trace::on();
     // SAFETY: standard message loop with a local MSG.
     unsafe {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if tracing {
+                trace::record(msg.message, msg.wParam.0 as u32);
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
+    trace::dump();
     msg.wParam.0 as i32
+}
+
+/// Opt-in wake-up trace for efficiency checks: with `WP_TRACE=<file>` every
+/// message the UI thread wakes for, and every frame painted (`PAINT_DONE`,
+/// with its area in device pixels), is recorded in memory with a
+/// millisecond time stamp and written as text when the loop ends. Off
+/// (one bool test per message) otherwise.
+pub mod trace {
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    /// Pseudo message id of a finished frame; the value is its area (px²).
+    pub const PAINT_DONE: u32 = 0x1_0000;
+
+    struct Trace {
+        path: String,
+        t0: Instant,
+        events: Vec<(u32, u32, u32)>,
+    }
+
+    thread_local! {
+        static T: RefCell<Option<Trace>> = RefCell::new(std::env::var("WP_TRACE").ok().filter(|p| !p.is_empty()).map(|path| Trace {
+            path,
+            t0: Instant::now(),
+            events: Vec::with_capacity(1 << 16),
+        }));
+    }
+
+    /// Whether tracing is on.
+    pub fn on() -> bool {
+        T.with(|t| t.borrow().is_some())
+    }
+
+    /// Records one event (message id, value).
+    pub fn record(msg: u32, value: u32) {
+        T.with(|t| {
+            if let Some(t) = t.borrow_mut().as_mut() {
+                if t.events.len() < 4_000_000 {
+                    let ms = t.t0.elapsed().as_millis() as u32;
+                    t.events.push((ms, msg, value));
+                }
+            }
+        });
+    }
+
+    /// Writes the trace (`ms msg value` per line).
+    pub fn dump() {
+        T.with(|t| {
+            if let Some(t) = t.borrow_mut().take() {
+                let mut out = String::with_capacity(t.events.len() * 16);
+                for (ms, m, v) in &t.events {
+                    out.push_str(&format!("{ms} {m:#x} {v}\n"));
+                }
+                let _ = std::fs::write(&t.path, out);
+            }
+        });
+    }
 }
 
 fn dispatch_events(st: &mut State) {
@@ -1769,6 +1874,10 @@ fn ensure_target(st: &mut State) -> bool {
 
 fn on_paint(st: &mut State) {
     let hwnd = st.ui.hwnd;
+    // Two small changes far apart (the seek knob and a lyric sweep) would
+    // otherwise repaint the whole box around both: paint the parts.
+    let mut parts = [RECT::default(); MAX_PARTS];
+    let nparts = update_parts(hwnd, &mut parts);
     let mut ps = PAINTSTRUCT::default();
     // SAFETY: BeginPaint/EndPaint pair on our own window.
     unsafe { BeginPaint(hwnd, &mut ps) };
@@ -1785,15 +1894,26 @@ fn on_paint(st: &mut State) {
             || (u.left <= 0 && u.top <= 0 && u.right >= cr.right && u.bottom >= cr.bottom);
         let s = st.ui.scale();
         let (w, h) = st.ui.size;
-        let clip = if full {
-            Rect::new(0.0, 0.0, w, h)
-        } else {
+        let dip = |r: &RECT| {
             Rect::new(
-                u.left as f32 / s,
-                u.top as f32 / s,
-                u.right as f32 / s,
-                u.bottom as f32 / s,
+                r.left as f32 / s,
+                r.top as f32 / s,
+                r.right as f32 / s,
+                r.bottom as f32 / s,
             )
+        };
+        let mut clips = [Rect::default(); MAX_PARTS];
+        let n = if full {
+            clips[0] = Rect::new(0.0, 0.0, w, h);
+            1
+        } else if nparts > 1 {
+            for (c, r) in clips.iter_mut().zip(&parts[..nparts]) {
+                *c = dip(r);
+            }
+            nparts
+        } else {
+            clips[0] = dip(&u);
+            1
         };
         st.ui.theme = theme::current();
         let theme = st.ui.theme;
@@ -1806,42 +1926,46 @@ fn on_paint(st: &mut State) {
             unsafe {
                 base.BeginDraw();
                 base.SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
-                if !full {
-                    base.PushAxisAlignedClip(
-                        &D2D_RECT_F {
-                            left: clip.l,
-                            top: clip.t,
-                            right: clip.r,
-                            bottom: clip.b,
-                        },
-                        D2D1_ANTIALIAS_MODE_ALIASED,
-                    );
-                }
-                let bg = theme.c(C::ListBg);
-                base.Clear(Some(&D2D1_COLOR_F {
-                    r: bg.r,
-                    g: bg.g,
-                    b: bg.b,
-                    a: 1.0,
-                }));
             }
-            {
-                let mut p = Painter::new(&base, &mut st.gfx.canvas, theme, clip);
-                st.handler.paint(&st.ui, &mut p);
-                for wdg in &st.ui.widgets {
-                    if wdg.base().visible && wdg.paint_bounds().intersects(&clip) {
-                        wdg.paint(&mut p);
+            let bg = theme.c(C::ListBg);
+            for clip in &clips[..n] {
+                // SAFETY: balanced clip push / pop inside the frame.
+                unsafe {
+                    if !full {
+                        base.PushAxisAlignedClip(
+                            &D2D_RECT_F {
+                                left: clip.l,
+                                top: clip.t,
+                                right: clip.r,
+                                bottom: clip.b,
+                            },
+                            D2D1_ANTIALIAS_MODE_ALIASED,
+                        );
                     }
+                    base.Clear(Some(&D2D1_COLOR_F {
+                        r: bg.r,
+                        g: bg.g,
+                        b: bg.b,
+                        a: 1.0,
+                    }));
                 }
-                st.handler.paint_over(&st.ui, &mut p);
+                {
+                    let mut p = Painter::new(&base, &mut st.gfx.canvas, theme, *clip);
+                    st.handler.paint(&st.ui, &mut p);
+                    for wdg in &st.ui.widgets {
+                        if wdg.base().visible && wdg.paint_bounds().intersects(clip) {
+                            wdg.paint(&mut p);
+                        }
+                    }
+                    st.handler.paint_over(&st.ui, &mut p);
+                }
+                if !full {
+                    // SAFETY: pops the clip pushed above.
+                    unsafe { base.PopAxisAlignedClip() };
+                }
             }
             // SAFETY: closes the frame opened above.
-            let hr = unsafe {
-                if !full {
-                    base.PopAxisAlignedClip();
-                }
-                base.EndDraw(None, None)
-            };
+            let hr = unsafe { base.EndDraw(None, None) };
             match hr {
                 Err(e) if e.code() == D2DERR_RECREATE_TARGET => {
                     st.gfx.rt = None;
@@ -1851,11 +1975,64 @@ fn on_paint(st: &mut State) {
                 }
                 _ => st.gfx.full_paint = false,
             }
+            if trace::on() {
+                let area: f32 = clips[..n].iter().map(|c| c.w() * c.h() * s * s).sum();
+                trace::record(trace::PAINT_DONE, area as u32);
+            }
         }
     }
     // SAFETY: ends the paint begun above.
     unsafe {
         let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+/// Most separately painted parts of one frame.
+const MAX_PARTS: usize = 4;
+
+/// The update region as up to [`MAX_PARTS`] rectangles (device pixels), if
+/// painting them one by one saves at least half of its bounding box;
+/// otherwise 0 (paint the bounding box). No allocation.
+fn update_parts(hwnd: HWND, out: &mut [RECT; MAX_PARTS]) -> usize {
+    // RGNDATAHEADER (32 bytes) + 16 RECTs, 4-byte aligned.
+    let mut buf = [0u32; (32 + 16 * 16) / 4];
+    // SAFETY: a temporary region we own; GetRegionData writes at most the
+    // size we pass into our local buffer, and we read the header and the
+    // rectangles it reports from that buffer only.
+    unsafe {
+        let rgn = CreateRectRgn(0, 0, 0, 0);
+        if rgn.is_invalid() {
+            return 0;
+        }
+        let kind = GetUpdateRgn(hwnd, rgn, false);
+        let mut n = 0;
+        if kind == COMPLEXREGION {
+            let got = GetRegionData(
+                rgn,
+                std::mem::size_of_val(&buf) as u32,
+                Some(buf.as_mut_ptr().cast::<RGNDATA>()),
+            );
+            if got > 0 {
+                let hdr = &*buf.as_ptr().cast::<RGNDATAHEADER>();
+                let count = hdr.nCount as usize;
+                let rects = std::slice::from_raw_parts(
+                    buf.as_ptr()
+                        .cast::<u8>()
+                        .add(hdr.dwSize as usize)
+                        .cast::<RECT>(),
+                    count.min(16),
+                );
+                let b = hdr.rcBound;
+                let area = |r: &RECT| i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
+                let sum: i64 = rects.iter().map(area).sum();
+                if (2..=MAX_PARTS).contains(&count) && sum * 2 <= area(&b) {
+                    out[..count].copy_from_slice(rects);
+                    n = count;
+                }
+            }
+        }
+        let _ = DeleteObject(rgn.into());
+        n
     }
 }
 

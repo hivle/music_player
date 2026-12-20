@@ -102,7 +102,8 @@ impl Queue {
         if !user && modes.repeat == Repeat::One {
             return self.list.advance(PlayMode::RepeatOne, false);
         }
-        if let Some(id) = self.valid_priority().next() {
+        let first = self.valid_priority().next();
+        if let Some(id) = first {
             self.set_current(id);
             return Some(id);
         }
@@ -175,7 +176,10 @@ impl Queue {
     /// Up to `limit` upcoming tracks (see [`UpNext`]).
     pub fn up_next(&self, modes: PlayModes, limit: usize) -> UpNext {
         let (ids, total) = self.up_next_ids(modes, limit);
-        let rows: Vec<usize> = ids.iter().filter_map(|&id| self.list.index_of(id)).collect();
+        let rows: Vec<usize> = ids
+            .iter()
+            .filter_map(|&id| self.list.index_of(id))
+            .collect();
         UpNext {
             more: total.saturating_sub(rows.len()),
             rows,
@@ -265,7 +269,11 @@ impl Queue {
         // sit right after the current row anyway, so the physical order
         // already plays them first.
         let old: Vec<u64> = self.valid_priority().collect();
-        self.priority = ids.iter().copied().take_while(|i| old.contains(i)).collect();
+        self.priority = ids
+            .iter()
+            .copied()
+            .take_while(|i| old.contains(i))
+            .collect();
         true
     }
 

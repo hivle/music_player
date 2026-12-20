@@ -214,12 +214,21 @@ const SONGS_AZ: [(usize, usize); 34] = [
 ];
 
 /// History of the mockup: (day label en, zh, [(album, track, time)]).
-type Day = (&'static str, &'static str, &'static [(usize, usize, &'static str)]);
+type Day = (
+    &'static str,
+    &'static str,
+    &'static [(usize, usize, &'static str)],
+);
 const HISTORY: [Day; 3] = [
     (
         "Today",
         "今天",
-        &[(0, 1, "21:40"), (0, 0, "21:36"), (5, 0, "21:33"), (6, 0, "21:28")],
+        &[
+            (0, 1, "21:40"),
+            (0, 0, "21:36"),
+            (5, 0, "21:33"),
+            (6, 0, "21:28"),
+        ],
     ),
     (
         "Yesterday",
@@ -381,6 +390,7 @@ impl FakeModel {
                 close_to_tray: false,
                 resume: true,
                 language: Language::Auto,
+                theme: wp_ui::theme::Mode::FollowWindows,
             },
             frozen: true,
             started: None,
@@ -779,7 +789,9 @@ impl ViewModel for FakeModel {
     }
 
     fn cover(&self, id: CoverId, px: u32) -> Option<Rc<CoverImage>> {
-        let album = (id.0 as usize).checked_sub(1).filter(|&a| a < ALBUMS.len())?;
+        let album = (id.0 as usize)
+            .checked_sub(1)
+            .filter(|&a| a < ALBUMS.len())?;
         let px = px.clamp(8, 256);
         let key = (id, px);
         if let Some(c) = self.covers.borrow().get(&key) {
@@ -908,7 +920,11 @@ impl ViewModel for FakeModel {
                     return;
                 }
                 let (_, map) = self.build();
-                let gone: Vec<Song> = r.rows.iter().filter_map(|&i| map.get(i).copied().flatten()).collect();
+                let gone: Vec<Song> = r
+                    .rows
+                    .iter()
+                    .filter_map(|&i| map.get(i).copied().flatten())
+                    .collect();
                 match self.view.tab {
                     Tab::Playlist => {
                         let id = self.view.playlist;
@@ -931,7 +947,11 @@ impl ViewModel for FakeModel {
                     return;
                 }
                 let (_, map) = self.build();
-                let moving: Vec<Song> = r.rows.iter().filter_map(|&i| map.get(i).copied().flatten()).collect();
+                let moving: Vec<Song> = r
+                    .rows
+                    .iter()
+                    .filter_map(|&i| map.get(i).copied().flatten())
+                    .collect();
                 // the first song at or after `to` that is not moving
                 let anchor = map
                     .iter()
@@ -991,7 +1011,9 @@ impl ViewModel for FakeModel {
                         let a = &ALBUMS[s.0];
                         match key {
                             SortKey::Title => (a.tracks[s.1].0.to_lowercase(), String::new(), 0),
-                            SortKey::Artist => (artist_of(s).to_lowercase(), a.title.to_lowercase(), s.1),
+                            SortKey::Artist => {
+                                (artist_of(s).to_lowercase(), a.title.to_lowercase(), s.1)
+                            }
                             SortKey::Album => (a.title.to_lowercase(), String::new(), s.1),
                         }
                     });
@@ -999,21 +1021,30 @@ impl ViewModel for FakeModel {
                 self.invalidate_list();
             }
             Command::UpNextPlay(n) => {
-                if let Some(i) = self.playing.and_then(|c| self.queue.iter().position(|s| *s == c)) {
+                if let Some(i) = self
+                    .playing
+                    .and_then(|c| self.queue.iter().position(|s| *s == c))
+                {
                     if let Some(&s) = self.queue.get(i + 1 + n) {
                         self.play_song(s);
                     }
                 }
             }
             Command::UpNextRemove(n) => {
-                if let Some(i) = self.playing.and_then(|c| self.queue.iter().position(|s| *s == c)) {
+                if let Some(i) = self
+                    .playing
+                    .and_then(|c| self.queue.iter().position(|s| *s == c))
+                {
                     if i + 1 + n < self.queue.len() {
                         self.queue.remove(i + 1 + n);
                     }
                 }
             }
             Command::UpNextMove(from, to) => {
-                if let Some(i) = self.playing.and_then(|c| self.queue.iter().position(|s| *s == c)) {
+                if let Some(i) = self
+                    .playing
+                    .and_then(|c| self.queue.iter().position(|s| *s == c))
+                {
                     let (f, t) = (i + 1 + from, i + 1 + to);
                     if f < self.queue.len() && t < self.queue.len() {
                         let s = self.queue.remove(f);
@@ -1030,6 +1061,7 @@ impl ViewModel for FakeModel {
             Command::SetLanguage(l) => self.settings.language = l,
             Command::SetCloseToTray(on) => self.settings.close_to_tray = on,
             Command::SetResume(on) => self.settings.resume = on,
+            Command::ThemeChanged(m) => self.settings.theme = m,
             // Dialogs, Explorer, files, theme saving and closing are the app's.
             Command::ImportPlaylist
             | Command::ExportPlaylist(_)
@@ -1037,7 +1069,6 @@ impl ViewModel for FakeModel {
             | Command::OpenSongFolder
             | Command::ShowInFolder(_)
             | Command::OpenPaths(_)
-            | Command::ThemeChanged(_)
             | Command::About
             | Command::Minimized
             | Command::Close
@@ -1080,7 +1111,7 @@ fn motif_alpha(m: Motif, x: f32, y: f32) -> f32 {
         }
         Motif::Tri => {
             // M50 24 L78 74 L22 74 Z
-            let inside = y <= 74.0 && y >= 24.0 && {
+            let inside = (24.0..=74.0).contains(&y) && {
                 let half = (y - 24.0) / 50.0 * 28.0;
                 (x - 50.0).abs() <= half
             };
@@ -1105,7 +1136,10 @@ fn motif_alpha(m: Motif, x: f32, y: f32) -> f32 {
             }
         }
         Motif::Stripes => {
-            if rect(20.0, 30.0, 60.0, 7.0) || rect(20.0, 46.0, 60.0, 7.0) || rect(20.0, 62.0, 60.0, 7.0) {
+            if rect(20.0, 30.0, 60.0, 7.0)
+                || rect(20.0, 46.0, 60.0, 7.0)
+                || rect(20.0, 62.0, 60.0, 7.0)
+            {
                 w
             } else {
                 0.0
@@ -1224,15 +1258,27 @@ mod tests {
         let l = m.list();
         assert_eq!(l.rows.len(), 34);
         assert_eq!(l.playing, Some(31));
+        // Title, artist or album: the four songs of "Paper Lanterns".
         m.apply(Command::Search("lantern".into()));
+        assert_eq!(m.list().rows.len(), 4);
+        m.apply(Command::Search("signal".into()));
         assert_eq!(m.list().rows.len(), 1);
         m.apply(Command::SetTab(Tab::Playlist));
         let l = m.list();
-        // move "Letters Home" (row 9) before "Lantern Song" (row 6)
-        m.apply(Command::Move(Rows { list: l.id, rows: vec![9] }, 6));
+        // move "Letters Home" (row 8) before "Lantern Song" (row 5)
+        m.apply(Command::Move(
+            Rows {
+                list: l.id,
+                rows: vec![8],
+            },
+            5,
+        ));
         let l = m.list();
-        assert!(matches!(&l.rows[6], Row::Track { title, .. } if title == "Letters Home"));
-        m.apply(Command::Remove(Rows { list: l.id, rows: vec![6] }));
+        assert!(matches!(&l.rows[5], Row::Track { title, .. } if title == "Letters Home"));
+        m.apply(Command::Remove(Rows {
+            list: l.id,
+            rows: vec![5],
+        }));
         assert_eq!(m.list().rows.len(), 16);
         m.apply(Command::SetRepeat(Repeat::One));
         assert_eq!(m.player().repeat, Repeat::One);

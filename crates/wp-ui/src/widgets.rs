@@ -1625,10 +1625,12 @@ impl Lcd {
         let title_w = gfx::measure(&self.next, &Self::title_style()).0;
         // CSS: margin 0 -4px, 1px border, padding 0 4px, so the content
         // starts 1 right of the flex position and the box takes content + 2.
-        // content: label · 4 · title · 4 · ▾(7, margin 1)
-        let room = (total_l - LCD_GAP - x0 - 2.0 - label_w - 4.0 - 4.0 - 8.0).max(0.0);
+        // content: label · 4 · title · 4 · ▾(7, margin 1); a disabled LCD
+        // (nothing loaded) has no ▾.
+        let arrow = if self.base.enabled { 4.0 + 8.0 } else { 0.0 };
+        let room = (total_l - LCD_GAP - x0 - 2.0 - label_w - 4.0 - arrow).max(0.0);
         let title = title_w.min(room).min(NEXT_ROOM_MAX);
-        let content = label_w + 4.0 + title + 4.0 + 8.0;
+        let content = label_w + 4.0 + title + arrow;
         let cy = r.cy();
         (
             Rect::new(
@@ -1686,12 +1688,14 @@ impl Widget for Lcd {
             t.c(C::LcdText),
         );
         x += title_w + 4.0 + 1.0;
-        icons::draw(
-            p,
-            Icon::DropDown,
-            Rect::xywh(x, (cy - 2.0).round(), 7.0, 4.0),
-            t.c(C::LcdLabel),
-        );
+        if self.base.enabled {
+            icons::draw(
+                p,
+                Icon::DropDown,
+                Rect::xywh(x, (cy - 2.0).round(), 7.0, 4.0),
+                t.c(C::LcdLabel),
+            );
+        }
         let ts = Self::total_style();
         p.text(
             &self.total,

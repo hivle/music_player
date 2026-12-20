@@ -1,0 +1,1587 @@
+//! The main window (340 × 640, height-resizable): title bar with the caption
+//! group, header (cover, title, meta, LCD, slim lyric line), play bar, tabs
+//! or the Lyrics view bar, list toolbar, the list / Lyrics view / empty
+//! state, and the bottom strip.
+//!
+//! Coordinates: the design measures inside the 1px window border, so a
+//! mockup box (x, y) is client (x + 1, y + 1); see [`c`].
+
+use std::any::Any;
+use std::rc::Rc;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SetFocus, VK_BACK, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE,
+    VK_TAB, VK_UP,
+};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, SetWindowSubclass, HDROP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetParent, PostMessageW, SendMessageW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN, WM_NCRBUTTONDOWN,
+    WM_NCRBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
+};
+
+use wp_ui::edit::NativeEdit;
+use wp_ui::geom::Rect;
+use wp_ui::gfx::TextStyle;
+use wp_ui::icons::{self, Icon, Transport};
+use wp_ui::paint::Painter;
+use wp_ui::seg7;
+use wp_ui::skin::{self, CapKind};
+use wp_ui::theme::{self, Font, C};
+use wp_ui::widgets::*;
+use wp_ui::window::{
+    self, Cx, Event, EventKind, Handler, Hit, Key, Ui, Widget, WidgetBase, WidgetId,
+};
+
+use super::draw::{self, Frame};
+use super::list::{List, ListOut};
+use super::lyrics::{Content, LyricsView};
+use super::model::*;
+use super::popup::{Anchor, Kind, PopupReq};
+use super::screens::{Demo, Do, Owner, Shared, Snap};
+use super::text::{self, tr};
+
+/// Client rectangle of a mockup box (the mockup measures inside the border).
+pub(super) fn c(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::xywh(x + 1.0, y + 1.0, w, h)
+}
+
+const EDIT_ID: u16 = 1001;
+/// `EM_SETSEL` (Win32 UI Controls).
+const EM_SETSEL: u32 = 0x00B1;
+const WM_EDIT_KEY: u32 = WM_APP + 0x41;
+const TIMER_EDIT: usize = window::USER_TIMER_BASE + 1;
+
+/// Top of the list (client) and of the Lyrics view.
+const LIST_TOP: f32 = 247.0;
+const LYRICS_TOP: f32 = 225.0;
+
+/// An invisible clickable area (the header cover). Emits `Clicked`.
+pub(super) struct Hotspot {
+    pub base: WidgetBase,
+}
+
+impl Widget for Hotspot {
+    fn base(&self) -> &WidgetBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut WidgetBase {
+        &mut self.base
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn paint(&self, _p: &mut Painter) {}
+    fn mouse_up(&mut self, cx: &mut Cx, _x: f32, _y: f32, inside: bool) {
+        if inside {
+            cx.emit(EventKind::Clicked);
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Ids {
+    caption: Option<WidgetId>,
+    cover: Option<WidgetId>,
+    lcd: Option<WidgetId>,
+    lline: Option<WidgetId>,
+    seek: Option<WidgetId>,
+    speaker: Option<WidgetId>,
+    volume: Option<WidgetId>,
+    prev: Option<WidgetId>,
+    play: Option<WidgetId>,
+    next: Option<WidgetId>,
+    shuffle: Option<WidgetId>,
+    repeat: Option<WidgetId>,
+    lyrics_btn: Option<WidgetId>,
+    tabs: Option<WidgetId>,
+    back: Option<WidgetId>,
+    picker: Option<WidgetId>,
+    album_back: Option<WidgetId>,
+    search: Option<WidgetId>,
+    list: Option<WidgetId>,
+    lyrics: Option<WidgetId>,
+    open_folder: Option<WidgetId>,
+    empty_add: Option<WidgetId>,
+    add: Option<WidgetId>,
+}
+
+/// The main window's handler.
+pub(super) struct MainWin {
+    sh: Rc<Shared>,
+    built: bool,
+    ids: Ids,
+    snap: Option<Rc<Snap>>,
+    edit: Option<NativeEdit>,
+    /// Seek knob held: the LCD shows this time.
+    seek_drag: Option<f64>,
+    /// Last whole second shown in the LCD.
+    shown_secs: i64,
+    /// Current height (DIPs).
+    h: f32,
+    /// What the slim lyric line shows (lyrics identity, line, sung step),
+    /// so a tick that changes nothing allocates nothing.
+    lline_key: Option<(usize, usize, u32)>,
+}
+
+fn caption_items() -> Vec<CapItem> {
+    let item = |kind, w, tip: String| CapItem {
+        kind,
+        w,
+        tooltip: tip,
+    };
+    vec![
+        item(CapKind::Skin, 26.0, theme::skin_tooltip()),
+        item(CapKind::Settings, 34.0, tr("Settings", "设置").into()),
+        item(CapKind::Mini, 26.0, tr("Mini mode", "迷你模式").into()),
+        item(CapKind::Minimize, 26.0, tr("Minimise", "最小化").into()),
+        item(CapKind::Close, 38.0, tr("Close", "关闭").into()),
+    ]
+}
+
+fn tab_label(t: Tab) -> &'static str {
+    match t {
+        Tab::Playlist => tr("Playlist", "歌单"),
+        Tab::Albums => tr("Albums", "专辑"),
+        Tab::Songs => tr("Songs", "歌曲"),
+        Tab::History => tr("History", "历史"),
+    }
+}
+
+fn repeat_tip(r: Repeat) -> &'static str {
+    match r {
+        Repeat::Off => tr("Repeat: off (click: all)", "循环：关（点击：列表循环）"),
+        Repeat::All => tr("Repeat: all (click: one song)", "循环：列表（点击：单曲）"),
+        Repeat::One => tr("Repeat: one song (click: off)", "循环：单曲（点击：关）"),
+    }
+}
+
+fn summary_text(s: Summary) -> String {
+    match s {
+        Summary::None => String::new(),
+        Summary::Songs { songs, seconds } => {
+            format!("{} · {}", text::songs(songs), text::duration(seconds))
+        }
+        Summary::Albums { albums, songs } => {
+            if text::is_chinese() {
+                format!("{} 张专辑 · {}", text::count(albums), text::songs(songs))
+            } else {
+                format!("{} albums · {}", text::count(albums), text::songs(songs))
+            }
+        }
+        Summary::Library { songs } => format!("{} · A–Z", text::songs(songs)),
+        Summary::History { plays, days } if days <= 1 => {
+            // 0 days: no play times known (a history from the C++ app).
+            let n = if text::is_chinese() {
+                format!("{} 次播放", text::count(plays))
+            } else if plays == 1 {
+                "1 play".to_owned()
+            } else {
+                format!("{} plays", text::count(plays))
+            };
+            if days == 1 {
+                format!("{n} · {}", tr("today", "今天"))
+            } else {
+                n
+            }
+        }
+        Summary::History { plays, days } => {
+            if text::is_chinese() {
+                format!("{} 次播放 · 最近 {days} 天", text::count(plays))
+            } else {
+                format!("{} plays · last {days} days", text::count(plays))
+            }
+        }
+    }
+}
+
+fn search_placeholder(s: &Snap) -> String {
+    let v = &s.view;
+    match (v.tab, &v.album) {
+        (Tab::Playlist, _) => {
+            let name = s.shown_playlist().map_or("", |p| p.name.as_str());
+            format!("{} {name}", tr("Search in", "搜索"))
+        }
+        (Tab::Albums, Some(a)) => format!("{} {a}", tr("Search in", "搜索")),
+        (Tab::Albums, None) => tr("Search albums by title or artist", "按专辑名或歌手搜索").into(),
+        (Tab::Songs, _) => tr(
+            "Search all songs by title, artist or album",
+            "按歌名、歌手或专辑搜索全部歌曲",
+        )
+        .into(),
+        (Tab::History, _) => tr("Search what you played", "搜索播放过的歌曲").into(),
+    }
+}
+
+impl MainWin {
+    pub fn new(sh: Rc<Shared>) -> MainWin {
+        MainWin {
+            sh,
+            built: false,
+            ids: Ids::default(),
+            snap: None,
+            edit: None,
+            seek_drag: None,
+            shown_secs: -1,
+            h: 640.0,
+            lline_key: None,
+        }
+    }
+
+    fn build(&mut self, ui: &mut Ui) {
+        let ids = &mut self.ids;
+        ids.caption = Some(ui.add(CaptionBar::new(331.0, 1.0, caption_items())));
+        let mut cov = Hotspot {
+            base: WidgetBase::new(c(8.0, 34.0, 64.0, 64.0)),
+        };
+        cov.base.tooltip = tr("Show full lyrics", "显示完整歌词").into();
+        ids.cover = Some(ui.add(cov));
+        ids.lcd = Some(ui.add(Lcd::new(c(80.0, 72.0, 250.0, 26.0))));
+        let mut ll = LyricLine::new(c(8.0, 104.0, 322.0, 22.0));
+        ll.base.tooltip = tr("Show full lyrics", "显示完整歌词").into();
+        ids.lline = Some(ui.add(ll));
+
+        ids.seek = Some(ui.add(SeekBar::new(c(8.0, 137.0, 228.0, 20.0))));
+        let mut spk = IconButton::new(c(252.0, 139.0, 16.0, 16.0), Icon::Speaker, C::Speaker);
+        spk.base.tooltip = tr("Mute", "静音").into();
+        ids.speaker = Some(ui.add(spk));
+        ids.volume = Some(ui.add(Slider::new(c(274.0, 139.0, 56.0, 16.0), 0.7, 11.0)));
+
+        let mut prev = RoundButton::new(c(8.0, 163.0, 24.0, 24.0), Transport::Prev, false, 10.0);
+        prev.base.tooltip = tr("Previous", "上一首").into();
+        ids.prev = Some(ui.add(prev));
+        let mut play = RoundButton::new(c(35.0, 159.0, 32.0, 32.0), Transport::Play, true, 14.0);
+        play.base.tooltip = tr("Play", "播放").into();
+        ids.play = Some(ui.add(play));
+        let mut next = RoundButton::new(c(70.0, 163.0, 24.0, 24.0), Transport::Next, false, 10.0);
+        next.base.tooltip = tr("Next", "下一首").into();
+        ids.next = Some(ui.add(next));
+
+        let mut shuffle = Button::toggle(
+            c(109.0, 163.0, 0.0, 24.0),
+            Icon::Shuffle,
+            tr("Shuffle", "随机"),
+        );
+        let mut repeat = Button::new(
+            c(0.0, 163.0, 0.0, 24.0),
+            Some(Icon::Repeat),
+            tr("Repeat", "循环"),
+        );
+        repeat.pad = (5.0, 6.0);
+        repeat.icon_box = (18.0, 16.0);
+        repeat.icon_advance = 16.0;
+        let mut lyrics =
+            Button::toggle(c(0.0, 163.0, 0.0, 24.0), Icon::Lyrics, tr("Lyrics", "歌词"));
+        lyrics.base.tooltip = tr("Full lyrics", "完整歌词").into();
+        // Fit rule (tokens playBar.controlRow.fit): icon-only Shuffle /
+        // Repeat when the labels do not fit in 322.
+        let (sw, rw, lw) = (
+            shuffle.preferred_width(),
+            repeat.preferred_width(),
+            lyrics.preferred_width(),
+        );
+        let narrow = 8.0 + 86.0 + 4.0 + 7.0 + 4.0 + sw + 4.0 + rw + 4.0 + lw > 330.0;
+        let (sw, rw) = if narrow {
+            shuffle.label.clear();
+            repeat.label.clear();
+            (28.0, 28.0)
+        } else {
+            (sw, rw)
+        };
+        shuffle.base.rect = c(109.0, 163.0, sw, 24.0);
+        repeat.base.rect = c(109.0 + sw + 4.0, 163.0, rw, 24.0);
+        lyrics.base.rect = c(330.0 - lw, 163.0, lw, 24.0);
+        ids.shuffle = Some(ui.add(shuffle));
+        ids.repeat = Some(ui.add(repeat));
+        ids.lyrics_btn = Some(ui.add(lyrics));
+
+        let tabs = Tab::ALL
+            .iter()
+            .map(|&t| {
+                let icon = match t {
+                    Tab::Playlist => Icon::Playlist,
+                    Tab::Albums => Icon::Albums,
+                    Tab::Songs => Icon::Songs,
+                    Tab::History => Icon::History,
+                };
+                (icon, tab_label(t).to_string())
+            })
+            .collect();
+        ids.tabs = Some(ui.add(Tabs::new(c(0.0, 194.0, 338.0, 24.0), tabs, 0)));
+        let back = Button::new(c(8.0, 197.0, 0.0, 24.0), Some(Icon::Back), "");
+        ids.back = Some(ui.add(back));
+
+        let mut picker = Combo::new(c(8.0, 221.0, 118.0, 22.0), "");
+        picker.base.tooltip = tr(
+            "Playlists (right-click: rename, sort, export…)",
+            "歌单（右键：重命名、排序、导出…）",
+        )
+        .into();
+        ids.picker = Some(ui.add(picker));
+        let mut ab = Button::new(
+            c(8.0, 221.0, 0.0, 22.0),
+            Some(Icon::Back),
+            tr("Albums", "专辑"),
+        );
+        ab.base.tooltip = tr("Back to all albums", "返回全部专辑").into();
+        let w = ab.preferred_width();
+        ab.base.rect = c(8.0, 221.0, w, 22.0);
+        ids.album_back = Some(ui.add(ab));
+        ids.search = Some(ui.add(SearchBox::new(c(131.0, 221.0, 199.0, 22.0), "")));
+
+        let mut list = List::new(self.sh.clone(), c(0.0, 246.0, 338.0, 368.0));
+        list.scale = ui.scale();
+        list.empty_text = tr("No matches", "没有匹配的结果").into();
+        ids.list = Some(ui.add(list));
+        ids.lyrics = Some(ui.add(LyricsView::new(c(0.0, 224.0, 338.0, 390.0))));
+
+        let mut of = Button::new(
+            c(0.0, 430.0, 0.0, 28.0),
+            Some(Icon::Folder),
+            tr("Open song folder", "打开歌曲所在文件夹"),
+        );
+        of.pad = (9.0, 12.0);
+        of.gap = 6.0;
+        ids.open_folder = Some(ui.add(of));
+        let mut ea = Button::new(
+            c(0.0, 430.0, 0.0, 28.0),
+            Some(Icon::FolderAdd),
+            tr("Add music folder…", "添加音乐文件夹…"),
+        );
+        ea.pad = (9.0, 12.0);
+        ea.gap = 6.0;
+        ea.default = true;
+        ids.empty_add = Some(ui.add(ea));
+
+        let mut add = Button::new(
+            c(5.0, 616.0, 0.0, 20.0),
+            Some(Icon::FolderAdd),
+            tr("Add music folder…", "添加音乐文件夹…"),
+        );
+        add.style = ButtonStyle::Flat;
+        add.font = TextStyle::role(Font::StatusButton).no_ellipsis();
+        add.pad = (3.0, 5.0);
+        add.gap = 5.0;
+        add.text_role = Some(C::StatusStrong);
+        add.base.tooltip = tr("Add music folder", "添加音乐文件夹").into();
+        let aw = add.preferred_width();
+        add.base.rect = c(5.0, 616.0, aw, 20.0);
+        ids.add = Some(ui.add(add));
+
+        // SAFETY: registers our own window for Explorer drops.
+        unsafe { DragAcceptFiles(ui.hwnd(), true) };
+        self.built = true;
+    }
+
+    fn list_mut<R>(&self, ui: &mut Ui, f: impl FnOnce(&mut List) -> R) -> Option<R> {
+        ui.update::<List, _>(self.ids.list?, f)
+    }
+
+    fn snap(&self) -> Rc<Snap> {
+        self.snap.clone().unwrap_or_else(|| self.sh.snap())
+    }
+
+    /// Applies a new snapshot of the model.
+    pub fn sync(&mut self, ui: &mut Ui, s: &Rc<Snap>, covers_arrived: bool) {
+        if !self.built {
+            self.build(ui);
+        }
+        let old = self.snap.replace(s.clone());
+        let ids = self.ids;
+        let v = &s.view;
+        let p = &s.player;
+        let idle = s.now.is_none();
+        let empty = v.empty_library && !v.lyrics;
+
+        // Header and LCD.
+        self.shown_secs = -1;
+        self.update_time(ui, p.position);
+        if let Some(id) = ids.lcd {
+            let next = s.up_next.rows.first().map(|r| r.title.clone());
+            let n = s.up_next.total;
+            ui.update::<Lcd, _>(id, |l| {
+                l.next = next.unwrap_or_else(|| "—".into());
+                l.total = if idle || p.duration <= 0.0 {
+                    "/ -:--".into()
+                } else {
+                    format!("/ {}", text::duration(p.duration.round() as u64))
+                };
+                l.next_tooltip = if text::is_chinese() {
+                    format!("接下来 · {n} 首")
+                } else {
+                    format!("Up next · {}", text::songs(n))
+                };
+            });
+        }
+        if let Some(id) = ids.caption {
+            // Close keeps playing in the tray when that option is on.
+            let tip = if s.settings.close_to_tray {
+                tr(
+                    "Close to the tray (keeps playing)",
+                    "关闭到托盘（继续播放）",
+                )
+            } else {
+                tr("Close", "关闭")
+            };
+            ui.update::<CaptionBar, _>(id, |cb| {
+                if let Some(it) = cb.items.last_mut() {
+                    if it.tooltip != tip {
+                        it.tooltip = tip.into();
+                    }
+                }
+            });
+        }
+        if let Some(id) = ids.lcd {
+            // Nothing loaded: NEXT is not a button (no ▾, no hover).
+            ui.set_enabled(id, !idle);
+        }
+        if let Some(id) = ids.cover {
+            ui.set_visible(id, !idle);
+        }
+        self.lline_key = None;
+        self.update_lyric_line(ui, p.position);
+
+        // Play bar.
+        if let Some(id) = ids.seek {
+            let dur = p.duration;
+            ui.update::<SeekBar, _>(id, |sb| {
+                sb.idle = idle || dur <= 0.0;
+                sb.duration = dur.max(0.0).round() as u32;
+                if dur > 0.0 {
+                    sb.set_value((p.position / dur) as f32);
+                }
+            });
+        }
+        if let Some(id) = ids.speaker {
+            ui.update::<IconButton, _>(id, |b| {
+                b.icon = if p.muted {
+                    Icon::SpeakerMuted
+                } else {
+                    Icon::Speaker
+                };
+                b.base.tooltip = if p.muted {
+                    tr("Unmute", "取消静音").into()
+                } else {
+                    tr("Mute", "静音").into()
+                };
+            });
+        }
+        if let Some(id) = ids.volume {
+            ui.update::<Slider, _>(id, |sl| {
+                sl.set_value(p.volume);
+                sl.muted = p.muted;
+                sl.base.tooltip =
+                    format!("{} {}%", tr("Volume", "音量"), (p.volume * 100.0).round());
+            });
+        }
+        for id in [ids.prev, ids.next].into_iter().flatten() {
+            ui.set_enabled(id, p.can_play);
+        }
+        if let Some(id) = ids.play {
+            let playing = p.state == PlayState::Playing;
+            ui.set_enabled(id, p.can_play);
+            ui.update::<RoundButton, _>(id, |b| {
+                b.glyph = if playing {
+                    Transport::Pause
+                } else {
+                    Transport::Play
+                };
+                b.base.tooltip = if !p.can_play {
+                    tr("Play (nothing to play yet)", "播放（还没有可播放的歌曲）").into()
+                } else if playing {
+                    tr("Pause", "暂停").into()
+                } else {
+                    tr("Play", "播放").into()
+                };
+            });
+        }
+        if let Some(id) = ids.shuffle {
+            ui.update::<Button, _>(id, |b| {
+                b.checked = p.shuffle;
+                let tip = if p.shuffle {
+                    tr("Shuffle: on (click: off)", "随机：开（点击：关）")
+                } else {
+                    tr("Shuffle: off (click: on)", "随机：关（点击：开）")
+                };
+                b.base.tooltip = if b.label.is_empty() {
+                    format!("{} ({tip})", tr("Shuffle", "随机"))
+                } else {
+                    tip.into()
+                };
+            });
+        }
+        if let Some(id) = ids.repeat {
+            ui.update::<Button, _>(id, |b| {
+                b.checked = p.repeat != Repeat::Off;
+                b.icon = Some(if p.repeat == Repeat::One {
+                    Icon::RepeatOne
+                } else {
+                    Icon::Repeat
+                });
+                b.base.tooltip = if b.label.is_empty() {
+                    format!("{} ({})", tr("Repeat", "循环"), repeat_tip(p.repeat))
+                } else {
+                    repeat_tip(p.repeat).into()
+                };
+            });
+        }
+        if let Some(id) = ids.lyrics_btn {
+            ui.update::<Button, _>(id, |b| {
+                b.checked = v.lyrics;
+                b.icon = Some(if v.lyrics {
+                    Icon::LyricsOn
+                } else {
+                    Icon::Lyrics
+                });
+            });
+        }
+
+        // Tabs / view bar.
+        if let Some(id) = ids.tabs {
+            ui.set_visible(id, !v.lyrics);
+            ui.update::<Tabs, _>(id, |t| t.selected = v.tab.index());
+        }
+        if let Some(id) = ids.back {
+            ui.set_visible(id, v.lyrics);
+            let label = format!("{} {}", tr("Back to", "返回"), tab_label(v.tab));
+            ui.update::<Button, _>(id, |b| {
+                b.label = label;
+                b.base.tooltip = format!(
+                    "{} {}",
+                    tr("Back to the tab", "返回标签页"),
+                    tab_label(v.tab)
+                );
+                let w = b.preferred_width();
+                b.base.rect = c(8.0, 197.0, w, 24.0);
+            });
+        }
+
+        // Toolbar.
+        let toolbar = !v.lyrics;
+        let picker = toolbar && v.tab == Tab::Playlist;
+        let album_page = toolbar && v.tab == Tab::Albums && v.album.is_some();
+        if let Some(id) = ids.picker {
+            ui.set_visible(id, picker);
+            ui.set_enabled(id, !v.empty_library);
+            let (name, playing) = s
+                .shown_playlist()
+                .map_or((String::new(), false), |p| (p.name.clone(), p.playing));
+            ui.update::<Combo, _>(id, |cb| {
+                cb.text = name;
+                cb.playing = playing;
+            });
+        }
+        if let Some(id) = ids.album_back {
+            ui.set_visible(id, album_page);
+        }
+        if let Some(id) = ids.search {
+            ui.set_visible(id, toolbar);
+            ui.set_enabled(id, !v.empty_library);
+            let l = if picker {
+                131.0
+            } else if album_page {
+                let w = ui
+                    .get::<Button>(ids.album_back.unwrap_or(id))
+                    .map_or(0.0, |b| b.base.rect.w());
+                8.0 + w + 5.0
+            } else {
+                8.0
+            };
+            let ph = search_placeholder(s);
+            let text = v.search.clone();
+            ui.update::<SearchBox, _>(id, |sb| {
+                sb.base.rect = c(l, 221.0, 330.0 - l, 22.0);
+                sb.placeholder = ph;
+                if sb.text != text && !sb.focused_edit {
+                    sb.text = text.clone();
+                }
+            });
+            if !toolbar {
+                self.edit = None;
+                ui.update::<SearchBox, _>(id, |sb| sb.focused_edit = false);
+            } else if let Some(ed) = &mut self.edit {
+                let r = ui.get::<SearchBox>(id).map(|s| s.edit_rect());
+                if let Some(r) = r {
+                    ed.set_rect(r, ui.dpi());
+                }
+                if ed.text() != v.search && !text_is_focused(ed.hwnd()) {
+                    ed.set_text(&v.search);
+                }
+            }
+        }
+
+        // List / Lyrics view / empty state.
+        if let Some(id) = ids.list {
+            ui.set_visible(id, !v.lyrics && !empty);
+            let list = s.list.clone();
+            let tab_changed = old
+                .as_ref()
+                .is_some_and(|o| o.view.tab != v.tab || o.view.album != v.album);
+            let playlist_changed = old.as_ref().is_some_and(|o| o.view.playlist != v.playlist);
+            let scale = ui.scale();
+            ui.update::<List, _>(id, |l| {
+                l.scale = scale;
+                l.set_data(list);
+                if tab_changed || playlist_changed {
+                    l.set_scroll_pos(0.0);
+                }
+            });
+            if covers_arrived {
+                ui.invalidate();
+            }
+        }
+        if let Some(id) = ids.lyrics {
+            ui.set_visible(id, v.lyrics);
+            let content = match (&s.lyrics, &s.now) {
+                (Some(l), _) => Content::Lines(l.clone()),
+                (None, Some(n)) => Content::None(n.lrc_name.clone()),
+                (None, None) => Content::None(String::new()),
+            };
+            let pos = p.position;
+            ui.update::<LyricsView, _>(id, |lv| {
+                lv.set_content(content);
+                lv.set_position(pos);
+            });
+        }
+        if let Some(id) = ids.open_folder {
+            let on = v.lyrics && s.lyrics.is_none() && s.now.is_some();
+            ui.set_visible(id, on);
+        }
+        if let Some(id) = ids.empty_add {
+            ui.set_visible(id, empty);
+        }
+
+        self.place(ui);
+        self.update_animation(ui);
+        ui.invalidate();
+    }
+
+    /// Moves what follows the window height.
+    fn place(&mut self, ui: &mut Ui) {
+        let (_, h) = ui.size();
+        self.h = h;
+        let ids = self.ids;
+        let bottom = h - 1.0 - 24.0;
+        if let Some(id) = ids.list {
+            ui.set_rect(id, Rect::new(1.0, LIST_TOP, 339.0, bottom.max(LIST_TOP)));
+            ui.update::<List, _>(id, |l| l.update_sb());
+        }
+        if let Some(id) = ids.lyrics {
+            ui.set_rect(
+                id,
+                Rect::new(1.0, LYRICS_TOP, 339.0, bottom.max(LYRICS_TOP)),
+            );
+            ui.update::<LyricsView, _>(id, |l| l.resized());
+        }
+        // Empty-state and no-lyrics buttons: centred.
+        for (id, top) in [
+            (
+                ids.open_folder,
+                LYRICS_TOP + 84.0 + 36.0 + 12.0 + 18.0 + 6.0 + 34.0 + 16.0,
+            ),
+            (
+                ids.empty_add,
+                LIST_TOP + 58.0 + 40.0 + 12.0 + 18.0 + 6.0 + 34.0 + 16.0,
+            ),
+        ] {
+            if let Some(id) = id {
+                ui.update::<Button, _>(id, |b| {
+                    let w = b.preferred_width();
+                    b.base.rect = Rect::xywh((170.0 - w / 2.0).round(), top, w, 28.0);
+                });
+            }
+        }
+        if let Some(id) = ids.add {
+            let r = ui
+                .get::<Button>(id)
+                .map(|b| b.base.rect)
+                .unwrap_or_default();
+            ui.set_rect(id, Rect::xywh(r.l, h - 1.0 - 22.0, r.w(), 20.0));
+        }
+    }
+
+    /// LCD, seek bar, lyric line and Lyrics view for a position.
+    fn update_time(&mut self, ui: &mut Ui, pos: f64) {
+        let s = self.snap();
+        let idle = s.now.is_none();
+        let shown = self.seek_drag.unwrap_or(pos);
+        let secs = if idle {
+            -1
+        } else {
+            shown.max(0.0).floor() as i64
+        };
+        if secs != self.shown_secs {
+            self.shown_secs = secs;
+            if let Some(id) = self.ids.lcd {
+                ui.update::<Lcd, _>(id, |l| {
+                    l.elapsed = if secs < 0 {
+                        "--:--".into()
+                    } else {
+                        seg7::lcd_time(secs as u32)
+                    };
+                });
+            }
+        }
+    }
+
+    fn update_lyric_line(&mut self, ui: &mut Ui, pos: f64) {
+        let s = self.snap();
+        let Some(id) = self.ids.lline else { return };
+        // Cheap key first: ticks mostly change nothing here.
+        let key = match (&s.now, &s.lyrics) {
+            (Some(_), Some(l)) if !s.view.lyrics && l.synced && !l.lines.is_empty() => {
+                let cur = l.line_at(pos);
+                let sung = cur.map_or(0.0, |i| l.progress(i, pos));
+                (
+                    Rc::as_ptr(l) as usize,
+                    cur.unwrap_or(0),
+                    (sung * 200.0).round() as u32,
+                )
+            }
+            (_, l) => (
+                l.as_ref().map_or(0, |l| Rc::as_ptr(l) as usize),
+                usize::MAX,
+                u32::from(s.view.lyrics),
+            ),
+        };
+        if self.lline_key == Some(key) {
+            return;
+        }
+        self.lline_key = Some(key);
+        let mode = match (&s.now, &s.lyrics) {
+            (None, _) => LyricLineMode::Hidden,
+            (Some(n), _) if s.view.lyrics => LyricLineMode::From {
+                playlist: n.from.clone(),
+                rest: if n.count > 0 {
+                    if text::is_chinese() {
+                        format!(" · 第 {} 首，共 {} 首", n.index, n.count)
+                    } else {
+                        format!(" · {} of {}", n.index, n.count)
+                    }
+                } else {
+                    String::new()
+                },
+            },
+            (Some(_), None) => LyricLineMode::NoLyrics(
+                tr(
+                    "No lyrics (.lrc) next to this file",
+                    "这个文件旁没有歌词（.lrc）",
+                )
+                .into(),
+            ),
+            (Some(_), Some(l)) if l.lines.is_empty() => LyricLineMode::NoLyrics(
+                tr(
+                    "No lyrics (.lrc) next to this file",
+                    "这个文件旁没有歌词（.lrc）",
+                )
+                .into(),
+            ),
+            (Some(_), Some(l)) => {
+                let i = if l.synced { l.line_at(pos) } else { None }.unwrap_or(0);
+                let line = &l.lines[i];
+                let sung = if l.synced && l.line_at(pos).is_some() {
+                    l.progress(i, pos)
+                } else {
+                    0.0
+                };
+                LyricLineMode::Lyric {
+                    line: line.text.clone(),
+                    translation: line.translation.clone(),
+                    sung: (sung * 200.0).round() / 200.0,
+                }
+            }
+        };
+        let changed = ui.get::<LyricLine>(id).is_some_and(|ll| ll.mode != mode);
+        if changed {
+            let tip = !matches!(mode, LyricLineMode::From { .. } | LyricLineMode::Hidden);
+            ui.update::<LyricLine, _>(id, |ll| {
+                ll.mode = mode;
+                ll.base.tooltip = if tip {
+                    tr("Show full lyrics", "显示完整歌词").into()
+                } else {
+                    String::new()
+                };
+            });
+        }
+    }
+
+    fn update_animation(&mut self, ui: &mut Ui) {
+        let p = self.sh.player_now().unwrap_or(self.snap().player);
+        self.schedule(ui, &p);
+    }
+
+    /// Plans the next tick while playing: the frame rate only while a
+    /// karaoke sweep is moving; otherwise one tick when the next second,
+    /// seek-bar pixel or lyric line is due (a few wake-ups a second).
+    fn schedule(&mut self, ui: &mut Ui, p: &Player) {
+        let s = self.snap();
+        if p.state != PlayState::Playing || s.now.is_none() {
+            ui.stop_animation();
+            return;
+        }
+        let pos = p.position.max(0.0);
+        // Next whole second (LCD).
+        let mut due = 1.0 - pos.fract();
+        // Next seek-bar step (the knob moves in whole DIPs of 228).
+        if p.duration > 0.0 {
+            // When a step takes longer than half a second (most songs)
+            // the knob moves with the clock, in the same frame.
+            let step = p.duration / 228.0;
+            if step < 0.5 {
+                let f = (pos / step + 0.5).fract();
+                due = due.min((1.0 - f) * step);
+            }
+        }
+        if let Some(l) = s.lyrics.as_ref().filter(|l| l.synced) {
+            let cur = l.line_at(pos);
+            if cur.is_some_and(|i| l.progress(i, pos) < 1.0) {
+                // A line is being sung: the sweep moves every frame.
+                ui.start_animation();
+                return;
+            }
+            let next = cur.map_or(0, |i| i + 1);
+            if let Some(nl) = l.lines.get(next) {
+                due = due.min(nl.time - pos);
+            }
+        }
+        // A little after the change, so the tick sees it.
+        let ms = ((due.max(0.0) + 0.004) * 1000.0).ceil() as u32;
+        ui.tick_after(ms);
+    }
+
+    /// Pressed looks of the popup openers.
+    pub fn set_openers(&mut self, ui: &mut Ui, open: Option<Kind>) {
+        let ids = self.ids;
+        if let Some(id) = ids.caption {
+            ui.update::<CaptionBar, _>(id, |cb| {
+                cb.latched = (open == Some(Kind::Settings)).then_some(1);
+            });
+        }
+        if let Some(id) = ids.picker {
+            ui.update::<Combo, _>(id, |cb| cb.open = open == Some(Kind::Picker));
+        }
+        if let Some(id) = ids.lcd {
+            ui.update::<Lcd, _>(id, |l| l.open = open == Some(Kind::UpNext));
+        }
+    }
+
+    fn toggle_popup(&self, kind: Kind, req: PopupReq, anchor: Anchor) {
+        if self.sh.popup_open() == Some(kind) {
+            self.sh.send(Do::Close(0));
+        } else if !self.sh.just_closed(kind) {
+            self.sh.send(Do::Open(req, anchor, 0));
+        }
+    }
+
+    fn focus_search(&mut self, ui: &mut Ui) {
+        let Some(sid) = self.ids.search else { return };
+        let visible = ui
+            .get::<SearchBox>(sid)
+            .is_some_and(|s| s.base.visible && s.base.enabled);
+        if !visible {
+            return;
+        }
+        if self.edit.is_none() {
+            let r = ui
+                .get::<SearchBox>(sid)
+                .map(|s| s.edit_rect())
+                .unwrap_or_default();
+            self.edit = NativeEdit::create(ui.hwnd(), EDIT_ID, r, ui.dpi(), 12.0);
+            if let Some(ed) = &self.edit {
+                ed.set_text(&self.snap().view.search);
+                // SAFETY: subclasses our own child EDIT; the procedure only
+                // posts to its parent.
+                unsafe {
+                    let _ = SetWindowSubclass(ed.hwnd(), Some(edit_proc), 1, 0);
+                }
+            }
+            ui.update::<SearchBox, _>(sid, |s| s.focused_edit = true);
+        }
+        if let Some(ed) = &self.edit {
+            // SAFETY: focuses our own child window and selects its text.
+            unsafe {
+                let _ = SetFocus(Some(ed.hwnd()));
+                SendMessageW(ed.hwnd(), EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            }
+        }
+    }
+
+    fn drop_edit(&mut self, ui: &mut Ui) {
+        self.edit = None;
+        if let Some(sid) = self.ids.search {
+            ui.update::<SearchBox, _>(sid, |s| s.focused_edit = false);
+        }
+    }
+
+    fn focus_list(&mut self, ui: &mut Ui) {
+        // SAFETY: focuses our own window.
+        unsafe {
+            let _ = SetFocus(Some(ui.hwnd()));
+        }
+        if let Some(id) = self.ids.list {
+            ui.set_focus(Some(id));
+        }
+    }
+
+    fn list_out(&mut self, ui: &mut Ui) {
+        let outs = self
+            .list_mut(ui, |l| std::mem::take(&mut l.out))
+            .unwrap_or_default();
+        for o in outs {
+            match o {
+                ListOut::Clicked => {
+                    if let Some(id) = self.ids.list {
+                        ui.set_focus(Some(id));
+                    }
+                }
+                ListOut::Play(r) => self.sh.cmd(Command::Play(r)),
+                ListOut::OpenAlbum(r) => self.sh.cmd(Command::OpenAlbum(r)),
+                ListOut::Move(r, to) => self.sh.cmd(Command::Move(r, to)),
+                ListOut::Delete(r) => self.delete_rows(r),
+            }
+        }
+    }
+
+    fn delete_rows(&self, r: Rows) {
+        let kind = self.snap().list.kind;
+        // Only playlists: the history is read-only apart from "Clear history".
+        if kind == ListKind::Playlist && !r.rows.is_empty() {
+            self.sh.cmd(Command::Remove(r));
+        }
+    }
+
+    fn context_menu_at(&mut self, ui: &mut Ui, x: f32, y: f32) {
+        let Some(rows) = self.list_mut(ui, |l| l.context_at(y)).flatten() else {
+            return;
+        };
+        self.open_context(rows, x, y, y);
+    }
+
+    /// Opens the row menu at the pointer (`x`, `y`): below it, or above
+    /// with its bottom at `y_above` when it would cross the status strip.
+    fn open_context(&self, rows: Rows, x: f32, y: f32, y_above: f32) {
+        let kind = self.snap().list.kind;
+        let items = super::popup::context_len(kind);
+        let h = super::popup::menu_height(&items);
+        let below = y + 15.0 + h <= self.h - 25.0;
+        let anchor = Anchor {
+            owner: Owner::Main,
+            x,
+            y: if below { y } else { y_above },
+            right_aligned: false,
+            above: !below,
+            screen: None,
+        };
+        self.sh
+            .send(Do::Open(PopupReq::Context { rows, kind }, anchor, 0));
+    }
+
+    /// Demo: the context menu on a row.
+    pub fn demo_context(&mut self, ui: &mut Ui, row: usize) {
+        let Some(id) = self.ids.list else { return };
+        let y = ui
+            .get::<List>(id)
+            .and_then(|l| l.row_top(row))
+            .unwrap_or(LIST_TOP);
+        let Some(rows) = self.list_mut(ui, |l| l.context_at(y + 5.0)).flatten() else {
+            return;
+        };
+        ui.set_focus(Some(id));
+        // The mockup's pointer is in the row; opening upward, the menu
+        // ends just above the row.
+        self.open_context(rows, 132.0, y + 13.0, y - 1.0);
+    }
+
+    /// Demo states without a pointer.
+    pub fn demo(&mut self, ui: &mut Ui, d: Demo) {
+        match d {
+            Demo::HoverRow(i) => {
+                self.list_mut(ui, |l| l.set_hover(Some(i)));
+            }
+            Demo::Select(rows) => {
+                self.list_mut(ui, |l| l.select(&rows));
+            }
+            Demo::ScrollTo(i) => {
+                self.list_mut(ui, |l| l.scroll_to(i));
+            }
+            Demo::HoverLyric(i) => {
+                if let Some(id) = self.ids.lyrics {
+                    ui.update::<LyricsView, _>(id, |l| l.set_hover(Some(i)));
+                }
+            }
+            Demo::FocusList => {
+                if let Some(id) = self.ids.list {
+                    ui.set_focus(Some(id));
+                }
+            }
+            _ => {}
+        }
+        ui.invalidate();
+    }
+
+    fn paint_header(&self, p: &mut Painter, s: &Snap, scale: f32) {
+        let t = p.theme;
+        let drop = t.c(C::TextDrop);
+        let cov = c(8.0, 34.0, 64.0, 64.0);
+        match &s.now {
+            Some(n) => {
+                draw::cover(p, &self.sh, n.cover, cov, scale, Frame::Raised);
+                p.text_drop(
+                    &n.title,
+                    c(80.0, 33.0, 250.0, 18.0),
+                    &TextStyle::role(Font::HeaderTitle),
+                    t.c(C::HeaderTitle),
+                    drop,
+                );
+                let meta = TextStyle::role(Font::HeaderMeta);
+                let mut rest = String::new();
+                if !n.album.is_empty() {
+                    rest.push_str(" · ");
+                    rest.push_str(&n.album);
+                }
+                if n.year > 0 {
+                    rest.push_str(&format!(" · {}", n.year));
+                }
+                if n.artist.is_empty() {
+                    rest = rest.trim_start_matches(" · ").to_owned();
+                }
+                let w = draw::text_w(&n.artist, &meta).min(250.0);
+                p.text_drop(
+                    &n.artist,
+                    c(80.0, 51.0, w + 1.0, 16.0),
+                    &meta,
+                    t.c(C::HeaderMetaStrong),
+                    drop,
+                );
+                p.text_drop(
+                    &rest,
+                    c(80.0 + w, 51.0, 250.0 - w, 16.0),
+                    &meta,
+                    t.c(C::HeaderMeta),
+                    drop,
+                );
+            }
+            None => {
+                skin::cover_frame(p, cov, true);
+                skin::cover_placeholder(p, cov);
+                skin::cover_inner(p, cov);
+                p.text_drop(
+                    tr("Nothing playing", "没有在播放"),
+                    c(80.0, 33.0, 250.0, 18.0),
+                    &TextStyle::role(Font::HeaderTitle),
+                    t.c(C::HeaderTitle),
+                    drop,
+                );
+                p.text_drop(
+                    if s.view.empty_library {
+                        tr("Add a music folder to start", "添加一个音乐文件夹开始")
+                    } else {
+                        tr("Double-click a song to play", "双击歌曲开始播放")
+                    },
+                    c(80.0, 51.0, 250.0, 16.0),
+                    &TextStyle::role(Font::HeaderMeta),
+                    t.c(C::HeaderMeta),
+                    drop,
+                );
+            }
+        }
+    }
+
+    fn paint_empty(&self, p: &mut Painter) {
+        let t = p.theme;
+        let bottom = self.h - 1.0 - 24.0;
+        let r = Rect::new(1.0, LIST_TOP, 339.0, bottom);
+        p.fill_rect(r, t.c(C::ListBg));
+        let top = LIST_TOP + 58.0;
+        icons::draw(
+            p,
+            Icon::FolderAdd,
+            Rect::xywh(170.0 - 20.0, top, 40.0, 40.0),
+            wp_ui::theme::Rgba::WHITE,
+        );
+        let y = top + 40.0 + 12.0;
+        p.text(
+            tr("No music yet", "还没有音乐"),
+            Rect::new(27.0, y, 313.0, y + 18.0),
+            &TextStyle::role(Font::EmptyTitle).center(),
+            t.c(C::EmptyTitle),
+        );
+        p.text(
+            tr(
+                "Choose the folder where your music files are. WinPlayer only reads files on this PC.",
+                "选择存放音乐文件的文件夹。WinPlayer 只读取这台电脑上的文件。",
+            ),
+            Rect::new(27.0, y + 24.0, 313.0, y + 24.0 + 34.0),
+            &TextStyle::role(Font::EmptyText).center().wrapping().top(),
+            t.c(C::EmptyText),
+        );
+    }
+}
+
+fn text_is_focused(h: HWND) -> bool {
+    // SAFETY: plain query.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == h }
+}
+
+/// The search EDIT's subclass: Esc / Enter / Down / Tab go to the window.
+extern "system" fn edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    // SAFETY: forwards to our parent / the default subclass procedure.
+    unsafe {
+        if msg == WM_KEYDOWN {
+            let vk = wp.0 as u16;
+            if vk == VK_ESCAPE.0 || vk == VK_RETURN.0 || vk == VK_DOWN.0 || vk == VK_TAB.0 {
+                if let Ok(parent) = GetParent(hwnd) {
+                    let _ = PostMessageW(Some(parent), WM_EDIT_KEY, WPARAM(vk as usize), LPARAM(0));
+                }
+                return LRESULT(0);
+            }
+        }
+        if msg == WM_CHAR {
+            match wp.0 {
+                0x0D | 0x1B | 0x09 => return LRESULT(0),
+                0x01 => {
+                    SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                    return LRESULT(0);
+                }
+                _ => {}
+            }
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
+    }
+}
+
+impl Handler for MainWin {
+    fn layout(&mut self, ui: &mut Ui, _w: f32, _h: f32) {
+        if !self.built {
+            let s = self.sh.snap();
+            self.sync(ui, &s, false);
+        }
+        self.place(ui);
+    }
+
+    fn paint(&mut self, ui: &Ui, p: &mut Painter) {
+        let (_, h) = ui.size();
+        let s = self.snap();
+        let t = p.theme;
+        let v = &s.view;
+        skin::title_bar(p, c(0.0, 0.0, 338.0, 28.0));
+        skin::brand(p, 9.0, 6.0, "WinPlayer");
+        skin::header(p, c(0.0, 28.0, 338.0, 104.0));
+        self.paint_header(p, &s, ui.scale());
+        skin::play_bar(p, c(0.0, 132.0, 338.0, 62.0));
+        skin::vsep(p, 244.0, 140.0, 156.0);
+        skin::vsep(p, 102.0, 165.0, 187.0);
+        if v.lyrics {
+            // View bar: Back to <tab>.
+            let r = c(0.0, 194.0, 338.0, 30.0);
+            p.fill_rect(r, t.g(wp_ui::theme::G::ViewBar));
+            p.hline(r.l, r.r, r.t, t.c(C::Highlight));
+            p.hline(r.l, r.r, r.b - 1.0, t.c(C::ToolbarBottom));
+        } else {
+            skin::toolbar(p, c(0.0, 218.0, 338.0, 28.0));
+            if v.empty_library {
+                self.paint_empty(p);
+            }
+        }
+        let strip = Rect::new(1.0, h - 1.0 - 24.0, 339.0, h - 1.0);
+        skin::status_strip(p, strip);
+        let right = if v.lyrics {
+            match (&s.lyrics, &s.now) {
+                (Some(l), Some(n)) => {
+                    let name = std::path::Path::new(&l.source)
+                        .file_name()
+                        .map(|f| f.to_string_lossy().into_owned())
+                        .filter(|f| !f.is_empty())
+                        .unwrap_or_else(|| n.lrc_name.clone());
+                    if l.synced {
+                        format!("{name} · {}", tr("synced", "同步"))
+                    } else {
+                        name
+                    }
+                }
+                _ => tr("No .lrc file", "没有 .lrc 文件").into(),
+            }
+        } else if v.empty_library {
+            text::songs(0)
+        } else {
+            summary_text(s.list.summary)
+        };
+        let add_r = self
+            .ids
+            .add
+            .and_then(|id| ui.get::<Button>(id))
+            .map_or(100.0, |b| b.base.rect.r);
+        p.text_drop(
+            &right,
+            Rect::new(add_r + 8.0, strip.t + 1.0, strip.r - 18.0, strip.b),
+            &TextStyle::role(Font::Status).right(),
+            t.c(C::StatusText),
+            t.c(C::TextDrop),
+        );
+        skin::size_grip(p, strip.r, strip.b);
+    }
+
+    fn paint_over(&mut self, ui: &Ui, p: &mut Painter) {
+        let (w, h) = ui.size();
+        skin::window_border(p, w, h);
+    }
+
+    fn hit_test(&mut self, ui: &Ui, x: f32, y: f32) -> Option<Hit> {
+        let (w, h) = ui.size();
+        if x >= w - 16.0 && y >= h - 16.0 {
+            return Some(Hit::Grip);
+        }
+        // Below the header the window does not drag.
+        if y >= 132.0 {
+            return Some(Hit::Client);
+        }
+        None
+    }
+
+    fn event(&mut self, ui: &mut Ui, e: Event) {
+        let ids = self.ids;
+        let s = self.snap();
+        let is = |w: Option<WidgetId>| w == Some(e.id);
+        match e.kind {
+            EventKind::Custom(i) if is(ids.caption) => match i {
+                0 => self.sh.send(Do::FlipTheme),
+                1 => self.toggle_popup(Kind::Settings, PopupReq::Settings, Anchor::settings()),
+                2 => self.sh.cmd(Command::SetMini(true)),
+                3 => {
+                    ui.minimize();
+                    self.sh.cmd(Command::Minimized);
+                }
+                _ => self.sh.cmd(Command::Close),
+            },
+            EventKind::Custom(_) if is(ids.list) => self.list_out(ui),
+            EventKind::Custom(1) if is(ids.lyrics) => {
+                let t = ui.get::<LyricsView>(e.id).and_then(|l| l.seek_to);
+                if let Some(t) = t {
+                    self.sh.cmd(Command::Seek(t));
+                }
+            }
+            EventKind::Clicked if is(ids.cover) || is(ids.lline) => {
+                if s.now.is_some() {
+                    self.sh.cmd(Command::SetLyrics(true));
+                }
+            }
+            EventKind::Clicked if is(ids.lcd) => {
+                if s.now.is_some() {
+                    self.toggle_popup(Kind::UpNext, PopupReq::UpNext, Anchor::up_next());
+                }
+            }
+            EventKind::Changed { value, dragging } if is(ids.seek) => {
+                let dur = s.player.duration;
+                if dragging {
+                    self.seek_drag = Some(value as f64 * dur);
+                    self.update_time(ui, s.player.position);
+                } else {
+                    self.seek_drag = None;
+                    self.sh.cmd(Command::Seek(value as f64 * dur));
+                }
+            }
+            EventKind::Clicked if is(ids.speaker) => {
+                self.sh.cmd(Command::SetMuted(!s.player.muted));
+            }
+            EventKind::Changed { value, .. } if is(ids.speaker) => {
+                self.sh.cmd(Command::VolumeBy(0.05 * value));
+            }
+            EventKind::Changed { value, .. } if is(ids.volume) => {
+                ui.update::<Slider, _>(e.id, |sl| {
+                    sl.base.tooltip =
+                        format!("{} {}%", tr("Volume", "音量"), (value * 100.0).round())
+                });
+                ui.refresh_tooltip();
+                self.sh.cmd(Command::SetVolume(value));
+            }
+            EventKind::Clicked if is(ids.prev) => self.sh.cmd(Command::Prev),
+            EventKind::Clicked if is(ids.play) => self.sh.cmd(Command::PlayPause),
+            EventKind::Clicked if is(ids.next) => self.sh.cmd(Command::Next),
+            EventKind::Toggled(on) if is(ids.shuffle) => self.sh.cmd(Command::SetShuffle(on)),
+            EventKind::Clicked if is(ids.repeat) => {
+                self.sh.cmd(Command::SetRepeat(s.player.repeat.next()));
+            }
+            EventKind::Toggled(on) if is(ids.lyrics_btn) => self.sh.cmd(Command::SetLyrics(on)),
+            EventKind::Clicked if is(ids.back) => self.sh.cmd(Command::SetLyrics(false)),
+            EventKind::Selected(i) if is(ids.tabs) => {
+                self.drop_edit(ui);
+                self.sh.cmd(Command::SetTab(Tab::ALL[i.min(3)]));
+            }
+            EventKind::Clicked if is(ids.picker) => {
+                self.toggle_popup(Kind::Picker, PopupReq::Picker, Anchor::picker());
+            }
+            EventKind::Clicked if is(ids.album_back) => self.sh.cmd(Command::CloseAlbum),
+            EventKind::Clicked if is(ids.search) => self.focus_search(ui),
+            EventKind::Clicked if is(ids.add) || is(ids.empty_add) => {
+                self.sh.cmd(Command::AddMusicFolder);
+            }
+            EventKind::Clicked if is(ids.open_folder) => self.sh.cmd(Command::OpenSongFolder),
+            _ => {}
+        }
+    }
+
+    fn context_menu(
+        &mut self,
+        ui: &mut Ui,
+        _screen: (i32, i32),
+        at: Option<(f32, f32)>,
+        widget: Option<WidgetId>,
+    ) -> bool {
+        let (x, y) = at.unwrap_or((40.0, 60.0));
+        if widget.is_some() && widget == self.ids.list {
+            self.context_menu_at(ui, x, y);
+        } else if widget.is_some() && widget == self.ids.picker {
+            let id = self.snap().view.playlist;
+            let anchor = Anchor::at(Owner::Main, x, y);
+            self.sh
+                .send(Do::Open(PopupReq::PlaylistMenu(id), anchor, 0));
+        } else if y < 132.0 && widget.is_none_or(|w| Some(w) == self.ids.cover) {
+            let anchor = Anchor::at(Owner::Main, x, y);
+            self.sh.send(Do::Open(PopupReq::Settings, anchor, 0));
+        }
+        true
+    }
+
+    fn tick(&mut self, ui: &mut Ui, _dt: f32) {
+        let Some(p) = self.sh.player_now() else {
+            // The model is busy (a dialog): look again shortly.
+            ui.tick_after(100);
+            return;
+        };
+        self.update_time(ui, p.position);
+        if let Some(id) = self.ids.seek {
+            if p.duration > 0.0 {
+                let v = (p.position / p.duration) as f32;
+                let px_now = ui.get::<SeekBar>(id).map(|s| (s.value * 228.0).round());
+                if px_now != Some((v * 228.0).round()) {
+                    ui.update::<SeekBar, _>(id, |s| s.set_value(v));
+                }
+            }
+        }
+        let s = self.snap();
+        if !s.view.lyrics {
+            self.update_lyric_line(ui, p.position);
+        }
+        if s.view.lyrics {
+            if let Some(id) = self.ids.lyrics {
+                if ui
+                    .get::<LyricsView>(id)
+                    .is_some_and(|lv| lv.changes_at(p.position))
+                {
+                    // Mostly just the sweep: repaint the current line only.
+                    let area = ui
+                        .update_quiet::<LyricsView, _>(id, |lv| lv.advance(p.position))
+                        .flatten();
+                    if let Some(r) = area {
+                        ui.invalidate_rect(r);
+                    }
+                }
+            }
+        }
+        self.schedule(ui, &p);
+    }
+
+    fn theme_changed(&mut self, ui: &mut Ui) {
+        if let Some(id) = self.ids.caption {
+            ui.update::<CaptionBar, _>(id, |cb| cb.items[0].tooltip = theme::skin_tooltip());
+        }
+    }
+
+    fn close(&mut self, _ui: &mut Ui) -> bool {
+        self.sh.cmd(Command::Close);
+        false
+    }
+
+    fn key(&mut self, ui: &mut Ui, k: Key) -> bool {
+        if self.sh.popup_open().is_some() {
+            if self.sh.popup_key(k) {
+                return true;
+            }
+            if k.vk == VK_ESCAPE.0 {
+                self.sh.close_popups(0, false);
+                return true;
+            }
+        }
+        let s = self.snap();
+        let v = &s.view;
+        if k.ctrl && k.vk == u16::from(b'F') {
+            self.focus_search(ui);
+            return true;
+        }
+        if k.ctrl && k.vk == u16::from(b'T') {
+            self.sh.send(Do::FlipTheme);
+            return true;
+        }
+        if k.ctrl || k.alt {
+            return false;
+        }
+        if k.vk == VK_SPACE.0 {
+            self.sh.cmd(Command::PlayPause);
+        } else if k.vk == VK_LEFT.0 {
+            self.sh.cmd(Command::SeekBy(-5.0));
+        } else if k.vk == VK_RIGHT.0 {
+            self.sh.cmd(Command::SeekBy(5.0));
+        } else if k.vk == VK_UP.0 {
+            self.sh.cmd(Command::VolumeBy(0.05));
+        } else if k.vk == VK_DOWN.0 {
+            self.sh.cmd(Command::VolumeBy(-0.05));
+        } else if k.vk == VK_RETURN.0 && !v.lyrics {
+            let rows = self.list_mut(ui, |l| l.focus_or_selection());
+            if let Some(r) = rows.filter(|r| !r.rows.is_empty()) {
+                self.sh.cmd(Command::Play(r));
+            }
+        } else if k.vk == VK_DELETE.0 && !v.lyrics {
+            if let Some(r) = self.list_mut(ui, |l| l.selection()) {
+                self.delete_rows(r);
+            }
+        } else if k.vk == VK_ESCAPE.0 {
+            if v.lyrics {
+                self.sh.cmd(Command::SetLyrics(false));
+            } else if !v.search.is_empty() {
+                self.sh.cmd(Command::Search(String::new()));
+                if let Some(ed) = &self.edit {
+                    ed.set_text("");
+                }
+            } else if v.album.is_some() {
+                self.sh.cmd(Command::CloseAlbum);
+            }
+        } else if k.vk == VK_BACK.0 && v.album.is_some() && !v.lyrics {
+            self.sh.cmd(Command::CloseAlbum);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn timer(&mut self, ui: &mut Ui, id: usize) {
+        if id == TIMER_EDIT {
+            ui.kill_timer(id);
+            if self.edit.as_ref().is_some_and(|e| e.text().is_empty()) {
+                self.drop_edit(ui);
+            }
+        }
+    }
+
+    fn message(&mut self, ui: &mut Ui, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        match msg {
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_NCLBUTTONDOWN => {
+                if self.sh.popup_open().is_some_and(|k| k != Kind::Prompt) {
+                    self.sh.close_popups(0, true);
+                }
+                None
+            }
+            WM_ACTIVATE => {
+                let to = HWND(lp.0 as _);
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE
+                    && !self.sh.is_popup(to)
+                    && self.sh.popup_open().is_some_and(|k| k != Kind::Prompt)
+                {
+                    self.sh.close_popups(0, true);
+                }
+                None
+            }
+            WM_NCRBUTTONDOWN => {
+                // The header is a caption: no system menu, ours on release.
+                if self.sh.popup_open().is_some_and(|k| k != Kind::Prompt) {
+                    self.sh.close_popups(0, true);
+                }
+                Some(LRESULT(0))
+            }
+            WM_RBUTTONUP | WM_NCRBUTTONUP => {
+                super::screens::post_context_menu(ui.hwnd(), lp, msg == WM_NCRBUTTONUP);
+                Some(LRESULT(0))
+            }
+            WM_DROPFILES => {
+                let paths = dropped_paths(wp);
+                if !paths.is_empty() {
+                    self.sh.cmd(Command::OpenPaths(paths));
+                }
+                Some(LRESULT(0))
+            }
+            WM_EDIT_KEY => {
+                let vk = wp.0 as u16;
+                if vk == VK_ESCAPE.0 {
+                    if let Some(ed) = &self.edit {
+                        ed.set_text("");
+                    }
+                    self.sh.cmd(Command::Search(String::new()));
+                    self.drop_edit(ui);
+                    self.focus_list(ui);
+                } else if vk == VK_RETURN.0 {
+                    // Play the first song shown.
+                    let first = self.snap().list.rows.iter().position(|r| !r.is_header());
+                    let id = self.snap().list.id;
+                    if let Some(i) = first {
+                        self.sh.cmd(Command::Play(Rows {
+                            list: id,
+                            rows: vec![i],
+                        }));
+                    }
+                } else {
+                    self.focus_list(ui);
+                }
+                Some(LRESULT(0))
+            }
+            _ => {
+                let theme = ui.theme();
+                let ed = self.edit.as_mut()?;
+                match msg {
+                    WM_CTLCOLOREDIT => ed.ctl_color(wp, lp, &theme),
+                    WM_COMMAND if wp.0 & 0xFFFF == EDIT_ID as usize => {
+                        const EN_CHANGE: usize = 0x0300;
+                        const EN_KILLFOCUS: usize = 0x0200;
+                        let text = ed.text();
+                        let code = wp.0 >> 16;
+                        if code == EN_CHANGE {
+                            if let Some(id) = self.ids.search {
+                                ui.update::<SearchBox, _>(id, |s| s.text = text.clone());
+                            }
+                            if text != self.snap().view.search {
+                                self.sh.cmd(Command::Search(text));
+                            }
+                        } else if code == EN_KILLFOCUS && text.is_empty() {
+                            ui.set_timer(TIMER_EDIT, 1);
+                        }
+                        Some(LRESULT(0))
+                    }
+                    _ => None,
+                }
+            }
+        }
+    }
+}
+
+/// The files of an Explorer drop (`WM_DROPFILES`'s `wParam`); releases the
+/// drop. A name that is not valid Unicode is skipped, never opened lossily.
+pub(super) fn dropped_paths(wp: WPARAM) -> Vec<String> {
+    let drop = HDROP(wp.0 as _);
+    let mut paths = Vec::new();
+    // SAFETY: reads the file names of the drop Windows handed us, then
+    // releases it.
+    unsafe {
+        let n = DragQueryFileW(drop, u32::MAX, None);
+        for i in 0..n {
+            let len = DragQueryFileW(drop, i, None) as usize;
+            let mut buf = vec![0u16; len + 1];
+            let got = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
+            if let Ok(p) = String::from_utf16(&buf[..got.min(len)]) {
+                paths.push(p);
+            }
+        }
+        DragFinish(drop);
+    }
+    paths
+}

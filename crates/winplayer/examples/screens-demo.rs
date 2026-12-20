@@ -1,0 +1,199 @@
+// The real screens (crates/winplayer/src/ui) with the FakeModel: the
+// invented content of docs/design/mockup/data.js, nothing plays.
+//
+//     screens-demo [--screen playlist|albums|songs|history|lyrics|nolyrics|
+//                            menu|picker|upnext|empty|mini]
+//                  [--theme light|dark|system] [--mode light|dark|system]
+//                  [--pos X,Y] [--height H]
+//                  [--live] [--zh] [--log FILE]
+//
+// --screen puts the window in the state the matching mockup screen shows
+// (selection, hover, open popup); --live lets the fake clock run.
+// Commands the screens send are printed on stderr.
+//
+// (Plain comments, not doc comments: a development shim include!s this
+// file.)
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!(
+        "screens-demo runs on Windows only (cross-build with --target x86_64-pc-windows-gnu)"
+    );
+}
+
+#[cfg(windows)]
+fn main() {
+    demo::main();
+}
+
+#[cfg(windows)]
+mod demo {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use winplayer::ui::fake::FakeModel;
+    use winplayer::ui::model::*;
+    use winplayer::ui::{text, Demo, Screens, StartOptions};
+    use wp_ui::theme::Mode;
+    use wp_ui::window;
+
+    /// The fake model, plus what the app itself would do on Close / Exit.
+    struct DemoModel {
+        fake: FakeModel,
+    }
+
+    impl ViewModel for DemoModel {
+        fn view(&self) -> ViewState {
+            self.fake.view()
+        }
+        fn player(&self) -> Player {
+            self.fake.player()
+        }
+        fn now_playing(&self) -> Option<NowPlaying> {
+            self.fake.now_playing()
+        }
+        fn lyrics(&self) -> Option<Rc<Lyrics>> {
+            self.fake.lyrics()
+        }
+        fn list(&self) -> Rc<ListData> {
+            self.fake.list()
+        }
+        fn up_next(&self) -> UpNext {
+            self.fake.up_next()
+        }
+        fn playlists(&self) -> Vec<PlaylistEntry> {
+            self.fake.playlists()
+        }
+        fn settings(&self) -> SettingsState {
+            self.fake.settings()
+        }
+        fn cover(&self, id: CoverId, px: u32) -> Option<Rc<CoverImage>> {
+            self.fake.cover(id, px)
+        }
+        fn command(&mut self, cmd: Command) {
+            text::debug_log(&format!("command: {cmd:?}"));
+            eprintln!("command: {cmd:?}");
+            match cmd {
+                Command::Close | Command::Exit => window::quit(0),
+                c => self.fake.command(c),
+            }
+        }
+    }
+
+    fn arg(args: &[String], name: &str) -> Option<String> {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1).cloned())
+    }
+
+    /// Runs queued messages (the screens' pump) for a moment.
+    fn settle() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+        };
+        let mut msg = MSG::default();
+        for _ in 0..50 {
+            // SAFETY: standard message dispatch with a local MSG.
+            unsafe {
+                for _ in 0..200 {
+                    if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        break;
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    pub fn main() {
+        let args: Vec<String> = std::env::args().collect();
+        text::set_chinese(args.iter().any(|a| a == "--zh"));
+        text::set_debug_log(arg(&args, "--log"));
+        window::init();
+        let screen = arg(&args, "--screen").unwrap_or_else(|| "playlist".into());
+        // light / dark: Follow Windows with Windows in that mode (as the
+        // mockup: "Skin: Light (Follow Windows)"); --mode forces a choice.
+        let theme = match arg(&args, "--theme").as_deref() {
+            Some("light") => {
+                wp_ui::theme::set_system(false, None);
+                Mode::FollowWindows
+            }
+            Some("dark") => {
+                wp_ui::theme::set_system(true, None);
+                Mode::FollowWindows
+            }
+            _ => Mode::FollowWindows,
+        };
+        let theme = arg(&args, "--mode").map_or(theme, |m| Mode::from_setting(&m));
+        let pos = arg(&args, "--pos").and_then(|p| {
+            let (x, y) = p.split_once(',')?;
+            Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+        });
+        let height = arg(&args, "--height").and_then(|h| h.parse().ok());
+
+        let mut fake = if screen == "empty" {
+            FakeModel::empty()
+        } else if screen == "nolyrics" {
+            FakeModel::new().without_lyrics()
+        } else {
+            FakeModel::new()
+        };
+        if args.iter().any(|a| a == "--live") {
+            fake.set_frozen(false);
+        }
+        fake.apply(Command::ThemeChanged(theme));
+        match screen.as_str() {
+            "albums" => fake.apply(Command::SetTab(Tab::Albums)),
+            "songs" => fake.apply(Command::SetTab(Tab::Songs)),
+            "history" => fake.apply(Command::SetTab(Tab::History)),
+            "lyrics" => fake.apply(Command::SetLyrics(true)),
+            "nolyrics" => {
+                fake.apply(Command::SetTab(Tab::Albums));
+                fake.apply(Command::SetLyrics(true));
+            }
+            "mini" => fake.apply(Command::SetMini(true)),
+            _ => {}
+        }
+        let model: Rc<RefCell<dyn ViewModel>> = Rc::new(RefCell::new(DemoModel { fake }));
+        let opts = StartOptions {
+            pos,
+            height,
+            show: true,
+        };
+        let Some(screens) = Screens::new(model, opts) else {
+            eprintln!("screens-demo: could not create the window");
+            return;
+        };
+        settle();
+        // The mockup's pointer and selection for each screen.
+        match screen.as_str() {
+            "playlist" | "menu" => {
+                screens.demo(Demo::Select(vec![6]));
+                screens.demo(Demo::HoverRow(8));
+            }
+            "picker" | "upnext" => screens.demo(Demo::Select(vec![6])),
+            "albums" => screens.demo(Demo::HoverRow(2)),
+            "songs" => {
+                screens.demo(Demo::ScrollTo(17));
+                screens.demo(Demo::FocusList);
+            }
+            "history" => screens.demo(Demo::HoverRow(1)),
+            "lyrics" => screens.demo(Demo::HoverLyric(3)),
+            _ => {}
+        }
+        match screen.as_str() {
+            "menu" => screens.demo(Demo::SettingsMenu),
+            "picker" => screens.demo(Demo::Picker),
+            "upnext" => screens.demo(Demo::UpNext),
+            "songs" => screens.demo(Demo::ContextMenu(31)),
+            _ => {}
+        }
+        settle();
+        screens.demo_settle();
+        let code = window::run();
+        wp_ui::gfx::shutdown();
+        std::process::exit(code);
+    }
+}
