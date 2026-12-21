@@ -1,42 +1,127 @@
-# Builds the Rust WinPlayer.exe (64-bit Windows) and publishes it as a
-# pre-release. It does not replace the "latest" download, which is still the
-# C++ build, until the Rust version has been tried on real Windows.
+# Builds the Rust WinPlayer (WinPlayer.exe for 64-bit Windows and, once it is
+# ready, the Linux package) and publishes both as one pre-release. It does not
+# replace the "latest" download, which is still the C++ build, until the Rust
+# version has been tried on real Windows.
 #
-# Cross-compiled on Linux with MinGW by scripts/build-win.sh. The unit tests
-# run first.
-name: Build WinPlayer.exe (Rust)
+# The jobs run side by side; nothing is published unless the unit tests, the
+# D-Bus test and the Windows build pass. The exe is cross-compiled on Linux
+# with MinGW by scripts/build-win.sh, the Linux package is made by
+# scripts/build-linux.sh.
+#
+# TO TURN ON THE LINUX PACKAGE: delete packaging/linux/NOT-READY. While that
+# file exists the linux-package job is skipped and only the exe is published.
+name: Build WinPlayer (Rust)
 
 on:
   push:
     branches: [main]
     paths:
       - 'crates/**'
+      - 'packaging/**'
+      - '.cargo/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'docs/design/tokens.json'
-      - 'scripts/build-win.sh'
+      - 'scripts/**'
       - '.github/workflows/winplayer-rust.yml'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  RUST: 1.97.0
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
-  build:
+  tests:
+    name: Unit tests (Linux)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install MinGW and the Windows target
+      - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64 libasound2-dev pkg-config
-          rustup toolchain install 1.97.0 --profile minimal
-          rustup default 1.97.0
-          rustup target add x86_64-pc-windows-gnu
+          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config fonts-dejavu-core
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-tests-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-tests-${{ env.RUST }}-
 
       - name: Run the unit tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
+
+  dbus:
+    name: D-Bus test (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config dbus libglib2.0-bin playerctl
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-dbus-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-dbus-${{ env.RUST }}-
+
+      - name: Run the D-Bus test
+        run: scripts/test-dbus.sh
+
+  windows:
+    name: WinPlayer.exe
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --target x86_64-pc-windows-gnu
+          rustup default "$RUST"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-windows-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-windows-${{ env.RUST }}-
 
       - name: Build WinPlayer.exe
         run: |
@@ -48,6 +133,134 @@ jobs:
         with:
           name: WinPlayer-rust
           path: WinPlayer.exe
+          if-no-files-found: error
+
+  linux-ready:
+    name: Is the Linux app ready?
+    runs-on: ubuntu-24.04
+    outputs:
+      ready: ${{ steps.marker.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: marker
+        run: |
+          if [ -e packaging/linux/NOT-READY ]; then ready=false; else ready=true; fi
+          echo "ready=$ready" | tee -a "$GITHUB_OUTPUT"
+
+  linux-package:
+    name: Linux package
+    needs: linux-ready
+    if: needs.linux-ready.outputs.ready == 'true'
+    # The oldest runner there is: a program runs only on systems whose glibc
+    # is at least as new as the one it was built with (2.35 here).
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config binutils squashfs-tools desktop-file-utils \
+            xvfb pulseaudio pulseaudio-utils libasound2-plugins dbus python3 fonts-dejavu-core \
+            libx11-6 libxcursor1 libxi6 libxkbcommon-x11-0
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-linux-package-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-linux-package-${{ env.RUST }}-
+
+      - name: Build the package
+        run: scripts/build-linux.sh --appimage --max-glibc 2.35
+
+      - name: End-to-end test
+        run: |
+          mkdir unpacked
+          tar -C unpacked --strip-components=1 -xf target/dist/winplayer-*.tar.gz
+          WP_E2E_BIN=unpacked/winplayer scripts/e2e-linux.sh
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinPlayer-linux
+          path: |
+            target/dist/*.tar.gz
+            target/dist/*.AppImage
+          if-no-files-found: error
+
+  macos-check:
+    name: macOS compile check (may fail)
+    runs-on: macos-latest
+    # Best effort: a failure here neither fails the run nor stops the release.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-macos-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-macos-${{ env.RUST }}-
+
+      - name: Check the libraries
+        run: cargo check --locked --lib -p wp-core -p wp-audio -p wp-ui -p winplayer
+
+  publish:
+    name: Publish pre-release
+    needs: [tests, dbus, windows, linux-package]
+    # linux-package may be skipped (see NOT-READY above) but not fail.
+    if: >-
+      !cancelled() && needs.tests.result == 'success' && needs.dbus.result == 'success'
+      && needs.windows.result == 'success'
+      && (needs.linux-package.result == 'success' || needs.linux-package.result == 'skipped')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the builds
+        uses: actions/download-artifact@v4
+        with:
+          pattern: WinPlayer-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write the release notes
+        env:
+          LINUX: ${{ needs.linux-package.result }}
+        run: |
+          cat >notes.md <<EOF
+          Preview of the Rust rewrite with the 2010-style look, built from commit $GITHUB_SHA.
+
+          **Windows** (10/11, 64-bit): download **WinPlayer.exe** below and double-click it. No install needed.
+
+          Windows may show a "Windows protected your PC" warning because the file is not signed. Choose **More info**, then **Run anyway**.
+          EOF
+          if [ "$LINUX" = success ]; then
+            cat >>notes.md <<'EOF'
+
+          **Linux** (x86_64, glibc 2.35 or newer): unpack the **.tar.gz** and run `./install.sh` (no root needed; its README lists the requirements), or make the **.AppImage** executable and run it.
+          EOF
+          fi
 
       - name: Publish pre-release
         uses: softprops/action-gh-release@v2
@@ -57,10 +270,6 @@ jobs:
           target_commitish: ${{ github.sha }}
           prerelease: true
           make_latest: false
-          files: WinPlayer.exe
-          body: |
-            Preview of the Rust rewrite with the 2010-style look, built from commit ${{ github.sha }}.
-
-            Download **WinPlayer.exe** below and double-click it. No install needed (Windows 10/11, 64-bit).
-
-            Windows may show a "Windows protected your PC" warning because the file is not signed. Choose **More info**, then **Run anyway**.
+          fail_on_unmatched_files: true
+          files: dist/*
+          body_path: notes.md

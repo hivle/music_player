@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=WinPlayer
+GenericName=Music Player
+GenericName[zh_CN]=音乐播放器
+GenericName[zh_TW]=音樂播放器
+Comment=Play your music library, with lyrics
+Comment[zh_CN]=播放本地音乐，显示歌词
+Comment[zh_TW]=播放本機音樂，顯示歌詞
+TryExec=winplayer
+Exec=winplayer %F
+Icon=winplayer
+Terminal=false
+StartupNotify=false
+StartupWMClass=winplayer
+Categories=AudioVideo;Audio;Player;
+Keywords=music;audio;player;mp3;flac;lyrics;
+MimeType=audio/mpeg;audio/mp3;audio/x-mp3;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/mp4;audio/x-m4a;audio/x-m4b;audio/aac;audio/vnd.wave;audio/wav;audio/x-wav;audio/x-aiff;audio/x-mpegurl;audio/x-scpls;application/x-cue;

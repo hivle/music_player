@@ -102,11 +102,31 @@ mute and following the system default device.
 * **Threads.** `std::thread` and `std::sync` (mpsc, `Mutex`, `Condvar`,
   atomics). No async runtime. The audio callback never locks, allocates, logs
   or does I/O.
-* **Dependencies.** Approved: `encoding_rs`, `lofty`, `symphonia`, `rubato`,
-  `rtrb`, `windows`. Versions live in the root `Cargo.toml`
-  (`[workspace.dependencies]`). No convenience crates (regex, serde, chrono,
-  rand, walkdir, itertools, tempfile, …): std is enough. If you believe
-  another crate is necessary, say why in your report before adding it.
+* **Dependencies.** Versions live in the root `Cargo.toml`
+  (`[workspace.dependencies]`). Approved on every system: `encoding_rs`,
+  `lofty`, `symphonia`, `rubato`, `rtrb`; on Windows also `windows` (and its
+  own `windows-core`). Approved off Windows only:
+
+  | crate | why |
+  |---|---|
+  | `cpal` | audio output (ALSA, CoreAudio) in place of WASAPI |
+  | `zeno` | anti-aliased rasteriser for shapes and glyphs, in place of Direct2D |
+  | `harfrust` | text shaping (ligatures, marks, complex scripts), in place of DirectWrite |
+  | `skrifa` | glyph outlines, metrics and hinting from font files |
+  | `fontdb` | finds the installed fonts and picks a family and weight |
+  | `image` | JPEG and PNG covers in, JPEG thumbnails out, in place of WIC (features `jpeg`, `png` only) |
+  | `libc` | local time (`localtime_r`), worker priority |
+  | `winit` | windows, input and input methods (X11; Cocoa on macOS) |
+  | `softbuffer` | puts the finished pixels into the window, without a GPU stack |
+
+  **The cfg rule:** a crate from this table is declared only under
+  `[target.'cfg(not(windows))'.dependencies]` (or narrower), and nothing
+  under it may reach the Windows build: `cargo tree --target
+  x86_64-pc-windows-gnu -p winplayer` must not change when one is added. D-Bus
+  is spoken by our own code (`shell/linux`), so there is no D-Bus crate.
+  No convenience crates (regex, serde, chrono, rand, walkdir, itertools,
+  tempfile, …): std is enough. If you believe another crate is necessary, say
+  why in your report before adding it.
 * **Lints and format.** `cargo fmt` (default settings) and
   `cargo clippy --all-targets -- -D warnings` are clean on Linux and for
   `--target x86_64-pc-windows-gnu`.
@@ -146,6 +166,9 @@ formats for everything the user created, so switching the exe keeps it all.
   * `scripts/test.sh --win` — also clippy for Windows and the portable tests
     under Wine (`cargo test --target x86_64-pc-windows-gnu` uses
     `scripts/wine-runner.sh`). Path handling differs on Windows; run this.
+  * `scripts/e2e-wine.sh`, `scripts/e2e-linux.sh` — the whole app: play a file
+    from the command line, hand over to a running instance, close, resume.
+  * `scripts/test-dbus.sh` — the Linux desktop integration on a private bus.
   * When several people build at once, use a private
     `CARGO_TARGET_DIR` to avoid waiting on the build lock.
 
@@ -155,6 +178,23 @@ formats for everything the user created, so switching the exe keeps it all.
 `target/x86_64-pc-windows-gnu/release/WinPlayer.exe`. It is statically linked
 and needs only DLLs that ship with Windows 10/11. A native build on Windows
 (`cargo build --release`, MSVC) must work too.
+
+`scripts/build-linux.sh` builds the Linux package,
+`target/dist/winplayer-<version>-linux-x86_64.tar.gz` (program, menu entry,
+icons, per-user `install.sh` / `uninstall.sh`, README); `--appimage` also
+makes an AppImage. The parts are in `packaging/linux/`; its icons are rendered
+from `crates/winplayer/res/app.svg` by `icons/render.sh`. The program may link
+only to glibc, libgcc and ALSA (the script checks), and it needs the glibc of
+the system it was built on, so releases are built on Ubuntu 22.04 (glibc 2.35).
+
+Both scripts rewrite build paths (`scripts/release-lib.sh`) and fail if the
+result still holds one, or the repository's address.
+
+`packaging/linux/NOT-READY` keeps the CI from building and publishing the
+Linux package. Delete it once `crates/winplayer` opens a real window on Linux
+and `scripts/e2e-linux.sh` passes; nothing else has to change. That test
+expects the window to set `_NET_WM_PID` and accept `WM_DELETE_WINDOW` (winit
+does both), and the menu entry expects the window class `winplayer`.
 
 ## Targets
 
