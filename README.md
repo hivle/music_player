@@ -1,18 +1,22 @@
 # WinPlayer
 
-A small, native Windows 10/11 music player with a dark, matte 2010-style look, an album-art library, synced lyrics and a mini mode.
+A small, native Windows 10/11 music player with a 2010-style look in light and dark, an album-art library, synced lyrics and a mini mode.
 
-![Albums](docs/screenshots/albums.png)
-
-| Album page | Songs grouped by album |
+| Playlist (light) | Albums (dark) |
 |---|---|
-| ![Album page](docs/screenshots/album-page.png) | ![Songs](docs/screenshots/songs.png) |
+| ![Playlist, light theme](docs/screenshots/playlist-light.png) | ![Albums, dark theme](docs/screenshots/albums-dark.png) |
 
-| Now Playing with synced lyrics | Mini mode |
+| Synced lyrics | All songs |
 |---|---|
-| ![Now Playing](docs/screenshots/now-playing.png) | ![Mini mode](docs/screenshots/mini-mode.png) |
+| ![Lyrics view](docs/screenshots/lyrics-light.png) | ![Songs, dark theme](docs/screenshots/songs-dark.png) |
 
-*Screenshots were taken with a generated test library, running under Wine.*
+Mini mode:
+
+![Mini mode, light](docs/screenshots/mini-light.png)
+
+![Mini mode, dark](docs/screenshots/mini-dark.png)
+
+*Screenshots show the Rust version with a made-up demo library, running under Wine.*
 
 ## Features
 
@@ -28,7 +32,17 @@ A small, native Windows 10/11 music player with a dark, matte 2010-style look, a
 
 ## Download
 
-Get `WinPlayer.exe` from the [Releases page](../../releases). It is a single file with nothing to install. Windows may show a "Windows protected your PC" warning because the file is not signed; choose **More info**, then **Run anyway**.
+Get `WinPlayer.exe` from the [Releases page](../../releases). It is a single file with nothing to install.
+
+- **Rust preview (the look in the screenshots):** the newest release named "WinPlayer (Rust preview)".
+- **Classic C++ build (older dark look):** the release marked "Latest".
+
+
+
+- **Rust preview (the look in the screenshots):** the newest release named "WinPlayer (Rust preview)".
+- **Classic C++ build (older dark look):** the release marked "Latest".
+
+Windows may show a "Windows protected your PC" warning because the file is not signed; choose **More info**, then **Run anyway**.
 
 ## Build from source
 
