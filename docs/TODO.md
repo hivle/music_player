@@ -4,7 +4,7 @@ Planned work, not started. Newest requests at the bottom.
 
 ## Linux version
 
-After the Windows version is finished and merged.
+On hold. Not scheduled; pick up only when asked.
 
 - Replace the Windows-only layers behind the existing crate boundaries:
   audio output (WASAPI -> a cross-platform backend), window and drawing
