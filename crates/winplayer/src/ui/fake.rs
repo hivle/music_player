@@ -391,6 +391,9 @@ impl FakeModel {
                 resume: true,
                 language: Language::Auto,
                 theme: wp_ui::theme::Mode::FollowWindows,
+                notify: true,
+                update_check: None,
+                update: None,
             },
             frozen: true,
             started: None,
@@ -439,6 +442,18 @@ impl FakeModel {
     }
 
     /// Removes the lyrics of the song playing (the no-lyrics state).
+    /// A build with the update check, and a newer version found: the
+    /// bottom strip shows the notice and Options its toggle.
+    pub fn with_update(mut self, version: &str) -> FakeModel {
+        self.settings.update_check = Some(true);
+        self.settings.update = Some(UpdateInfo {
+            version: version.to_owned(),
+            notes: "Faster start-up and a quieter tray".into(),
+            has_link: true,
+        });
+        self
+    }
+
     pub fn without_lyrics(mut self) -> FakeModel {
         self.lyrics = None;
         self
@@ -1061,6 +1076,16 @@ impl ViewModel for FakeModel {
             Command::SetLanguage(l) => self.settings.language = l,
             Command::SetCloseToTray(on) => self.settings.close_to_tray = on,
             Command::SetResume(on) => self.settings.resume = on,
+            Command::SetNotify(on) => self.settings.notify = on,
+            Command::SetUpdateCheck(on) => {
+                if self.settings.update_check.is_some() {
+                    self.settings.update_check = Some(on);
+                }
+                if !on {
+                    self.settings.update = None;
+                }
+            }
+            Command::DismissUpdate => self.settings.update = None,
             Command::ThemeChanged(m) => self.settings.theme = m,
             // Dialogs, Explorer, files, theme saving and closing are the app's.
             Command::ImportPlaylist
@@ -1069,6 +1094,7 @@ impl ViewModel for FakeModel {
             | Command::OpenSongFolder
             | Command::ShowInFolder(_)
             | Command::OpenPaths(_)
+            | Command::OpenUpdate
             | Command::Minimized
             | Command::Close
             | Command::Exit => {}

@@ -327,8 +327,12 @@ pub enum AppEvent {
     /// Navigation state changed ([`App::nav`](crate::app::App::nav): tab,
     /// album page, shown playlist, Lyrics view, mini mode).
     NavChanged,
-    /// Music folders, close-to-tray, resume or language changed.
+    /// Music folders, close-to-tray, resume, language, "Notify on track
+    /// change" or "Check for updates" changed.
     SettingsChanged,
+    /// The update notice appeared, changed or went away
+    /// ([`App::update_notice`](crate::app::App::update_notice)).
+    UpdateChanged,
     /// A track could not be played (it is marked unplayable and skipped).
     TrackFailed {
         /// The track's path.

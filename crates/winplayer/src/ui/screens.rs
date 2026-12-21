@@ -612,6 +612,8 @@ pub enum Demo {
     HoverLyric(usize),
     /// Keyboard focus cues on, focus on the list.
     FocusList,
+    /// The settings menu with its Options submenu open.
+    OptionsMenu,
 }
 
 /// The screens: main window, mini mode and popups.
@@ -755,6 +757,16 @@ impl Screens {
             .any(|w| w.visible())
     }
 
+    /// Whether the user can see the main or the mini window: shown and
+    /// not minimised.
+    pub fn is_on_screen(&self) -> bool {
+        [self.sh.main.borrow().clone(), self.sh.mini.borrow().clone()]
+            .into_iter()
+            .flatten()
+            // SAFETY: plain query on our own window.
+            .any(|w| w.visible() && !unsafe { IsIconic(w.hwnd()) }.as_bool())
+    }
+
     /// Main window position (physical px) and size (width, height; DIPs),
     /// to save.
     pub fn placement(&self) -> Option<((i32, i32), (f32, f32))> {
@@ -797,6 +809,15 @@ impl Screens {
                 sh.send(Do::Open(PopupReq::Settings, Anchor::settings(right), 0));
                 self.hover_popup(3);
             }
+            Demo::OptionsMenu => {
+                let right = main
+                    .with::<MainWin, _>(|_, ui| ui.size().0 - 9.0)
+                    .unwrap_or(metrics::MIN_W - 9.0);
+                sh.send(Do::Open(PopupReq::Settings, Anchor::settings(right), 0));
+                // The submenu opens from the menu's Options row once the
+                // menu exists (`demo_settle`).
+                DEMO_SUB.with(|d| d.set(true));
+            }
             Demo::Picker => {
                 sh.send(Do::Open(PopupReq::Picker, Anchor::picker(), 0));
                 self.hover_popup(2);
@@ -837,6 +858,20 @@ impl Screens {
     /// Ties a pending demo hover to the popup once it exists (called by the
     /// demo after one turn of the message loop).
     pub fn demo_settle(&self) {
+        if DEMO_SUB.with(Cell::get) {
+            // Stays pending until the menu exists (call again after
+            // another turn of the loop).
+            let top = self.sh.popups.borrow().last().map(|(_, w)| w.clone());
+            let opened = top
+                .and_then(|w| {
+                    w.with::<PopupWin, _>(|h, ui| h.demo_open_sub(ui, &PopupReq::Options))
+                })
+                .is_some();
+            if opened {
+                DEMO_SUB.with(|d| d.set(false));
+            }
+            return;
+        }
         let pending = DEMO_HOVER.with(|d| d.borrow_mut().take());
         if let Some((sh, item)) = pending {
             let top = sh.popups.borrow().last().map(|(_, w)| w.clone());
@@ -860,6 +895,7 @@ impl Screens {
 }
 
 thread_local! {
+    static DEMO_SUB: Cell<bool> = const { Cell::new(false) };
     static DEMO_HOVER: RefCell<Option<(Rc<Shared>, usize)>> = const { RefCell::new(None) };
 }
 

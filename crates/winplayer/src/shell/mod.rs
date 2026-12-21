@@ -4,7 +4,9 @@
 //! * [`instance`]: single instance — a second launch forwards its files
 //!   ("Open with", double-click in Explorer) to the running app and exits;
 //! * [`tray`]: the notification-area icon (tooltip "Title – Artist", click =
-//!   show the window, right click = Play/Pause, Previous, Next, Show, Exit);
+//!   show the window, right click = Play/Pause, Previous, Next, Show, Exit)
+//!   and its notifications ("balloons"); [`wheel`]: the mouse wheel over
+//!   the icon changes the volume;
 //! * [`smtc`]: the Windows media flyout + hardware media keys through
 //!   `SystemMediaTransportControls`; [`media_keys`]: the `RegisterHotKey`
 //!   fallback and `WM_APPCOMMAND` mapping;
@@ -30,6 +32,8 @@ pub mod instance;
 pub mod smtc;
 #[cfg(windows)]
 pub mod tray;
+#[cfg(windows)]
+pub mod wheel;
 
 /// Media-key mapping (portable part; hotkeys are registered by the sink).
 pub mod media_keys {
@@ -92,16 +96,55 @@ pub fn tooltip_for(t: Option<&TrackInfo>) -> Vec<u16> {
         s.push_str(" \u{2013} ");
         s.push_str(artist);
     }
+    utf16_max(&s, 127)
+}
+
+/// `s` as UTF-16 of at most `max` units, cut with "…" without splitting a
+/// surrogate pair (the fixed-size text fields of `NOTIFYICONDATA`: `szTip`
+/// 127, `szInfoTitle` 63, `szInfo` 255, each plus the terminating NUL).
+pub fn utf16_max(s: &str, max: usize) -> Vec<u16> {
     let mut w: Vec<u16> = s.encode_utf16().collect();
-    const MAX: usize = 127;
-    if w.len() > MAX {
-        w.truncate(MAX - 1);
+    if w.len() > max {
+        w.truncate(max.saturating_sub(1));
         if w.last().is_some_and(|&c| (0xD800..0xDC00).contains(&c)) {
             w.pop();
         }
-        w.push(0x2026);
+        if max > 0 {
+            w.push(0x2026);
+        }
     }
     w
+}
+
+/// Longest notification title (`NOTIFYICONDATA::szInfoTitle`).
+pub const NOTICE_TITLE_MAX: usize = 63;
+/// Longest notification text (`NOTIFYICONDATA::szInfo`).
+pub const NOTICE_TEXT_MAX: usize = 255;
+
+/// The two text fields of a tray notification, cut to fit. The shell shows
+/// nothing when the text is empty, so a notice with only a title is shown
+/// as text.
+pub fn notice_fields(n: &crate::app::Notice) -> (Vec<u16>, Vec<u16>) {
+    if n.text.trim().is_empty() {
+        (Vec::new(), utf16_max(&n.title, NOTICE_TEXT_MAX))
+    } else {
+        (
+            utf16_max(&n.title, NOTICE_TITLE_MAX),
+            utf16_max(&n.text, NOTICE_TEXT_MAX),
+        )
+    }
+}
+
+/// The tray tooltip while the wheel changes the volume: "Volume 70%".
+pub fn volume_tip(volume: f32, muted: bool, chinese: bool) -> Vec<u16> {
+    let pct = (volume.clamp(0.0, 1.0) * 100.0).round() as u32;
+    let s = match (chinese, muted) {
+        (false, false) => format!("Volume {pct}%"),
+        (false, true) => format!("Volume {pct}% (muted)"),
+        (true, false) => format!("音量 {pct}%"),
+        (true, true) => format!("音量 {pct}%（静音）"),
+    };
+    s.encode_utf16().collect()
 }
 
 /// The single-instance forwarding payload (`WM_COPYDATA`, `dwData` =
@@ -304,6 +347,50 @@ mod tests {
         assert!(w.len() <= 127);
         assert_eq!(*w.last().unwrap(), 0x2026);
         assert!(String::from_utf16(&w).is_ok());
+    }
+
+    #[test]
+    fn notification_text_fits_the_shell_fields() {
+        let notice = |title: &str, text: &str| crate::app::Notice {
+            title: title.into(),
+            text: text.into(),
+        };
+        let s = |w: &[u16]| String::from_utf16(w).unwrap();
+        let (title, text) = notice_fields(&notice("纸飞机", "The Invented · Lanterns"));
+        assert_eq!(
+            (s(&title), s(&text)),
+            ("纸飞机".to_owned(), "The Invented · Lanterns".to_owned())
+        );
+        // The shell shows nothing for an empty text: a bare title is the
+        // text.
+        let (title, text) = notice_fields(&notice("Untitled Demo", "  "));
+        assert_eq!(
+            (s(&title), s(&text)),
+            (String::new(), "Untitled Demo".into())
+        );
+        // Long strings are cut to 63 / 255 units with "…", never inside a
+        // surrogate pair, whatever the offset.
+        for pad in 0..3 {
+            let long = format!("{}{}", "a".repeat(pad), "𝄞".repeat(300));
+            let (title, text) = notice_fields(&notice(&long, &long));
+            assert!(title.len() <= NOTICE_TITLE_MAX && title.len() >= NOTICE_TITLE_MAX - 1);
+            assert!(text.len() <= NOTICE_TEXT_MAX && text.len() >= NOTICE_TEXT_MAX - 1);
+            for w in [&title, &text] {
+                assert_eq!(*w.last().unwrap(), 0x2026);
+                assert!(String::from_utf16(w).is_ok(), "pad {pad}");
+            }
+        }
+        // Exactly at the limit: unchanged.
+        let exact = "é".repeat(NOTICE_TITLE_MAX);
+        let (title, _) = notice_fields(&notice(&exact, "x"));
+        assert_eq!(s(&title), exact);
+        assert_eq!(utf16_max("abc", 0), Vec::<u16>::new());
+        assert_eq!(s(&utf16_max("abc", 2)), "a…");
+
+        assert_eq!(s(&volume_tip(0.7, false, false)), "Volume 70%");
+        assert_eq!(s(&volume_tip(0.049, true, false)), "Volume 5% (muted)");
+        assert_eq!(s(&volume_tip(1.5, false, true)), "音量 100%");
+        assert_eq!(s(&volume_tip(0.0, true, true)), "音量 0%（静音）");
     }
 
     #[test]

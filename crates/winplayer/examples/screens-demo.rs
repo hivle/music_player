@@ -2,13 +2,14 @@
 // invented content of docs/design/mockup/data.js, nothing plays.
 //
 //     screens-demo [--screen playlist|albums|songs|history|lyrics|nolyrics|
-//                            menu|picker|upnext|empty|mini]
+//                            menu|options|picker|upnext|empty|mini]
 //                  [--theme light|dark|system] [--mode light|dark|system]
 //                  [--pos X,Y] [--width W] [--height H]
-//                  [--live] [--zh] [--log FILE]
+//                  [--live] [--zh] [--log FILE] [--update VERSION]
 //
 // --screen puts the window in the state the matching mockup screen shows
-// (selection, hover, open popup); --live lets the fake clock run.
+// (selection, hover, open popup); --live lets the fake clock run; --update
+// shows the update notice for that version (and the Options toggle).
 // Commands the screens send are printed on stderr.
 //
 // (Plain comments, not doc comments: a development shim include!s this
@@ -141,6 +142,9 @@ mod demo {
         } else {
             FakeModel::new()
         };
+        if let Some(v) = arg(&args, "--update") {
+            fake = fake.with_update(&v);
+        }
         if args.iter().any(|a| a == "--live") {
             fake.set_frozen(false);
         }
@@ -171,7 +175,7 @@ mod demo {
         settle();
         // The mockup's pointer and selection for each screen.
         match screen.as_str() {
-            "playlist" | "menu" => {
+            "playlist" | "menu" | "options" => {
                 screens.demo(Demo::Select(vec![6]));
                 screens.demo(Demo::HoverRow(8));
             }
@@ -187,6 +191,7 @@ mod demo {
         }
         match screen.as_str() {
             "menu" => screens.demo(Demo::SettingsMenu),
+            "options" => screens.demo(Demo::OptionsMenu),
             "picker" => screens.demo(Demo::Picker),
             "upnext" => screens.demo(Demo::UpNext),
             "songs" => screens.demo(Demo::ContextMenu(31)),
@@ -194,6 +199,12 @@ mod demo {
         }
         settle();
         screens.demo_settle();
+        if screen == "options" {
+            // The submenu opens from the menu, once that exists.
+            settle();
+            screens.demo_settle();
+            settle();
+        }
         let code = window::run();
         wp_ui::gfx::shutdown();
         std::process::exit(code);

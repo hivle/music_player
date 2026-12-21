@@ -357,6 +357,24 @@ pub struct SettingsState {
     /// it changes; the skin button and the menu report changes back with
     /// [`Command::ThemeChanged`].
     pub theme: wp_ui::theme::Mode,
+    /// Tray notification when a track starts while no window is on screen.
+    pub notify: bool,
+    /// "Check for updates": `None` when this build has no update check
+    /// (the menu item is hidden), else whether it is on.
+    pub update_check: Option<bool>,
+    /// A newer version to mention in the bottom strip (not dismissed).
+    pub update: Option<UpdateInfo>,
+}
+
+/// A newer version of the app.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct UpdateInfo {
+    /// The version ("2.1.0").
+    pub version: String,
+    /// One line about it ("" = none): the notice's tooltip.
+    pub notes: String,
+    /// There is a download page to open ([`Command::OpenUpdate`]).
+    pub has_link: bool,
 }
 
 /// Rows of the list on screen (indices into [`ListData::rows`]).
@@ -490,6 +508,15 @@ pub enum Command {
     SetCloseToTray(bool),
     /// Resume the last song on start.
     SetResume(bool),
+    /// Tray notification on track change on / off.
+    SetNotify(bool),
+    /// Check for updates on / off.
+    SetUpdateCheck(bool),
+    /// The update notice was clicked: open the download page in the
+    /// browser.
+    OpenUpdate,
+    /// The × on the update notice: do not mention this version again.
+    DismissUpdate,
     /// Minimise the main window (the screens already did; e.g. to hide the
     /// tray state).
     Minimized,

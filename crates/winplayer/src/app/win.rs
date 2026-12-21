@@ -34,10 +34,20 @@
 //! | `WM_APP_OPEN` (+7) | instance window | forwarded files are ready |
 //! | `WM_APP_EVENTS` (+8) | the App itself | [`AppEvent`]s queued → subscribers |
 //! | `WM_APP_LYRICS` (+9) | lyrics loader | lyrics loaded |
+//! | `WM_APP_UPDATE` (+11) | update check | the version file was read (or not) |
+//! | `WM_APP_TRAY_WHEEL` (+12) | wheel hook (`shell::wheel`) | wheel over the tray icon: `wParam` notches; `lParam` 1 = pointer left |
 //!
 //! Timers on the sink: [`Timer::Position`] (0x5701), [`Timer::SavePlaylists`]
-//! (0x5702) and a retry timer (0x5703). Hotkeys `0x5750..0x5753` (media
-//! keys, only when SMTC is unavailable).
+//! (0x5702), a retry timer (0x5703) and the one-shots [`Timer::TrackNotice`]
+//! (0x5704) and [`Timer::UpdateCheck`] (0x5705). Hotkeys `0x5750..0x5753`
+//! (media keys, only when SMTC is unavailable).
+//!
+//! # Tray
+//!
+//! Besides clicks and the menu: [`Host::notify`] shows a notification on
+//! the icon when no window is on screen ([`Sink::set_ui_hidden_probe`]
+//! tells), a click on it shows the window, and while the pointer is over
+//! the icon the mouse wheel changes the volume.
 //!
 //! # Borrowing
 //!
@@ -62,17 +72,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
     GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SetTimer, SetWindowLongPtrW, GWLP_USERDATA, HWND_MESSAGE, MSGFLT_ALLOW,
-    WINDOW_EX_STYLE, WM_APPCOMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_ENDSESSION, WM_HOTKEY, WM_NCDESTROY, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER,
-    WM_USER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WINDOW_EX_STYLE, WM_APPCOMMAND, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_MOUSEMOVE, WM_NCDESTROY, WM_QUERYENDSESSION,
+    WM_SETTINGCHANGE, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use wp_audio::engine::PlayState;
 use wp_core::track::TrackInfo;
 
 use super::{
-    App, AppEvent, Command, Host, Timer, Wake, Waker, WM_APP_OPEN, WM_APP_RETRY, WM_APP_SMTC,
-    WM_APP_TRAY,
+    App, AppEvent, Command, Host, Notice, Timer, Wake, Waker, WM_APP_OPEN, WM_APP_RETRY,
+    WM_APP_SMTC, WM_APP_TRAY, WM_APP_TRAY_WHEEL,
 };
 use crate::shell::{self, dialogs, media_keys, smtc::Smtc, tray::Tray};
 
@@ -82,6 +92,10 @@ const OPEN_TIMER: usize = 1; // on the instance window
 const OPEN_DELAY_MS: u32 = 200; // merges the one-file-per-process launches of a multi-select
 const NIN_SELECT: u32 = WM_USER;
 const NIN_KEYSELECT: u32 = WM_USER + 1;
+const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
+const NIN_POPUPOPEN: u32 = WM_USER + 6;
+/// Most notches one wheel message may apply (a free-spinning wheel).
+const MAX_WHEEL_NOTCHES: isize = 20;
 
 /// Posts wakes to the sink window from any thread.
 struct PostWaker {
@@ -130,6 +144,8 @@ struct Inner {
     taskbar_created: Cell<u32>,
     open_paths: RefCell<Vec<String>>,
     shell_up: Cell<bool>,
+    /// "No window is on screen" (set by the UI; must not borrow the App).
+    ui_hidden: RefCell<Option<Box<dyn Fn() -> bool>>>,
 }
 
 fn hwnd(h: isize) -> HWND {
@@ -167,6 +183,21 @@ impl Host for Inner {
 
     fn has_tray(&self) -> bool {
         self.tray.borrow().as_ref().is_some_and(Tray::is_added)
+    }
+
+    fn ui_hidden(&self) -> bool {
+        self.has_tray() && self.ui_hidden.borrow().as_ref().is_some_and(|f| f())
+    }
+
+    fn notify(&self, notice: &Notice) {
+        // Called from inside the App: `try_borrow` in case the tray is
+        // busy (it never is on this path; a skipped notice is harmless).
+        if let Ok(mut t) = self.tray.try_borrow_mut() {
+            if let Some(t) = t.as_mut() {
+                let (title, text) = shell::notice_fields(notice);
+                t.balloon(&title, &text);
+            }
+        }
     }
 }
 
@@ -294,7 +325,14 @@ impl Inner {
 
     fn tray_event(&self, event: u32, wp: WPARAM) {
         match event {
-            NIN_SELECT | NIN_KEYSELECT => self.deliver(Pending::Command(Command::ShowWindow)),
+            NIN_SELECT | NIN_KEYSELECT | NIN_BALLOONUSERCLICK => {
+                self.deliver(Pending::Command(Command::ShowWindow));
+            }
+            WM_MOUSEMOVE | NIN_POPUPOPEN => {
+                if let Some(t) = self.tray.borrow().as_ref() {
+                    t.pointer_over();
+                }
+            }
             WM_CONTEXTMENU => {
                 let mut pt = POINT {
                     x: (wp.0 & 0xFFFF) as i16 as i32,
@@ -315,6 +353,49 @@ impl Inner {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+impl Inner {
+    /// `WM_APP_TRAY_WHEEL`: the wheel turned over the tray icon (`notches`,
+    /// positive = up), or the pointer left it (`left`).
+    fn tray_wheel(&self, notches: isize, left: bool) {
+        if left {
+            if let Some(t) = self.tray.borrow_mut().as_mut() {
+                t.set_tip_override(None);
+            }
+            return;
+        }
+        // The icon may have moved since the hook saw the event.
+        let over = self
+            .tray
+            .borrow()
+            .as_ref()
+            .is_some_and(Tray::wheel_still_over);
+        if !over {
+            if let Some(t) = self.tray.borrow_mut().as_mut() {
+                t.set_tip_override(None);
+            }
+            return;
+        }
+        if notches == 0 {
+            return;
+        }
+        let cmd = if notches > 0 {
+            Command::VolumeUp
+        } else {
+            Command::VolumeDown
+        };
+        for _ in 0..notches.abs().min(MAX_WHEEL_NOTCHES) {
+            self.deliver(Pending::Command(cmd));
+        }
+        if let Some(tip) =
+            self.read_app(|a| shell::volume_tip(a.volume(), a.muted(), a.is_chinese()))
+        {
+            if let Some(t) = self.tray.borrow_mut().as_mut() {
+                t.set_tip_override(Some(tip));
+            }
         }
     }
 }
@@ -414,6 +495,10 @@ extern "system" fn sink_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             inner.tray_event((lp.0 as u32) & 0xFFFF, wp);
             LRESULT(0)
         }
+        WM_APP_TRAY_WHEEL => {
+            inner.tray_wheel(wp.0 as isize, lp.0 == 1);
+            LRESULT(0)
+        }
         WM_APP_SMTC => {
             if let Some(c) = Command::from_code(wp.0) {
                 inner.deliver(Pending::Command(c));
@@ -430,6 +515,14 @@ extern "system" fn sink_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_APP_OPEN => {
             let paths = std::mem::take(&mut *inner.open_paths.borrow_mut());
             inner.deliver(Pending::Open(paths));
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            // Something asks every window of the process to close
+            // (`taskkill`, an installer's Restart Manager). The default
+            // would destroy this window and leave the app running without
+            // its tray icon and its wake-ups: exit properly instead.
+            inner.deliver(Pending::Command(Command::Exit));
             LRESULT(0)
         }
         WM_QUERYENDSESSION => {
@@ -569,6 +662,7 @@ impl Sink {
             taskbar_created: Cell::new(0),
             open_paths: RefCell::new(Vec::new()),
             shell_up: Cell::new(false),
+            ui_hidden: RefCell::new(None),
         });
         store_userdata(h, &inner);
         // SAFETY: plain calls.
@@ -665,6 +759,14 @@ impl Sink {
             }
         }
         self.inner.with_app(|a| a.refresh_shell());
+    }
+
+    /// Tells the sink how to find out that no window of the app is on
+    /// screen (hidden in the tray or minimised): only then are tray
+    /// notifications shown. `f` is called from inside App calls, so it must
+    /// not borrow the App. Without a probe nothing is ever notified.
+    pub fn set_ui_hidden_probe(&self, f: impl Fn() -> bool + 'static) {
+        *self.inner.ui_hidden.borrow_mut() = Some(Box::new(f));
     }
 
     /// SMTC is active (else media-key hotkeys are used).
@@ -850,6 +952,7 @@ impl Sink {
 impl Drop for Sink {
     fn drop(&mut self) {
         self.inner.shutdown_shell();
+        self.inner.ui_hidden.borrow_mut().take();
         self.inner.waker.hwnd.store(0, Ordering::SeqCst);
         let h = self.inner.hwnd.replace(0);
         if h != 0 {
@@ -970,6 +1073,13 @@ mod tests {
             // SAFETY: posting to our own window.
             unsafe {
                 PostMessageW(Some(self.sink.hwnd()), msg, WPARAM(wp), LPARAM(0)).unwrap();
+            }
+        }
+
+        fn post_lp(&self, msg: u32, wp: usize, lp: isize) {
+            // SAFETY: posting to our own window.
+            unsafe {
+                PostMessageW(Some(self.sink.hwnd()), msg, WPARAM(wp), LPARAM(lp)).unwrap();
             }
         }
 
@@ -1212,6 +1322,90 @@ mod tests {
         assert!(!f.app.borrow().is_quitting());
     }
 
+    /// The tray's part that needs no pointer: a click on a notification
+    /// shows the window, the notification timer is a real one-shot window
+    /// timer, and wheel messages count only while the pointer is over the
+    /// icon.
+    #[test]
+    fn tray_notifications_and_wheel_messages() {
+        let _one = shell::wheel::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = TempDir::new("sink_tray");
+        let m = songs(&tmp);
+        let f = fixture(&tmp.path("data"), None);
+        let hidden = Rc::new(Cell::new(true));
+        {
+            let h = Rc::clone(&hidden);
+            f.sink.set_ui_hidden_probe(move || h.get());
+        }
+        // No tray icon yet: nothing can be notified, so nothing is armed.
+        assert!(!f.sink.host().ui_hidden());
+        f.sink.with_app(|a| a.start(&[])).unwrap();
+        f.sink.init_shell(HWND::default(), true);
+        let has_tray = f.sink.host().has_tray();
+        assert_eq!(f.sink.host().ui_hidden(), has_tray);
+        f.sink
+            .with_app(|a| a.open_paths(&[wp_core::paths::join(&m, "Alpha/01 Dawn.wav")]))
+            .unwrap();
+        f.render(0.05);
+        f.pump_until("the track", |f| f.app.borrow().history().list().len() == 1);
+        assert_eq!(f.app.borrow().track_notice, has_tray);
+        // The one-shot fires through the window and stops itself (with a
+        // notification area this shows the notification).
+        f.pump_until("the notice timer", |f| !f.app.borrow().track_notice);
+        f.pump_for(1200);
+        assert!(!f.app.borrow().track_notice);
+        // A window is on screen again: the next start arms nothing.
+        hidden.set(false);
+        f.sink.with_app(|a| a.stop()).unwrap();
+        f.sink.with_app(|a| a.play_pause()).unwrap();
+        f.render(0.05);
+        f.pump_for(50);
+        assert!(!f.app.borrow().track_notice);
+
+        // A click on the notification shows the window.
+        assert!(!f.saw(&AppEvent::ShowWindow));
+        f.post_lp(WM_APP_TRAY, 0, NIN_BALLOONUSERCLICK as isize);
+        f.pump_until("show", |f| f.saw(&AppEvent::ShowWindow));
+        // Pointer moves over the icon are harmless without an icon
+        // rectangle under the pointer; so is "the pointer left".
+        f.post_lp(WM_APP_TRAY, 0, WM_MOUSEMOVE as isize);
+        f.post_lp(WM_APP_TRAY, 0, NIN_POPUPOPEN as isize);
+        f.post_lp(WM_APP_TRAY_WHEEL, 0, 1);
+        // Wheel notches count only while the pointer is over the icon
+        // (the hook is the only sender; a stray message changes nothing).
+        let v0 = f.app.borrow().volume();
+        f.post_lp(WM_APP_TRAY_WHEEL, 3, 0);
+        f.post_lp(WM_APP_TRAY_WHEEL, (-2isize) as usize, 0);
+        f.pump_for(60);
+        if !shell::wheel::is_installed() {
+            assert_eq!(f.app.borrow().volume(), v0);
+        }
+        // Removing the tray removes the hook, whatever happened.
+        f.sink.shutdown_shell();
+        assert!(!shell::wheel::is_installed());
+        assert!(!f.sink.host().ui_hidden());
+    }
+
+    /// `taskkill` and installers send `WM_CLOSE` to every window of the
+    /// process, this hidden one included: the app exits (saving first)
+    /// instead of losing the window its tray icon and workers talk to.
+    #[test]
+    fn wm_close_on_the_sink_exits_the_app() {
+        let tmp = TempDir::new("sink_close");
+        let f = fixture(&tmp.path("data"), None);
+        f.sink.with_app(|a| a.start(&[])).unwrap();
+        assert_eq!(f.send(WM_CLOSE, 0), 0);
+        // SAFETY: plain query.
+        assert!(unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(f.sink.hwnd())).as_bool()
+        });
+        f.pump_until("WM_QUIT", |f| f.quits.get() > 0);
+        assert!(f.app.borrow().is_quitting());
+        assert!(f.saw(&AppEvent::Quit));
+    }
+
     #[test]
     fn quit_reaches_the_subscribers_once_and_ends_the_loop() {
         let tmp = TempDir::new("sink_quit");
@@ -1221,6 +1415,7 @@ mod tests {
         f.sink.command(Command::Exit);
         f.sink.command(Command::Exit);
         f.post(WM_APP_SMTC, Command::Exit.code());
+        f.post(WM_CLOSE, 0);
         f.pump_until("WM_QUIT", |f| f.quits.get() > 0);
         f.pump_for(80);
         assert_eq!(f.quits.get(), 1);

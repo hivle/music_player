@@ -20,7 +20,9 @@
 //! platform then calls [`App::take_events`] and hands them to the UI, so an
 //! event is never delivered inside the call that caused it. There are no
 //! polling timers: the only periodic timer is [`Timer::Position`], running
-//! while playing **and** the UI is visible ([`App::set_ui_visible`]).
+//! while playing **and** the UI is visible ([`App::set_ui_visible`]); the
+//! others are one-shots (saving, the tray notification, the next update
+//! check; see the `notices` module docs for the last two).
 //!
 //! # Persistence
 //!
@@ -33,6 +35,7 @@
 mod history;
 mod host;
 mod lyrics;
+mod notices;
 mod playlists;
 mod queue;
 mod session;
@@ -42,6 +45,8 @@ mod types;
 mod tests;
 #[cfg(test)]
 mod tests_edge;
+#[cfg(test)]
+mod tests_notices;
 #[cfg(test)]
 pub(crate) mod testutil;
 
@@ -72,6 +77,9 @@ use crate::covers::{CodecFactory, CoverCache};
 pub use history::{History, TIMES_FILE_NAME};
 pub use host::*;
 pub use lyrics::{lrc_name, EMBEDDED as EMBEDDED_LYRICS};
+pub use notices::{
+    track_notice, UpdateConfig, UpdateNotice, TRACK_NOTICE_DELAY_MS, UPDATE_START_DELAY_MS,
+};
 pub use playlists::{Playlists, UserList};
 pub use queue::Queue;
 pub use session::QUEUE_FILE_NAME;
@@ -109,6 +117,24 @@ pub mod keys {
     pub const THEME: &str = "theme";
     /// Albums tab order: `artist` (default), `title`, `year`, `added`.
     pub const ALBUM_SORT: &str = "albums.sort";
+    /// Tray notification when a track starts while no window is on screen
+    /// (default true). New with the Rust app.
+    pub const TRAY_NOTIFY: &str = "tray.notify";
+    /// The "WinPlayer is still playing" hint was shown (once ever).
+    pub const TRAY_HINT_SHOWN: &str = "tray.hint_shown";
+    /// Check for updates (default true; only in a build with an update
+    /// address).
+    pub const UPDATE_CHECK: &str = "update.check";
+    /// Unix seconds of the last update check.
+    pub const UPDATE_LAST: &str = "update.last";
+    /// The newest version a check found, if newer than the one running.
+    pub const UPDATE_SEEN: &str = "update.seen";
+    /// Its download page (`https://…`, may be empty).
+    pub const UPDATE_URL: &str = "update.url";
+    /// One line about it (may be empty).
+    pub const UPDATE_NOTES: &str = "update.notes";
+    /// The version whose notice the user closed.
+    pub const UPDATE_DISMISSED: &str = "update.dismissed";
 }
 
 /// A track's title for display: the title tag, else the file name without
@@ -155,6 +181,9 @@ pub struct AppConfig {
     /// The Windows display language is Chinese (resolves
     /// [`Language::Auto`]).
     pub system_chinese: bool,
+    /// The update reminder (`None` = this build has none: no request is
+    /// ever made).
+    pub update: Option<UpdateConfig>,
 }
 
 impl std::fmt::Debug for AppConfig {
@@ -165,6 +194,7 @@ impl std::fmt::Debug for AppConfig {
             .field("default_music_folder", &self.default_music_folder)
             .field("covers", &self.covers.is_some())
             .field("system_chinese", &self.system_chinese)
+            .field("update", &self.update)
             .finish()
     }
 }
@@ -178,6 +208,7 @@ impl AppConfig {
             default_music_folder: None,
             covers: None,
             system_chinese: false,
+            update: None,
         }
     }
 
@@ -197,6 +228,7 @@ impl AppConfig {
             default_music_folder: crate::shell::music_folder(),
             covers: Some(crate::covers::wic_codec::factory()),
             system_chinese: crate::shell::system_language_is_chinese(),
+            update: UpdateConfig::from_build(),
         })
     }
 }
@@ -234,6 +266,8 @@ struct Inbox {
     upcoming: Mutex<Upcoming>,
     stalled_after: AtomicU64,
     lyrics: Mutex<Option<(u64, Option<Lyrics>)>>,
+    /// The update check's answer (`Some(None)` = it failed).
+    update: Mutex<Option<Option<crate::update::Manifest>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -348,6 +382,16 @@ pub struct App {
     ui_visible: bool,
     position_timer: bool,
     save_timer: bool,
+    /// [`Timer::TrackNotice`] is armed.
+    track_notice: bool,
+    /// The queue row last announced (Repeat one does not announce the
+    /// same row again and again).
+    noticed_id: u64,
+    update: Option<UpdateConfig>,
+    /// [`Timer::UpdateCheck`] is armed.
+    update_timer: bool,
+    /// A check is on its way (the worker thread has not answered yet).
+    update_running: bool,
     scan_saved: bool,
     index_saved_version: u64,
     events: Vec<AppEvent>,
@@ -384,6 +428,7 @@ impl App {
             upcoming: Mutex::new(Upcoming::default()),
             stalled_after: AtomicU64::new(0),
             lyrics: Mutex::new(None),
+            update: Mutex::new(None),
         });
 
         let tag_cache = Arc::new(TagCache::new());
@@ -496,6 +541,11 @@ impl App {
             ui_visible: false,
             position_timer: false,
             save_timer: false,
+            track_notice: false,
+            noticed_id: 0,
+            update: cfg.update,
+            update_timer: false,
+            update_running: false,
             scan_saved: false,
             index_saved_version,
             events: Vec::new(),
@@ -526,6 +576,7 @@ impl App {
             self.open_paths(args);
         }
         self.refresh_shell();
+        self.schedule_update_check();
         self.emit(AppEvent::NavChanged);
     }
 
@@ -551,6 +602,8 @@ impl App {
         self.host.set_timer(Timer::SavePlaylists, None);
         self.position_timer = false;
         self.save_timer = false;
+        self.cancel_track_notice();
+        self.schedule_update_check(); // quitting: stops the timer
         self.host.now_playing(None, PlayState::Stopped);
         self.emit(AppEvent::Quit);
     }
@@ -641,6 +694,7 @@ impl App {
                 }
             }
             Wake::Lyrics => self.on_lyrics(),
+            Wake::Update => self.on_update_result(),
             Wake::Events => {}
         }
     }
@@ -659,6 +713,8 @@ impl App {
                 self.save_timer = false;
                 self.save_lists();
             }
+            Timer::TrackNotice => self.on_track_notice_timer(),
+            Timer::UpdateCheck => self.on_update_timer(),
         }
     }
 
@@ -1705,6 +1761,7 @@ impl App {
                     }
                     self.update_upcoming();
                     self.announce_track();
+                    self.arm_track_notice();
                     if let Some(t) = self.queue.list().find(id).cloned() {
                         if self.history.record(&t, unix_now()) {
                             // The history row is a copy with its own id: if

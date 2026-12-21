@@ -2,6 +2,9 @@
 //! 340 × 480): title bar with the caption group, header (cover, title,
 //! meta, LCD, slim lyric line), play bar, tabs or the Lyrics view bar, list
 //! toolbar, the list / Lyrics view / empty state, and the bottom strip.
+//! When a newer version is known, the strip's status text gives way to a
+//! link ("Version 2.1.0 is available") with a small × to dismiss it:
+//! nothing else moves.
 //!
 //! Coordinates: the design measures inside the 1px window border, so a
 //! mockup box (x, y) is client (x + 1, y + 1); see [`c`].
@@ -122,6 +125,9 @@ struct Ids {
     open_folder: Option<WidgetId>,
     empty_add: Option<WidgetId>,
     add: Option<WidgetId>,
+    /// The update notice in the bottom strip, and its ×.
+    update: Option<WidgetId>,
+    update_x: Option<WidgetId>,
 }
 
 /// The main window's handler.
@@ -215,6 +221,36 @@ fn summary_text(s: Summary) -> String {
             }
         }
     }
+}
+
+/// The update notice's label; `short` when the long one does not fit
+/// beside "Add music folder…" (a 340-wide window with a long version).
+fn update_label(version: &str, short: bool) -> String {
+    match (text::is_chinese(), short) {
+        (false, false) => format!("Version {version} is available"),
+        (false, true) => format!("New: {version}"),
+        (true, false) => format!("有新版本 {version}"),
+        (true, true) => format!("新版 {version}"),
+    }
+}
+
+fn update_tooltip(u: &UpdateInfo) -> String {
+    let head = if u.has_link {
+        tr("Open the download page", "打开下载页面").to_owned()
+    } else if text::is_chinese() {
+        format!("WinPlayer {} 已发布", u.version)
+    } else {
+        format!("WinPlayer {} is available", u.version)
+    };
+    if u.notes.is_empty() {
+        return head;
+    }
+    // One line (tooltips are): the note, cut if it is long.
+    let mut notes: String = u.notes.chars().take(60).collect();
+    if notes.len() < u.notes.len() {
+        notes.push('…');
+    }
+    format!("{head} · {notes}")
 }
 
 fn search_placeholder(s: &Snap) -> String {
@@ -391,6 +427,24 @@ impl MainWin {
         let aw = add.preferred_width();
         add.base.rect = c(5.0, 616.0, aw, 20.0);
         ids.add = Some(ui.add(add));
+
+        // The update notice: a flat link where the status text is, and its
+        // ×. Hidden until a newer version is known.
+        let mut upd = Button::new(c(200.0, 616.0, 0.0, 20.0), None, "");
+        upd.style = ButtonStyle::Flat;
+        upd.font = TextStyle::role(Font::StatusButton).no_ellipsis();
+        upd.pad = (5.0, 5.0);
+        upd.text_role = Some(C::AccentText);
+        upd.base.visible = false;
+        ids.update = Some(ui.add(upd));
+        let mut x = IconButton::new(c(306.0, 616.0, 14.0, 20.0), Icon::Remove, C::StatusText);
+        x.base.tooltip = tr(
+            "Hide (do not mention this version again)",
+            "隐藏（不再提示这个版本）",
+        )
+        .into();
+        x.base.visible = false;
+        ids.update_x = Some(ui.add(x));
 
         // SAFETY: registers our own window for Explorer drops.
         unsafe { DragAcceptFiles(ui.hwnd(), true) };
@@ -671,6 +725,22 @@ impl MainWin {
         if let Some(id) = ids.empty_add {
             ui.set_visible(id, empty);
         }
+        // The update notice (`place` sizes it).
+        let update = s.settings.update.as_ref();
+        if let Some(id) = ids.update {
+            ui.set_visible(id, update.is_some());
+            if let Some(u) = update {
+                let tip = update_tooltip(u);
+                ui.update::<Button, _>(id, |b| {
+                    if b.base.tooltip != tip {
+                        b.base.tooltip = tip;
+                    }
+                });
+            }
+        }
+        if let Some(id) = ids.update_x {
+            ui.set_visible(id, update.is_some());
+        }
 
         self.place(ui);
         self.update_animation(ui);
@@ -774,6 +844,29 @@ impl MainWin {
                 .map(|b| b.base.rect)
                 .unwrap_or_default();
             ui.set_rect(id, Rect::xywh(r.l, h - 1.0 - 22.0, r.w(), 20.0));
+        }
+        // The update notice ends where the status text ends (18 from the
+        // edge, clear of the size grip): link, then ×.
+        let version = self
+            .snap
+            .as_ref()
+            .and_then(|s| s.settings.update.as_ref().map(|u| u.version.clone()));
+        if let (Some(version), Some(link), Some(close)) = (version, ids.update, ids.update_x) {
+            let add_r = ids
+                .add
+                .and_then(|id| ui.get::<Button>(id))
+                .map_or(100.0, |b| b.base.rect.r);
+            let right = w - 19.0;
+            let top = h - 1.0 - 22.0;
+            ui.set_rect(close, Rect::xywh(right - 14.0, top, 14.0, 20.0));
+            ui.update::<Button, _>(link, |b| {
+                b.label = update_label(&version, false);
+                if right - 15.0 - b.preferred_width() < add_r + 4.0 {
+                    b.label = update_label(&version, true);
+                }
+                let bw = b.preferred_width();
+                b.base.rect = Rect::xywh(right - 15.0 - bw, top, bw, 20.0);
+            });
         }
     }
 
@@ -1307,13 +1400,16 @@ impl Handler for MainWin {
             .add
             .and_then(|id| ui.get::<Button>(id))
             .map_or(100.0, |b| b.base.rect.r);
-        p.text_drop(
-            &right,
-            Rect::new(add_r + 8.0, strip.t + 1.0, strip.r - 18.0, strip.b),
-            &TextStyle::role(Font::Status).right(),
-            t.c(C::StatusText),
-            t.c(C::TextDrop),
-        );
+        // The update notice (two widgets) takes the status text's place.
+        if s.settings.update.is_none() {
+            p.text_drop(
+                &right,
+                Rect::new(add_r + 8.0, strip.t + 1.0, strip.r - 18.0, strip.b),
+                &TextStyle::role(Font::Status).right(),
+                t.c(C::StatusText),
+                t.c(C::TextDrop),
+            );
+        }
         skin::size_grip(p, strip.r, strip.b);
     }
 
@@ -1416,6 +1512,8 @@ impl Handler for MainWin {
                 self.sh.cmd(Command::AddMusicFolder);
             }
             EventKind::Clicked if is(ids.open_folder) => self.sh.cmd(Command::OpenSongFolder),
+            EventKind::Clicked if is(ids.update) => self.sh.cmd(Command::OpenUpdate),
+            EventKind::Clicked if is(ids.update_x) => self.sh.cmd(Command::DismissUpdate),
             _ => {}
         }
     }

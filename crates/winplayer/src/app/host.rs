@@ -42,6 +42,13 @@ pub const WM_APP_LYRICS: u32 = WM_APP + 9;
 /// Re-deliver wakes that arrived while the App was borrowed (sink window
 /// only; see `app::win`).
 pub const WM_APP_RETRY: u32 = WM_APP + 10;
+/// The update check finished ([`Wake::Update`]).
+pub const WM_APP_UPDATE: u32 = WM_APP + 11;
+/// The mouse wheel turned over the tray icon, or the pointer left it (sink
+/// window only; posted by the wheel hook of `shell::tray`). `wParam` = whole
+/// notches as an `isize` (positive = away from the user), `lParam` = 1 when
+/// the pointer has left the icon.
+pub const WM_APP_TRAY_WHEEL: u32 = WM_APP + 12;
 
 /// Why a worker thread woke the UI thread. Each kind is coalesced: one wake
 /// is posted until the UI thread has processed it.
@@ -59,17 +66,20 @@ pub enum Wake {
     Events,
     /// Lyrics loaded.
     Lyrics,
+    /// The update check finished.
+    Update,
 }
 
 impl Wake {
     /// Every kind.
-    pub const ALL: [Wake; 6] = [
+    pub const ALL: [Wake; 7] = [
         Wake::Engine,
         Wake::Tags,
         Wake::Library,
         Wake::Covers,
         Wake::Events,
         Wake::Lyrics,
+        Wake::Update,
     ];
 
     pub(crate) fn index(self) -> usize {
@@ -85,6 +95,7 @@ impl Wake {
             Wake::Covers => WM_APP_COVER,
             Wake::Events => WM_APP_EVENTS,
             Wake::Lyrics => WM_APP_LYRICS,
+            Wake::Update => WM_APP_UPDATE,
         }
     }
 
@@ -107,6 +118,13 @@ pub enum Timer {
     Position,
     /// One-shot, 2 s after a playlist / history edit: save the dirty lists.
     SavePlaylists,
+    /// One-shot, about a second after a track started while no window is
+    /// on screen: show the tray notification for the track still playing
+    /// (quick skips restart it, so only the last one is announced).
+    TrackNotice,
+    /// One-shot: the next update check is due (only in a build with an
+    /// update address, and only while "Check for updates" is on).
+    UpdateCheck,
 }
 
 impl Timer {
@@ -115,15 +133,33 @@ impl Timer {
         match self {
             Timer::Position => 0x5701,
             Timer::SavePlaylists => 0x5702,
+            // 0x5703 is the sink's own retry timer.
+            Timer::TrackNotice => 0x5704,
+            Timer::UpdateCheck => 0x5705,
         }
     }
 
     /// The timer with this id.
     pub fn from_id(id: usize) -> Option<Timer> {
-        [Timer::Position, Timer::SavePlaylists]
-            .into_iter()
-            .find(|t| t.id() == id)
+        [
+            Timer::Position,
+            Timer::SavePlaylists,
+            Timer::TrackNotice,
+            Timer::UpdateCheck,
+        ]
+        .into_iter()
+        .find(|t| t.id() == id)
     }
+}
+
+/// A tray notification (the "balloon"; a toast on Windows 10 / 11): a bold
+/// title line and a line of text, already in the UI language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// The title line.
+    pub title: String,
+    /// The text under it (may be empty).
+    pub text: String,
 }
 
 /// UI-thread services. The controller calls these only on the UI thread.
@@ -148,5 +184,16 @@ pub trait Host {
     /// window).
     fn has_tray(&self) -> bool {
         false
+    }
+    /// No window of the app is on screen: the main and the mini window are
+    /// hidden (in the tray) or minimised. Only then are tray notifications
+    /// shown.
+    fn ui_hidden(&self) -> bool {
+        false
+    }
+    /// Shows a tray notification (silently replaces the one on screen).
+    /// Clicking it brings the window back.
+    fn notify(&self, notice: &Notice) {
+        let _ = notice;
     }
 }

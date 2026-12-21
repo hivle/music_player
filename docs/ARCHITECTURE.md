@@ -45,6 +45,17 @@ being written: `cargo test -p wp-core --no-default-features --features lrc`.
 
 All C++ paths are relative to `winplayer/`.
 
+New with the Rust app (no C++ counterpart), all in `crates/winplayer`:
+
+| Rust module | what it does | tests |
+|---|---|---|
+| `app::notices` | tray notifications (a track started while no window is on screen; the one-time "still playing" hint) and the update reminder's schedule and state | `app/tests_notices.rs` (Linux) |
+| `shell::tray` (notifications), `shell::wheel` | `Shell_NotifyIcon` `NIF_INFO` on the tray icon; a `WH_MOUSE_LL` hook that exists only while the pointer is over the icon and turns the wheel into volume steps | in `shell/wheel.rs`, `app/win.rs` (Wine) |
+| `update` | the update reminder's portable part (version file, numeric version compare, once-a-day rule, `Fetcher` trait) and the WinHTTP download (Windows). Inert unless `WP_UPDATE_URL` is set at build time | in `update.rs` (Linux) |
+
+The app makes no network request except that optional update check, and
+names no host anywhere in its source.
+
 **Dropped on purpose** (the lean UI never used them): the equalizer and the
 rest of `core/dsp.*`, the spectrum tap (`visual_samples`), balance, and the
 output-device picker (`list_devices` / `set_device`). The engine keeps volume,

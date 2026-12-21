@@ -31,7 +31,7 @@ use crate::shell;
 use crate::ui::model::{
     Command, CoverId, CoverImage, Language, ListData, ListKind, Lyrics, NowPlaying, PlayState,
     Player, PlaylistEntry, Repeat, Row, Rows, SettingsState, SortKey, Summary, Tab, Target, UpNext,
-    UpNextRow, ViewModel, ViewState,
+    UpNextRow, UpdateInfo, ViewModel, ViewState,
 };
 use crate::ui::text::tr;
 
@@ -63,6 +63,8 @@ pub trait Shell {
     fn show_in_folder(&self, path: &str);
     /// Close to the notification area: hide every window.
     fn hide_window(&self);
+    /// Opens an `https://` page in the default browser.
+    fn open_url(&self, url: &str);
 }
 
 /// What a row of the list on screen stands for.
@@ -309,6 +311,7 @@ impl Bridge {
                 | AppEvent::LyricsChanged
                 | AppEvent::ThemeChanged(_)
                 | AppEvent::SettingsChanged
+                | AppEvent::UpdateChanged
                 | AppEvent::DeviceError(_)
                 | AppEvent::ShowWindow
                 | AppEvent::Quit => refresh = true,
@@ -996,6 +999,13 @@ impl ViewModel for Bridge {
                 app::Language::Chinese => Language::Chinese,
             },
             theme: a.theme_mode(),
+            notify: a.notify_on_track_change(),
+            update_check: a.update_supported().then(|| a.update_check_enabled()),
+            update: a.update_notice().map(|n| UpdateInfo {
+                version: n.version,
+                notes: n.notes.unwrap_or_default(),
+                has_link: n.url.is_some(),
+            }),
         })
     }
 
@@ -1180,11 +1190,28 @@ impl ViewModel for Bridge {
             }
             Command::SetCloseToTray(on) => self.call(|a| a.set_close_to_tray(on)),
             Command::SetResume(on) => self.call(|a| a.set_resume_on_start(on)),
+            Command::SetNotify(on) => self.call(|a| a.set_notify_on_track_change(on)),
+            Command::SetUpdateCheck(on) => self.call(|a| a.set_update_check(on)),
+            Command::OpenUpdate => {
+                // Only a page the version file named, and only https.
+                let url = self
+                    .read_opt(|a| a.update_notice().and_then(|n| n.url))
+                    .flatten()
+                    .filter(|u| crate::update::is_https(u));
+                if let Some(u) = url {
+                    self.shell.open_url(&u);
+                }
+            }
+            Command::DismissUpdate => self.call(App::dismiss_update),
             Command::Minimized => {}
             Command::Close => {
                 let action = self.read_opt(App::close_action);
                 match action {
-                    Some(CloseAction::HideToTray) => self.shell.hide_window(),
+                    Some(CloseAction::HideToTray) => {
+                        self.shell.hide_window();
+                        // The first time ever: say where the app went.
+                        self.call(App::note_closed_to_tray);
+                    }
                     _ => self.call(App::quit),
                 }
             }
@@ -1207,6 +1234,7 @@ mod tests {
         events: Rc<RefCell<Vec<AppEvent>>>,
         folders: Rc<RefCell<Vec<String>>>,
         hidden: Rc<Cell<u32>>,
+        urls: Rc<RefCell<Vec<String>>>,
     }
 
     impl Shell for TestShell {
@@ -1231,6 +1259,9 @@ mod tests {
         fn hide_window(&self) {
             self.hidden.set(self.hidden.get() + 1);
         }
+        fn open_url(&self, url: &str) {
+            self.urls.borrow_mut().push(url.to_owned());
+        }
     }
 
     type Dialogs = Rc<RefCell<Vec<Dialog>>>;
@@ -1250,6 +1281,8 @@ mod tests {
         events: Rc<RefCell<Vec<AppEvent>>>,
         folders: Rc<RefCell<Vec<String>>>,
         hidden: Rc<Cell<u32>>,
+        urls: Rc<RefCell<Vec<String>>>,
+        host: Rc<crate::app::testutil::FakeHost>,
         music: String,
     }
 
@@ -1283,8 +1316,9 @@ mod tests {
                 .all(|t| t.state != wp_core::track::TrackState::Unloaded)
         });
         h.take();
-        let Harness { app, .. } = h;
+        let Harness { app, host, .. } = h;
         let app = Rc::new(RefCell::new(app));
+        let urls = Rc::new(RefCell::new(Vec::new()));
         let dialogs = Rc::new(RefCell::new(Vec::new()));
         let events = Rc::new(RefCell::new(Vec::new()));
         let folders = Rc::new(RefCell::new(Vec::new()));
@@ -1297,6 +1331,7 @@ mod tests {
             events: Rc::clone(&events),
             folders: Rc::clone(&folders),
             hidden: Rc::clone(&hidden),
+            urls: Rc::clone(&urls),
         };
         let mut b = Bridge::new(&app, Box::new(shell));
         b.gen = gen;
@@ -1307,6 +1342,8 @@ mod tests {
             events,
             folders,
             hidden,
+            urls,
+            host,
             music: m,
         }
     }
@@ -2944,6 +2981,142 @@ mod tests {
         f.b.command(Command::Play(rows(&a, &[1, 0])));
         let np = f.b.now_playing().unwrap();
         assert_eq!((np.title.as_str(), np.count), ("01 Dusk", 4));
+    }
+
+    /// A fetcher with a fixed answer.
+    struct Canned(&'static str);
+
+    impl crate::update::Fetcher for Canned {
+        fn fetch(&self, _url: &str) -> Option<Vec<u8>> {
+            Some(self.0.as_bytes().to_vec())
+        }
+    }
+
+    fn with_update(body: &'static str) -> impl FnOnce(&mut crate::app::AppConfig) {
+        move |c| {
+            c.update = Some(crate::app::UpdateConfig {
+                url: "https://updates.invalid/v.txt".into(),
+                current: "2.0.0".into(),
+                fetcher: std::sync::Arc::new(Canned(body)),
+            });
+        }
+    }
+
+    /// Runs the update check of the fixture's App to its end.
+    fn run_update_check(f: &Fx) {
+        f.app.borrow_mut().on_timer(crate::app::Timer::UpdateCheck);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while f.b.settings().update.is_none() {
+            assert!(std::time::Instant::now() < end, "no update notice");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let ev = {
+                let mut a = f.app.borrow_mut();
+                a.handle_wake(crate::app::Wake::Update);
+                a.take_events()
+            };
+            Bridge::note_events(&f.gen_of(), &ev);
+        }
+    }
+
+    impl Fx {
+        fn gen_of(&self) -> Rc<Cell<u64>> {
+            self.b.generation()
+        }
+    }
+
+    #[test]
+    fn tray_notice_toggle_and_the_first_close_to_tray() {
+        let tmp = TempDir::new("bridge_notify");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        // No update address in this build: the toggle does not exist.
+        let s = f.b.settings();
+        assert!(s.notify, "on by default");
+        assert_eq!((s.update_check, s.update), (None, None));
+        f.b.command(Command::SetUpdateCheck(true));
+        f.b.command(Command::OpenUpdate);
+        f.b.command(Command::DismissUpdate);
+        assert!(f.urls.borrow().is_empty());
+        assert_eq!(f.b.settings().update_check, None);
+
+        f.b.command(Command::SetNotify(false));
+        assert!(!f.b.settings().notify);
+        assert!(f.events.borrow().contains(&AppEvent::SettingsChanged));
+        f.b.command(Command::SetNotify(true));
+        assert!(f.b.settings().notify);
+
+        // Closing to the tray says once where the app went; an ordinary
+        // close (exit) says nothing.
+        f.b.command(Command::SetCloseToTray(true));
+        f.b.command(Command::Close);
+        assert_eq!(f.hidden.get(), 1);
+        assert_eq!(f.host.notices.borrow().len(), 1);
+        assert!(f.host.notices.borrow()[0].text.contains("Click the icon"));
+        f.b.command(Command::Close);
+        assert_eq!(f.hidden.get(), 2);
+        assert_eq!(f.host.notices.borrow().len(), 1, "once ever");
+        f.b.command(Command::SetCloseToTray(false));
+        f.b.command(Command::Close);
+        assert!(f.app.borrow().is_quitting());
+        assert_eq!(f.host.notices.borrow().len(), 1);
+    }
+
+    #[test]
+    fn the_update_notice_opens_only_an_https_page_and_can_be_dismissed() {
+        let tmp = TempDir::new("bridge_update");
+        let mut f = fixture(
+            &tmp,
+            &FOUR_SONGS,
+            |_, _| {},
+            with_update("version=2.1.0\nurl=https://example.org/get\nnotes=Tidier\n"),
+        );
+        let s = f.b.settings();
+        assert_eq!((s.update_check, s.update), (Some(true), None));
+        let gen = f.b.generation().get();
+        run_update_check(&f);
+        assert_eq!(
+            f.b.settings().update,
+            Some(UpdateInfo {
+                version: "2.1.0".into(),
+                notes: "Tidier".into(),
+                has_link: true,
+            })
+        );
+        assert_eq!(f.b.generation().get(), gen, "the list is not rebuilt");
+        f.b.command(Command::OpenUpdate);
+        assert_eq!(f.urls.borrow().as_slice(), ["https://example.org/get"]);
+        // A tampered settings.ini cannot make the notice open something
+        // else.
+        f.app.borrow_mut().settings_mut().set(
+            crate::app::keys::UPDATE_URL,
+            "C:\\Windows\\System32\\calc.exe",
+        );
+        assert!(!f.b.settings().update.unwrap().has_link);
+        f.b.command(Command::OpenUpdate);
+        assert_eq!(f.urls.borrow().len(), 1);
+        // ×: gone, and the toggle stays.
+        f.events.borrow_mut().clear();
+        f.b.command(Command::DismissUpdate);
+        assert!(f.events.borrow().contains(&AppEvent::UpdateChanged));
+        let s = f.b.settings();
+        assert_eq!((s.update_check, s.update), (Some(true), None));
+        f.b.command(Command::OpenUpdate);
+        assert_eq!(f.urls.borrow().len(), 1);
+        f.b.command(Command::SetUpdateCheck(false));
+        assert_eq!(f.b.settings().update_check, Some(false));
+
+        // Without a download page the notice is not a link.
+        let tmp2 = TempDir::new("bridge_update_nolink");
+        let mut f = fixture(
+            &tmp2,
+            &FOUR_SONGS,
+            |_, _| {},
+            with_update("version=3.0\nurl=http://example.org/get\n"),
+        );
+        run_update_check(&f);
+        let u = f.b.settings().update.unwrap();
+        assert_eq!((u.version.as_str(), u.has_link), ("3.0", false));
+        f.b.command(Command::OpenUpdate);
+        assert!(f.urls.borrow().is_empty());
     }
 
     #[test]

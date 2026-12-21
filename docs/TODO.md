@@ -4,7 +4,7 @@ Planned work, not started. Newest requests at the bottom.
 
 ## Linux version
 
-On hold. Not scheduled; pick up only when asked.
+In progress. Audio output is done (cpal). Next: a second drawing and window backend for wp-ui, then the app shell (tray, notifications, media keys).
 
 - Replace the Windows-only layers behind the existing crate boundaries:
   audio output (WASAPI -> a cross-platform backend), window and drawing
@@ -15,22 +15,38 @@ On hold. Not scheduled; pick up only when asked.
 
 ## Update reminder
 
-Tell the user when a newer version is out.
+Built, inert until a neutral address is chosen: set `WP_UPDATE_URL` at
+build time.
 
-- Requirement: the app must not reveal the author's GitHub account. No
-  GitHub URL or user name in the exe, the request, or the UI.
-- Needs a neutral place to host a small version file and the download
-  (own domain or a neutral host). To be decided before building.
-- Check quietly at most once a day, off the UI thread; never block
-  start-up; fail silently when offline.
-- Show a small, dismissible notice ("Version X is available") with a
-  setting to turn the check off. No auto-install.
-- This is the app's only network use; keep it that way and say so in the
-  README.
+- Requirement (kept): the app must not reveal the author's GitHub account.
+  No GitHub URL or user name in the exe, the request, or the UI. The
+  address is not in the source: it is read from the `WP_UPDATE_URL`
+  environment variable when the exe is built
+  (`WP_UPDATE_URL=https://… scripts/build-win.sh`). Without it there is no
+  update check at all: no request, no menu item, and the exe does not even
+  load `winhttp.dll`. That is how the exe is built today.
+- Still to decide: a neutral place to host the version file and the
+  download (own domain or a neutral host). Then set the variable in the
+  release build (CI) and nowhere in the repository.
+- The file at that address is plain text, at most 4 KB:
+
+      version=2.1.0
+      url=https://…          (optional: the download page)
+      notes=One line.        (optional)
+
+- What a build with an address does: a few seconds after start-up, at
+  most once a day, off the UI thread, it fetches the file over HTTPS
+  (5 s timeouts, user agent `WinPlayer/<version>`, no cookies, nothing
+  else sent) and fails silently. A newer version shows
+  "Version X is available" with a small × in the bottom strip (clicking
+  opens `url` in the browser; × hides that version for good), plus one
+  tray notification if the window is hidden. Settings ▾ → Options →
+  "Check for updates" turns it off. No auto-download, no auto-install.
+- Settings keys: `update.check`, `update.last`, `update.seen`,
+  `update.url`, `update.notes`, `update.dismissed`.
+- Code: `crates/winplayer/src/update.rs` (file format, version compare,
+  WinHTTP) and `crates/winplayer/src/app/notices.rs` (when to check, what
+  to show).
+- This is the app's only network use; the README says so.
 - The README may keep its GitHub links and info as they are (it lives on
   the GitHub repo anyway); only the app itself must stay neutral.
-
-## Scroll on the tray icon
-
-Requested as "scroll to tray". Assumed meaning: scrolling the mouse wheel
-over the tray icon changes the volume. To confirm before building.

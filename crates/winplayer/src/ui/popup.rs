@@ -566,7 +566,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     Mark::None
                 }
             };
-            let items = vec![
+            let mut items = vec![
                 with(
                     entry(
                         tr("Close button minimises to tray", "关闭按钮最小化到托盘"),
@@ -576,11 +576,30 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 ),
                 with(
                     entry(
+                        tr("Notify on track change", "切换歌曲时通知"),
+                        Act::Cmd(Command::SetNotify(!st.notify)),
+                    ),
+                    |e| e.mark = check(st.notify),
+                ),
+                with(
+                    entry(
                         tr("Resume the last song on start", "启动时继续上次的歌曲"),
                         Act::Cmd(Command::SetResume(!st.resume)),
                     ),
                     |e| e.mark = check(st.resume),
                 ),
+            ];
+            // Only in a build that has an update address.
+            if let Some(on) = st.update_check {
+                items.push(with(
+                    entry(
+                        tr("Check for updates", "检查更新"),
+                        Act::Cmd(Command::SetUpdateCheck(!on)),
+                    ),
+                    |e| e.mark = check(on),
+                ));
+            }
+            items.extend([
                 with(
                     entry(
                         tr("Import playlist…", "导入歌单…"),
@@ -604,7 +623,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     entry("中文", Act::Cmd(Command::SetLanguage(Language::Chinese))),
                     |e| e.mark = lang(Language::Chinese),
                 ),
-            ];
+            ]);
             menu(items, 236.0, true)
         }
         PopupReq::SortBy(id) => {
@@ -737,6 +756,21 @@ impl PopupWin {
     pub fn set_hover(&mut self, ui: &mut Ui, i: Option<usize>) {
         self.hover = i;
         ui.invalidate();
+    }
+
+    /// Opens the submenu `req` from its row, hovered (demo).
+    pub fn demo_open_sub(&mut self, ui: &mut Ui, req: &PopupReq) {
+        let row = match &self.body {
+            Body::Menu { items, .. } => items.iter().position(
+                |it| matches!(it, Item::Entry(e) if matches!(&e.act, Act::Sub(r) if r == req)),
+            ),
+            _ => None,
+        };
+        if let Some(i) = row {
+            self.hover = Some(i);
+            self.open_sub(ui, i, req.clone());
+            ui.invalidate();
+        }
     }
 
     fn item_rects(&self) -> Vec<(f32, f32)> {

@@ -7,6 +7,9 @@
 //! library index, playlists, history and the audio engine (`App::new`) →
 //! language and theme → the main window → tray, SMTC / media keys →
 //! session resume and command-line files (`App::start`) → message loop.
+//! (A build with an update address asks it for the newest version a few
+//! seconds later, at most once a day, on a worker thread; see
+//! `winplayer::update`. A build without one makes no network request.)
 //!
 //! Shut-down (`AppEvent::Quit`, from Exit, the close button or the tray):
 //! the App saves the session, playlists, history, caches and settings and
@@ -222,6 +225,10 @@ mod win {
             }
             c.update_visibility();
         }
+
+        fn open_url(&self, url: &str) {
+            shell::dialogs::open_url(url);
+        }
     }
 
     /// The saved main window position (if its title bar lands on a monitor)
@@ -368,6 +375,17 @@ mod win {
             });
         }
 
+        // Tray notifications are for when no window is on screen (hidden in
+        // the tray or minimised). Called from inside App calls: it only
+        // looks at the windows.
+        {
+            let cw = Rc::downgrade(&c);
+            sink.set_ui_hidden_probe(move || {
+                cw.upgrade()
+                    .and_then(|c| c.screens.try_borrow().ok()?.clone())
+                    .is_some_and(|s| !s.is_on_screen())
+            });
+        }
         // Tray, SMTC (or media-key hotkeys), the second-instance window.
         sink.init_shell(main_hwnd, true);
         // Session resume (paused), the library scan, command-line files.

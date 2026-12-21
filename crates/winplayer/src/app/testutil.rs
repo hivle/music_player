@@ -12,7 +12,7 @@ use wp_audio::engine::{EngineOptions, PlayState};
 use wp_core::paths;
 use wp_core::track::TrackInfo;
 
-use super::{App, AppConfig, AppEvent, Host, Timer, Wake, Waker};
+use super::{App, AppConfig, AppEvent, Host, Notice, Timer, Wake, Waker};
 
 /// A fresh, empty directory for one test, removed when dropped.
 pub struct TempDir(pub String);
@@ -54,6 +54,10 @@ pub struct FakeHost {
     pub timers: RefCell<HashMap<Timer, u32>>,
     pub shown: RefCell<Vec<(Option<String>, PlayState)>>,
     pub tray: bool,
+    /// No window is on screen (tray notifications are shown).
+    pub hidden: std::cell::Cell<bool>,
+    /// The tray notifications shown.
+    pub notices: RefCell<Vec<Notice>>,
 }
 
 impl Host for FakeHost {
@@ -78,6 +82,14 @@ impl Host for FakeHost {
 
     fn has_tray(&self) -> bool {
         self.tray
+    }
+
+    fn ui_hidden(&self) -> bool {
+        self.hidden.get()
+    }
+
+    fn notify(&self, notice: &Notice) {
+        self.notices.borrow_mut().push(notice.clone());
     }
 }
 
@@ -171,6 +183,8 @@ impl Harness {
             timers: RefCell::new(HashMap::new()),
             shown: RefCell::new(Vec::new()),
             tray: true,
+            hidden: std::cell::Cell::new(false),
+            notices: RefCell::new(Vec::new()),
         });
         let mut cfg = AppConfig::new(data_dir, EngineOptions::offline(8000));
         cfg.default_music_folder = music.map(str::to_owned);

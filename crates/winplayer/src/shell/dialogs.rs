@@ -292,6 +292,25 @@ pub fn show_in_explorer(path: &str) {
     }
 }
 
+/// Opens a web page in the default browser. Only an `https://` URL is
+/// handed to the shell (anything else could name a program or a file).
+pub fn open_url(url: &str) {
+    if !crate::update::is_https(url) {
+        return;
+    }
+    // SAFETY: plain call; the strings outlive it.
+    unsafe {
+        ShellExecuteW(
+            None,
+            &HSTRING::from("open"),
+            &HSTRING::from(url),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
 /// Opens a folder in Explorer.
 pub fn open_folder(dir: &str) {
     // SAFETY: plain call.

@@ -3,10 +3,12 @@
 //! cache and the Windows [`shell`] integration (tray, single instance, file
 //! dialogs, SMTC media flyout and media keys, icons). No drawing: the UI
 //! (`src/ui/`, the screens) reads the App through [`bridge::Bridge`], its
-//! view model.
+//! view model. [`update`] holds the update reminder's portable logic (inert
+//! unless the exe was built with an update address).
 
 pub mod app;
 pub mod bridge;
 pub mod covers;
 pub mod shell;
 pub mod ui;
+pub mod update;

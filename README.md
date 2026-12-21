@@ -27,8 +27,10 @@ Mini mode:
 - **Playback:** MP3, FLAC, WAV and OGG built in; M4A/AAC, ALAC and WMA through Windows. Gapless playback, CUE sheets, and one button that cycles sequential, repeat all, repeat one and shuffle.
 - **Chinese, Japanese and Korean:** file names, tags and lyrics display correctly, including old GBK, Big5 and Shift-JIS encoded tags and files. The interface is in English or Simplified Chinese.
 - **Windows integration:** media keys and the Windows media flyout, tray icon, single instance (opening a file plays it in the running window), and drag and drop from Explorer.
+- **Tray:** while the window is hidden or minimised, a quiet notification names each song as it starts (Settings ▾ → Options → "Notify on track change" turns it off). Scrolling the mouse wheel over the tray icon changes the volume.
 - **Mini mode:** a small strip with cover, title and play controls that can stay on top.
 - **Resume:** reopens with your library, queue and position where you left off.
+- **Offline:** WinPlayer makes no network requests. The one exception is optional and off in the published builds: an exe built with an update address (`WP_UPDATE_URL`, see [docs/TODO.md](docs/TODO.md)) asks that address once a day whether a newer version exists, and shows a small notice if so. It never downloads or installs anything.
 
 ## Download
 
