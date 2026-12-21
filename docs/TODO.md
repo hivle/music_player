@@ -29,3 +29,8 @@ Tell the user when a newer version is out.
   README.
 - The README may keep its GitHub links and info as they are (it lives on
   the GitHub repo anyway); only the app itself must stay neutral.
+
+## Scroll on the tray icon
+
+Requested as "scroll to tray". Assumed meaning: scrolling the mouse wheel
+over the tray icon changes the volume. To confirm before building.
