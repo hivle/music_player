@@ -1,0 +1,66 @@
+# Builds the Rust WinPlayer.exe (64-bit Windows) and publishes it as a
+# pre-release. It does not replace the "latest" download, which is still the
+# C++ build, until the Rust version has been tried on real Windows.
+#
+# Cross-compiled on Linux with MinGW by scripts/build-win.sh. The unit tests
+# run first.
+name: Build WinPlayer.exe (Rust)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'docs/design/tokens.json'
+      - 'scripts/build-win.sh'
+      - '.github/workflows/winplayer-rust.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW and the Windows target
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+          rustup toolchain install 1.97.0 --profile minimal
+          rustup default 1.97.0
+          rustup target add x86_64-pc-windows-gnu
+
+      - name: Run the unit tests
+        run: cargo test --workspace
+
+      - name: Build WinPlayer.exe
+        run: |
+          scripts/build-win.sh
+          cp target/x86_64-pc-windows-gnu/release/WinPlayer.exe WinPlayer.exe
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinPlayer-rust
+          path: WinPlayer.exe
+
+      - name: Publish pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: rust-build-${{ github.run_number }}
+          name: WinPlayer (Rust preview) build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          make_latest: false
+          files: WinPlayer.exe
+          body: |
+            Preview of the Rust rewrite with the 2010-style look, built from commit ${{ github.sha }}.
+
+            Download **WinPlayer.exe** below and double-click it. No install needed (Windows 10/11, 64-bit).
+
+            Windows may show a "Windows protected your PC" warning because the file is not signed. Choose **More info**, then **Run anyway**.
