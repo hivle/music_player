@@ -48,6 +48,19 @@ winplayer/scripts/test-linux.sh
 
 The design and code layout are described in [winplayer/DESIGN.md](winplayer/DESIGN.md).
 
+## Rust version (preview)
+
+A rewrite in Rust with a 2010-style look (light and dark) lives in `crates/`. It reads the same data folder as the C++ app. It has been tested under Wine only, not yet on real Windows.
+
+```bash
+sudo apt install gcc-mingw-w64-x86-64 && rustup target add x86_64-pc-windows-gnu
+scripts/build-win.sh        # creates target/x86_64-pc-windows-gnu/release/WinPlayer.exe
+scripts/test.sh             # format check, lints and unit tests
+scripts/e2e-wine.sh         # launches the real exe under Wine and checks the saved data
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the layout, [docs/design](docs/design) for the design, and [docs/TODO.md](docs/TODO.md) for planned work.
+
 ## Third-party code
 
 WinPlayer uses [miniaudio](https://miniaud.io), [stb_vorbis](https://github.com/nothings/stb) and [TagLib](https://taglib.org).

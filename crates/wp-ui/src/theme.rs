@@ -636,4 +636,380 @@ mod tests {
         assert_eq!(t.c(C::TextDrop).a, 0.0);
         assert_eq!(t.g(G::RowSel).at(0.3), hc.highlight);
     }
+
+    /// The design, read again at test time: what the generated tables must
+    /// say.
+    fn tokens() -> crate::json::Value {
+        crate::json::parse(include_str!("../../../docs/design/tokens.json")).unwrap()
+    }
+
+    fn css(v: &crate::json::Value, what: &str) -> Rgba {
+        let s = v.as_str().unwrap_or_else(|| panic!("{what}: not a string"));
+        let c = crate::json::parse_css_color(s).unwrap_or_else(|| panic!("{what}: {s:?}"));
+        Rgba::rgb8(c[0] as u8, c[1] as u8, c[2] as u8, c[3])
+    }
+
+    const BOTH: [(Theme, &str); 2] = [(Theme::LIGHT, "light"), (Theme::DARK, "dark")];
+
+    #[test]
+    fn every_colour_token_is_loaded_for_both_themes() {
+        let root = tokens();
+        let colors = root.get("colors").unwrap().as_object().unwrap();
+        assert_eq!(colors.len(), C::COUNT, "one role per token");
+        assert_eq!(C::ALL.len(), C::COUNT);
+        for (i, c) in C::ALL.into_iter().enumerate() {
+            assert_eq!(c.index(), i);
+            // Same order as the design, so the name finds the same token.
+            assert_eq!(colors[i].0, c.token());
+            let entry = root.get("colors").unwrap().get(c.token()).unwrap();
+            assert_eq!(
+                entry.as_object().map(|o| o.len()),
+                Some(2),
+                "{}: exactly light and dark",
+                c.token()
+            );
+            for (theme, key) in BOTH {
+                let what = format!("colors.{}.{key}", c.token());
+                let want = css(entry.get(key).unwrap_or_else(|| panic!("{what}")), &what);
+                assert_eq!(theme.c(c), want, "{what}");
+            }
+        }
+        // Token names are unique: no role shadows another.
+        let mut names: Vec<&str> = C::ALL.iter().map(|c| c.token()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), C::COUNT);
+    }
+
+    #[test]
+    fn colours_are_valid_in_both_themes() {
+        for (theme, key) in BOTH {
+            for c in C::ALL {
+                let v = theme.c(c);
+                for ch in [v.r, v.g, v.b, v.a] {
+                    assert!((0.0..=1.0).contains(&ch), "{} ({key}): {v:?}", c.token());
+                }
+            }
+            // Text must be readable on the list: not the background colour.
+            assert_ne!(theme.c(C::Text), theme.c(C::ListBg), "{key}");
+            assert_eq!(theme.c(C::Text).a, 1.0);
+            assert_eq!(theme.c(C::ListBg).a, 1.0);
+        }
+        // The two themes are two designs, not one twice.
+        let same = C::ALL
+            .iter()
+            .filter(|&&c| Theme::LIGHT.c(c) == Theme::DARK.c(c))
+            .count();
+        assert!(
+            same < C::COUNT / 2,
+            "{same} of {} roles identical",
+            C::COUNT
+        );
+        assert!(Theme::DARK.is_dark() && !Theme::LIGHT.is_dark());
+    }
+
+    #[test]
+    fn every_gradient_token_is_loaded_for_both_themes() {
+        let root = tokens();
+        let grads = root.get("gradients").unwrap().as_object().unwrap();
+        assert_eq!(grads.len(), G::COUNT);
+        for (i, g) in G::ALL.into_iter().enumerate() {
+            assert_eq!(g.index(), i);
+            let (name, entry) = &grads[i];
+            for (theme, key) in BOTH {
+                let what = format!("gradients.{name}.{key}");
+                let d = entry.get(key).unwrap_or_else(|| panic!("{what}"));
+                let got = theme.g(g);
+                let horizontal = d.get("dir").and_then(|v| v.as_str()) == Some("horizontal");
+                assert_eq!(got.horizontal, horizontal, "{what}");
+                let stops = d.get("stops").unwrap().as_array().unwrap();
+                assert_eq!(got.stops.len(), stops.len(), "{what}");
+                assert!(!got.stops.is_empty(), "{what}");
+                for (s, want) in got.stops.iter().zip(stops) {
+                    let want = want.as_array().unwrap();
+                    assert_eq!(s.offset, want[0].as_f64().unwrap() as f32, "{what}");
+                    assert_eq!(s.color, css(&want[1], &what), "{what}");
+                }
+                // Offsets run 0..=1 in order: Direct2D needs them sorted.
+                assert!((0.0..=1.0).contains(&got.stops[0].offset), "{what}");
+                assert!(
+                    got.stops.windows(2).all(|w| w[0].offset <= w[1].offset),
+                    "{what}"
+                );
+                assert!(got.stops[got.stops.len() - 1].offset <= 1.0, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn gradient_sampling_stays_between_its_stops() {
+        for (theme, _) in BOTH {
+            for g in G::ALL {
+                let grad = theme.g(g);
+                let first = grad.stops[0].color;
+                let last = grad.stops[grad.stops.len() - 1].color;
+                assert_eq!(grad.at(-1.0), first);
+                assert_eq!(grad.at(0.0), first);
+                assert_eq!(grad.at(2.0), last);
+                for s in grad.stops {
+                    // At a stop: that stop, or the one it shares the offset
+                    // with (a hard gloss break).
+                    let at = grad.at(s.offset);
+                    let near = |o: &GradientStop| {
+                        let d = [o.color.r - at.r, o.color.g - at.g, o.color.b - at.b];
+                        o.offset == s.offset
+                            && d.iter().all(|d| d.abs() < 1e-5)
+                            && (o.color.a - at.a).abs() < 1e-5
+                    };
+                    assert!(grad.stops.iter().any(near), "{g:?} at {}", s.offset);
+                }
+                for k in 0..=40 {
+                    let c = grad.at(k as f32 / 40.0);
+                    for ch in [c.r, c.g, c.b, c.a] {
+                        assert!((-1e-5..=1.0 + 1e-5).contains(&ch), "{g:?} at {k}/40");
+                    }
+                }
+            }
+        }
+        let none = Gradient {
+            horizontal: false,
+            stops: &[],
+        };
+        assert_eq!(none.at(0.5), Rgba::TRANSPARENT);
+        assert_eq!(none.at(f32::NAN), Rgba::TRANSPARENT);
+        // NaN never panics; it lands on the last stop.
+        let g = Theme::LIGHT.g(G::TitleBar);
+        assert_eq!(g.at(f32::NAN), g.stops[g.stops.len() - 1].color);
+    }
+
+    #[test]
+    fn every_icon_gradient_and_font_role_is_loaded() {
+        let root = tokens();
+        let ig = root.get("iconGradients").unwrap();
+        let names: Vec<&String> = ig
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, _)| k)
+            .filter(|k| *k != "note")
+            .collect();
+        assert_eq!(names.len(), IconGrad::COUNT);
+        for (g, name) in IconGrad::ALL.into_iter().zip(names) {
+            for (theme, key) in BOTH {
+                let what = format!("iconGradients.{name}.{key}");
+                let pair = ig.get(name).unwrap().get(key).unwrap().as_array().unwrap();
+                assert_eq!(pair.len(), 2, "{what}");
+                assert_eq!(
+                    theme.icon(g),
+                    [css(&pair[0], &what), css(&pair[1], &what)],
+                    "{what}"
+                );
+            }
+        }
+        let split = root.get("iconSplit").unwrap().get("gSkin").unwrap();
+        let split = split.as_array().unwrap();
+        assert_eq!(
+            SKIN_SPLIT,
+            [css(&split[0], "gSkin"), css(&split[1], "gSkin")]
+        );
+
+        let font = root.get("font").unwrap();
+        let roles = font.get("roles").unwrap().as_object().unwrap();
+        assert_eq!(Font::COUNT, roles.len() + 1, "the roles and the base");
+        assert_eq!(Font::ALL[0], Font::Base);
+        for (f, (name, v)) in Font::ALL[1..].iter().zip(roles) {
+            let spec = f.spec();
+            let size = v.get("size").and_then(|s| s.as_f64()).unwrap() as f32;
+            assert_eq!(spec.size, size, "font.roles.{name}");
+            let weight = v.get("weight").and_then(|s| s.as_f64()).unwrap_or(400.0);
+            assert_eq!(spec.weight, weight as u16, "font.roles.{name}");
+        }
+        for f in Font::ALL {
+            let s = f.spec();
+            assert!(s.size >= 8.0 && s.size <= 40.0, "{f:?}: {s:?}");
+            assert!(s.line_height == 0.0 || s.line_height >= s.size, "{f:?}");
+            for w in [s.weight, s.alt_weight] {
+                assert!((100..=900).contains(&w) && w % 100 == 0, "{f:?}: {w}");
+            }
+            assert!(s.alt_weight >= s.weight, "{f:?}: emphasis is not lighter");
+            assert!(s.letter_spacing.abs() < 4.0, "{f:?}");
+        }
+        assert!(!FONT_FAMILIES.is_empty());
+        assert!(FONT_FAMILIES.iter().all(|f| !f.trim().is_empty()));
+    }
+
+    #[test]
+    fn seven_segment_tables_match_the_design() {
+        let root = tokens();
+        let seg = root.get("sevenSegment").unwrap();
+        let segments = seg.get("segments").unwrap().as_object().unwrap();
+        let letters: Vec<&str> = segments.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(letters, ["a", "b", "c", "d", "e", "f", "g"]);
+        for ((_, pts), poly) in segments.iter().zip(SEG_POLYS) {
+            let want: Vec<(f32, f32)> = pts
+                .as_str()
+                .unwrap()
+                .split_whitespace()
+                .map(|p| {
+                    let (x, y) = p.split_once(',').unwrap();
+                    (x.parse().unwrap(), y.parse().unwrap())
+                })
+                .collect();
+            assert_eq!(poly, want.as_slice());
+        }
+        let digits = seg.get("digits").unwrap();
+        for (d, &mask) in SEG_DIGITS.iter().enumerate() {
+            let lit = digits.get(&d.to_string()).unwrap().as_str().unwrap();
+            let want = lit.bytes().fold(0u8, |m, seg| m | 1 << (seg - b'a'));
+            assert_eq!(mask, want, "digit {d} lights {lit}");
+        }
+        assert_eq!(SEG_DASH, 1 << 6);
+    }
+
+    fn high_contrast() -> HighContrast {
+        HighContrast {
+            window: Rgba::hex(0x000000),
+            window_text: Rgba::hex(0xffffff),
+            highlight: Rgba::hex(0x1aebff),
+            highlight_text: Rgba::hex(0x000000),
+            button_face: Rgba::hex(0x101010),
+            button_text: Rgba::hex(0xfefefe),
+            gray_text: Rgba::hex(0x3ff23f),
+            hot: Rgba::hex(0xffff00),
+        }
+    }
+
+    #[test]
+    fn high_contrast_maps_every_role_to_a_system_colour() {
+        let hc = high_contrast();
+        let system = [
+            hc.window,
+            hc.window_text,
+            hc.highlight,
+            hc.highlight_text,
+            hc.button_face,
+            hc.button_text,
+            hc.gray_text,
+            hc.hot,
+        ];
+        for variant in [Variant::Light, Variant::Dark] {
+            let t = Theme {
+                variant,
+                high_contrast: Some(hc),
+            };
+            for c in C::ALL {
+                let v = t.c(c);
+                // A system colour, or nothing at all (decoration).
+                assert!(
+                    system.contains(&v) || v == Rgba::TRANSPARENT,
+                    "{}: {v:?}",
+                    c.token()
+                );
+            }
+            for g in G::ALL {
+                let grad = t.g(g);
+                assert_eq!(grad.stops.len(), 1, "{g:?} is flat");
+                assert!(system.contains(&grad.stops[0].color), "{g:?}");
+                assert_eq!(grad.at(0.0), grad.at(1.0));
+            }
+            for g in IconGrad::ALL {
+                assert_eq!(t.icon(g), [hc.window_text; 2]);
+            }
+            assert_eq!(
+                t.pick(Rgba::hex(0x111111), Rgba::hex(0x222222)),
+                hc.window_text
+            );
+            // The same whichever designed variant is underneath.
+            assert_eq!(t.c(C::Text), hc.window_text);
+            assert_eq!(t.c(C::ListBg), hc.window);
+        }
+        // Text on its background stays readable.
+        let t = Theme {
+            variant: Variant::Dark,
+            high_contrast: Some(hc),
+        };
+        assert_ne!(t.c(C::Text), t.c(C::ListBg));
+        assert_ne!(t.c(C::RowSelText), t.g(G::RowSel).at(0.5));
+    }
+
+    #[test]
+    fn high_contrast_gradients_are_stable_across_many_colours() {
+        // More distinct system colours than the cache holds: still flat
+        // single-stop gradients, never a panic.
+        for i in 0..200u32 {
+            let mut hc = high_contrast();
+            hc.highlight = Rgba::hex(i * 0x010203);
+            let t = Theme {
+                variant: Variant::Light,
+                high_contrast: Some(hc),
+            };
+            let g = t.g(G::RowSel);
+            assert_eq!(g.stops.len(), 1);
+            if i < 32 {
+                assert_eq!(g.stops[0].color, hc.highlight);
+            }
+        }
+    }
+
+    #[test]
+    fn pick_follows_the_variant() {
+        let (l, d) = (Rgba::hex(0x111111), Rgba::hex(0xeeeeee));
+        assert_eq!(Theme::LIGHT.pick(l, d), l);
+        assert_eq!(Theme::DARK.pick(l, d), d);
+        assert_eq!(Variant::Light.other(), Variant::Dark);
+        assert_eq!(Variant::Dark.other().other(), Variant::Dark);
+        assert_eq!(
+            (Variant::Light.label(), Variant::Dark.label()),
+            ("Light", "Dark")
+        );
+    }
+
+    #[test]
+    fn rgba_helpers() {
+        let c = Rgba::hex(0x336699);
+        assert_eq!(c, Rgba::rgb8(0x33, 0x66, 0x99, 1.0));
+        assert_eq!(c.key(), 0x336699ff);
+        assert_eq!(Rgba::rgb8(255, 0, 128, 0.5).key(), 0xff008080);
+        assert_eq!(Rgba::TRANSPARENT.key(), 0);
+        assert_eq!(Rgba::WHITE.key(), 0xffffffff);
+        // Out-of-range channels are clamped in the key, never wrapped.
+        let wild = Rgba {
+            r: 7.0,
+            g: -3.0,
+            b: f32::NAN,
+            a: 2.0,
+        };
+        assert_eq!(wild.key(), 0xff0000ff);
+        assert_eq!(c.fade(0.5).a, 0.5);
+        assert_eq!(c.fade(0.5).fade(0.5).a, 0.25);
+        assert_eq!(c.with_alpha(0.2), Rgba { a: 0.2, ..c });
+        assert_eq!(c.brighten(0.0), c);
+        assert_eq!(c.brighten(1.0), Rgba::WHITE);
+        assert_eq!(c.fade(0.3).brighten(1.0).a, 0.3);
+        assert_eq!(c.mix(Rgba::WHITE, 0.0), c);
+        assert_eq!(c.mix(Rgba::WHITE, 1.0), Rgba::WHITE);
+        let half = Rgba::hex(0x000000).mix(Rgba::WHITE.with_alpha(0.0), 0.5);
+        assert_eq!(
+            half,
+            Rgba {
+                r: 0.5,
+                g: 0.5,
+                b: 0.5,
+                a: 0.5
+            }
+        );
+    }
+
+    #[test]
+    fn mode_settings_round_trip() {
+        for m in [Mode::Light, Mode::Dark, Mode::FollowWindows] {
+            assert_eq!(Mode::from_setting(m.as_setting()), m);
+        }
+        assert_eq!(Mode::default(), Mode::FollowWindows);
+        assert_eq!(Mode::from_setting(" dark\r\n"), Mode::Dark);
+        // Unknown, empty and differently cased values fall back.
+        for s in ["", "Dark", "LIGHT", "auto", "0", "深色"] {
+            assert_eq!(Mode::from_setting(s), Mode::FollowWindows, "{s:?}");
+        }
+    }
 }

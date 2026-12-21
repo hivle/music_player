@@ -203,7 +203,6 @@ mod win {
                 Dialog::ExportPlaylist(id) => sink.export_playlist_dialog(owner, id),
                 Dialog::DeletePlaylist(id) => sink.delete_playlist_confirmed(owner, id),
                 Dialog::ClearHistory => sink.clear_history_confirmed(owner),
-                Dialog::About => sink.about(owner),
                 Dialog::LanguageNotice => sink.language_notice(owner),
             }
         }

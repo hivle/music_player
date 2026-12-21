@@ -427,13 +427,6 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     |e| e.mark = Mark::Icon(Icon::Folder),
                 ),
                 entry(tr("Options", "选项"), Act::Sub(PopupReq::Options)),
-                with(
-                    entry(
-                        tr("About WinPlayer", "关于 WinPlayer"),
-                        Act::Cmd(Command::About),
-                    ),
-                    |e| e.mark = Mark::Icon(Icon::Info),
-                ),
                 entry(tr("Exit", "退出"), Act::Cmd(Command::Exit)),
             ];
             menu(items, 214.0, false)

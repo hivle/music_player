@@ -449,4 +449,88 @@ mod tests {
         assert_eq!(again[0].title, "Part 2");
         assert_eq!(again.len(), 8);
     }
+
+    #[test]
+    fn tags_arriving_after_load_rewrite_only_what_changed() {
+        use crate::track::TagFields;
+        let tmp = TempDir::new("tags_after_load");
+        let file = file_in(&tmp.0);
+        let mut h = empty(&file);
+        let song = |name: &str| paths::join(&tmp.0, name);
+        for (i, (name, title, artist)) in [
+            ("🎵 tune.mp3", "🎵 Tune", "DJ 😀"),
+            ("夜航.flac", "夜航", "林雨"),
+            ("한국어 노래.ogg", "가짜 노래", ""),
+            ("untitled take.m4a", "", ""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut t = track(&song(name), title);
+            t.artist = artist.into();
+            t.duration = 100.0 + i as f64 + 0.4;
+            assert!(record(&mut h, &t, HISTORY_MAX));
+        }
+        save(&mut h).unwrap();
+        let saved = paths::read_file(&file, paths::DEFAULT_READ_LIMIT).unwrap();
+
+        // The next start: no library yet, then every file's tags are read.
+        let mut h = load(&file, |_| None).unwrap();
+        assert_eq!(h.len(), 4);
+        std::fs::remove_file(&file).unwrap();
+        let rows: Vec<TrackInfo> = h.items().to_vec();
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row.state, TrackState::Unloaded);
+            h.apply_tags(
+                row.id,
+                &TagFields {
+                    title: row.title.clone(),
+                    artist: row.artist.clone(),
+                    // What the file really is: a little off the whole second.
+                    duration: row.duration + 0.4,
+                    year: 2020 + i as i32,
+                    bitrate: 320,
+                    sample_rate: 44_100,
+                    channels: 2,
+                    ..TagFields::default()
+                },
+            );
+        }
+        h.set_state(rows[0].id, TrackState::Unplayable);
+        // The most recent track plays again: still on top.
+        assert!(!record(&mut h, &rows[0], HISTORY_MAX));
+        assert!(h.items().iter().all(|t| t.bitrate == 320));
+        assert!(!h.is_modified());
+        save(&mut h).unwrap();
+        assert!(!paths::exists(&file), "nothing to save: no write");
+
+        // One retagged file: saved, and the file says so.
+        h.apply_tags(
+            rows[2].id,
+            &TagFields {
+                title: "夜航 (重制)".into(),
+                ..TagFields::default()
+            },
+        );
+        assert!(h.is_modified());
+        save(&mut h).unwrap();
+        let now = paths::read_file(&file, paths::DEFAULT_READ_LIMIT).unwrap();
+        assert_ne!(now, saved);
+        let back = load(&file, |_| None).unwrap();
+        // Most recent first; a file without a title is listed by its name.
+        assert_eq!(
+            titles(&back),
+            ["untitled take", "가짜 노래", "夜航 (重制)", "🎵 Tune"]
+        );
+        assert_eq!(back[3].artist, "DJ 😀");
+        // Loading and saving that again is byte-identical.
+        let mut back = back;
+        std::fs::remove_file(&file).unwrap();
+        playlist_io::save_m3u8(&file, back.items(), false).unwrap();
+        assert_eq!(
+            paths::read_file(&file, paths::DEFAULT_READ_LIMIT).unwrap(),
+            now
+        );
+        save(&mut back).unwrap();
+    }
 }

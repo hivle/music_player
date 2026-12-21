@@ -41,6 +41,8 @@ mod types;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_edge;
+#[cfg(test)]
 pub(crate) mod testutil;
 
 #[cfg(windows)]
@@ -248,6 +250,19 @@ impl Inbox {
     fn clear(&self, w: Wake) {
         self.posted[w.index()].store(false, Ordering::SeqCst);
     }
+
+    /// A lyrics loader finished for track generation `gen`. The loader of
+    /// a track the user has skipped past may finish after the one of the
+    /// track playing now: it must not replace the newer answer.
+    fn post_lyrics(&self, gen: u64, lyrics: Option<Lyrics>) {
+        {
+            let mut slot = lock(&self.lyrics);
+            if slot.as_ref().is_none_or(|(g, _)| *g <= gen) {
+                *slot = Some((gen, lyrics));
+            }
+        }
+        self.wake(Wake::Lyrics);
+    }
 }
 
 fn to_engine(t: &TrackInfo) -> EngineTrack {
@@ -318,6 +333,9 @@ pub struct App {
     /// The id of the engine's last `TrackStarted` / `TrackFailed` (also a
     /// row that is no longer in the queue).
     engine_last: u64,
+    /// The id of the engine's last `TrackFailed` since the App last told
+    /// it what to play (0 = none).
+    engine_failed: u64,
     lyrics: Option<Rc<Lyrics>>,
     lyrics_gen: u64,
     lyrics_loading: bool,
@@ -467,6 +485,7 @@ impl App {
             resume: None,
             announced_id: 0,
             engine_last: 0,
+            engine_failed: 0,
             lyrics: None,
             lyrics_gen: 0,
             lyrics_loading: false,
@@ -863,7 +882,10 @@ impl App {
     /// Seconds into the now-playing track.
     pub fn position(&self) -> f64 {
         if let Some(p) = self.resume {
-            return p;
+            // A saved position past the end (the file was replaced by a
+            // shorter one) is shown at the end, not beyond it.
+            let d = self.duration();
+            return if d > 0.0 { p.min(d) } else { p };
         }
         match &self.engine {
             Some(e) if e.current_id() != 0 => e.position(),
@@ -1332,8 +1354,7 @@ impl App {
                             let l = std::panic::catch_unwind(|| lyrics::load_for(&track))
                                 .ok()
                                 .flatten();
-                            *lock(&ib.lyrics) = Some((gen, l));
-                            ib.wake(Wake::Lyrics);
+                            ib.post_lyrics(gen, l);
                         });
                 if spawned.is_err() {
                     self.lyrics_loading = false;
@@ -1371,6 +1392,7 @@ impl App {
         self.queue.set_current(id);
         self.resume = None;
         self.update_upcoming(); // before play(): the decode thread may ask at once
+        self.engine_failed = 0;
         match &self.engine {
             Some(e) => e.play(t, offset),
             None => {
@@ -1496,7 +1518,8 @@ impl App {
     /// Play / pause; from Stopped plays the current track, else the queue's
     /// first, else the whole library.
     pub fn play_pause(&mut self) {
-        if let Some(pos) = self.resume {
+        if self.resume.is_some() {
+            let pos = self.position();
             let id = self.queue.current_id();
             self.play_id(id, pos);
             return;
@@ -1684,6 +1707,20 @@ impl App {
                     self.announce_track();
                     if let Some(t) = self.queue.list().find(id).cloned() {
                         if self.history.record(&t, unix_now()) {
+                            // The history row is a copy with its own id: if
+                            // the track started before its tags were read,
+                            // read them for the copy too.
+                            if let Some(top) = self
+                                .history
+                                .list()
+                                .get(0)
+                                .filter(|t| t.state == TrackState::Unloaded)
+                            {
+                                self.tag_loader.enqueue([Job {
+                                    id: top.id,
+                                    path: top.path.clone(),
+                                }]);
+                            }
                             self.emit(AppEvent::PlaylistContent(ListRef::History));
                         }
                         self.arm_save();
@@ -1693,6 +1730,7 @@ impl App {
             }
             EngineEvent::TrackFailed { id, message } => {
                 self.engine_last = id;
+                self.engine_failed = id;
                 if let Some(t) = self.queue.list().find(id) {
                     let path = t.path.clone();
                     self.queue.list_mut().set_state(id, TrackState::Unplayable);
@@ -1737,14 +1775,17 @@ impl App {
     ///
     /// * The engine got ahead (short or failing rows): continue after the
     ///   row it finished. A stale answer (the engine played on since) is
-    ///   ignored.
+    ///   ignored. The row it finished may have failed before the current
+    ///   one was even heard (a very short track followed by a file that
+    ///   cannot be played): its failure is the newest one, not the newest
+    ///   event.
     /// * That row was removed from the queue after the engine had already
     ///   taken it as the gapless next one: continue after the current row.
     /// * The current row failed: Repeat one asks the engine for that same
     ///   row again until it gives up; continue after it.
     fn continue_from(&self, stalled: u64) -> Option<u64> {
         let cur = self.queue.current_id();
-        if stalled != 0 && stalled == self.engine_last {
+        if stalled != 0 && (stalled == self.engine_last || stalled == self.engine_failed) {
             if self.queue.list().find(stalled).is_some() {
                 return Some(stalled);
             }

@@ -19,8 +19,9 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
-use crate::geom::Rect;
+use crate::geom::{Rect, Xform};
 use crate::gfx::{self, TextStyle};
+use crate::layout;
 use crate::path::{self, Seg};
 use crate::theme::{Gradient, GradientStop, Rgba, Theme};
 
@@ -392,18 +393,23 @@ impl<'a> Painter<'a> {
         self.rt
     }
 
+    /// The current transform as plain numbers.
+    fn xform(&self) -> Xform {
+        let m = &self.current;
+        Xform {
+            m11: m.m11,
+            m12: m.m12,
+            m21: m.m21,
+            m22: m.m22,
+            dx: m.m31,
+            dy: m.m32,
+        }
+    }
+
     /// The area being drawn (the repainted area within the pushed clips),
     /// in the current coordinates (translation and scale transforms).
     pub fn clip(&self) -> Rect {
-        let m = &self.current;
-        let sx = if m.m11 != 0.0 { m.m11 } else { 1.0 };
-        let sy = if m.m22 != 0.0 { m.m22 } else { 1.0 };
-        Rect::new(
-            (self.clip.l - m.m31) / sx,
-            (self.clip.t - m.m32) / sy,
-            (self.clip.r - m.m31) / sx,
-            (self.clip.b - m.m32) / sy,
-        )
+        self.xform().clip_local(&self.clip)
     }
 
     /// True if `r` (current coordinates) needs drawing this frame.
@@ -416,24 +422,7 @@ impl<'a> Painter<'a> {
     /// can be left out: a call costs the same however little of it shows,
     /// and most paint code draws everything on every frame.
     fn off_clip(&self, r: &Rect, pad: f32) -> bool {
-        let m = &self.current;
-        let (l, t, rr, b) = (r.l - pad, r.t - pad, r.r + pad, r.b + pad);
-        let x = [l * m.m11, rr * m.m11, t * m.m21, b * m.m21];
-        let y = [l * m.m12, rr * m.m12, t * m.m22, b * m.m22];
-        let (x0, x1) = (
-            x[0].min(x[1]) + x[2].min(x[3]),
-            x[0].max(x[1]) + x[2].max(x[3]),
-        );
-        let (y0, y1) = (
-            y[0].min(y[1]) + y[2].min(y[3]),
-            y[0].max(y[1]) + y[2].max(y[3]),
-        );
-        let c = &self.clip;
-        // 1 DIP of slack for antialiased edges. (Any NaN: not culled.)
-        x1 + m.m31 + 1.0 <= c.l
-            || x0 + m.m31 - 1.0 >= c.r
-            || y1 + m.m32 + 1.0 <= c.t
-            || y0 + m.m32 - 1.0 >= c.b
+        self.xform().off_clip(&self.clip, r, pad)
     }
 
     fn apply_transform(&self) {
@@ -468,20 +457,8 @@ impl<'a> Painter<'a> {
         // or disjoint clip becomes an empty rectangle inside it, which
         // every Direct2D implementation handles (inverted or disjoint ones
         // are not handled alike), and `visible` sees the narrower area.
-        let m = self.current;
-        let to_target = |x: f32, y: f32| (x * m.m11 + m.m31, y * m.m22 + m.m32);
-        let (l, t) = to_target(r.l, r.t);
-        let (rr, b) = to_target(r.r, r.b);
         let c = self.clip;
-        let mut eff = Rect::new(
-            l.min(rr).max(c.l),
-            t.min(b).max(c.t),
-            l.max(rr).min(c.r),
-            t.max(b).min(c.b),
-        );
-        if eff.r <= eff.l || eff.b <= eff.t || r.r <= r.l || r.b <= r.t {
-            eff = Rect::new(c.l, c.t, c.l, c.t);
-        }
+        let eff = self.xform().narrowed_clip(&c, &r);
         self.canvas.clip_stack.push(c);
         self.clip = eff;
         let local = self.clip();
@@ -932,13 +909,7 @@ impl<'a> Painter<'a> {
         if let Some(e) = extent {
             // The text may overflow its box (no ellipsis, a short box);
             // glyphs may overhang their line box by a fraction of the size.
-            let (l, t) = (r.l + e.left, r.t + e.top);
-            let ink = Rect::new(
-                l.min(r.l),
-                t.min(r.t),
-                (l + e.width).max(r.r),
-                (t + e.height).max(r.b),
-            );
+            let ink = layout::ink_bounds(r, e.left, e.top, e.width, e.height);
             if self.off_clip(&ink, style.size.max(style.line_box())) {
                 return;
             }

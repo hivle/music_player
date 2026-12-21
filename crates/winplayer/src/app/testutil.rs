@@ -110,6 +110,40 @@ pub fn write_wav(path: &str, seconds: f64, rate: u32) {
     std::fs::write(path, v).unwrap();
 }
 
+/// Like [`write_wav`], with a RIFF `LIST`/`INFO` chunk carrying a title, an
+/// artist and an album (so reading its tags changes a row).
+pub fn write_wav_tagged(
+    path: &str,
+    seconds: f64,
+    rate: u32,
+    title: &str,
+    artist: &str,
+    album: &str,
+) {
+    write_wav(path, seconds, rate);
+    let mut v = std::fs::read(path).unwrap();
+    let mut info = b"INFO".to_vec();
+    for (id, text) in [(b"INAM", title), (b"IART", artist), (b"IPRD", album)] {
+        if text.is_empty() {
+            continue;
+        }
+        let mut data = text.as_bytes().to_vec();
+        data.push(0);
+        info.extend_from_slice(id);
+        info.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        if data.len() % 2 == 1 {
+            data.push(0);
+        }
+        info.extend_from_slice(&data);
+    }
+    v.extend_from_slice(b"LIST");
+    v.extend_from_slice(&(info.len() as u32).to_le_bytes());
+    v.extend_from_slice(&info);
+    let riff = (v.len() - 8) as u32;
+    v[4..8].copy_from_slice(&riff.to_le_bytes());
+    std::fs::write(path, v).unwrap();
+}
+
 /// An [`App`] on a temporary data directory with the offline engine, plus
 /// its wake channel. `pump` plays the role of the message loop.
 pub struct Harness {
@@ -121,6 +155,16 @@ pub struct Harness {
 
 impl Harness {
     pub fn new(data_dir: &str, music: Option<&str>) -> Harness {
+        Harness::with_config(data_dir, music, |_| {})
+    }
+
+    /// [`new`](Self::new), with the configuration adjusted by `tweak`
+    /// (covers, the system language).
+    pub fn with_config(
+        data_dir: &str,
+        music: Option<&str>,
+        tweak: impl FnOnce(&mut AppConfig),
+    ) -> Harness {
         let (tx, rx) = mpsc::channel();
         let host = Rc::new(FakeHost {
             waker: Arc::new(ChannelWaker(Mutex::new(tx))),
@@ -130,6 +174,7 @@ impl Harness {
         });
         let mut cfg = AppConfig::new(data_dir, EngineOptions::offline(8000));
         cfg.default_music_folder = music.map(str::to_owned);
+        tweak(&mut cfg);
         let app = App::new(cfg, Rc::clone(&host) as Rc<dyn Host>);
         Harness {
             app,
@@ -137,6 +182,12 @@ impl Harness {
             rx,
             events: Vec::new(),
         }
+    }
+
+    /// The wakes posted and not handled yet, removed from the channel
+    /// without handling them (to look at what workers and the App posted).
+    pub fn drain_wakes(&mut self) -> Vec<Wake> {
+        self.rx.try_iter().collect()
     }
 
     /// Handles every wake already posted; returns how many.

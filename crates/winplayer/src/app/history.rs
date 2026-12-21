@@ -305,4 +305,259 @@ mod tests {
         .unwrap();
         assert_eq!(text, format!("{TIMES_HEADER}\n"));
     }
+
+    #[test]
+    fn capped_at_the_limit_and_times_pruned() {
+        let tmp = TempDir::new("hist_cap");
+        let mut h = History::empty(&tmp.0);
+        for i in 0..HISTORY_MAX + 25 {
+            assert!(h.record(&track(&tmp.0, &format!("t{i:04}.mp3")), i as i64));
+        }
+        assert_eq!(h.list().len(), HISTORY_MAX);
+        // Newest first; the 25 oldest fell off the end.
+        assert_eq!(h.list()[0].title, format!("t{:04}.mp3", HISTORY_MAX + 24));
+        assert_eq!(h.list()[HISTORY_MAX - 1].title, "t0025.mp3");
+        assert_eq!(h.played_at(0), Some((HISTORY_MAX + 24) as i64));
+        assert_eq!(h.played_at(HISTORY_MAX - 1), Some(25));
+        assert_eq!(h.played_at(HISTORY_MAX), None);
+        assert_eq!(
+            h.played.len(),
+            HISTORY_MAX,
+            "times of dropped rows are forgotten"
+        );
+        // Replaying the oldest row moves it up; nothing falls off for that.
+        assert!(h.record(&track(&tmp.0, "t0025.mp3"), 9_000));
+        assert_eq!(h.list().len(), HISTORY_MAX);
+        assert_eq!(h.list()[0].title, "t0025.mp3");
+        assert_eq!(h.played_at(0), Some(9_000));
+        assert_eq!(h.list()[HISTORY_MAX - 1].title, "t0026.mp3");
+        h.save().unwrap();
+        let text = String::from_utf8(
+            paths::read_file(&paths::join(&tmp.0, TIMES_FILE_NAME), 1 << 20).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(text.lines().count(), 1 + HISTORY_MAX);
+        let again = History::load(&tmp.0, |_| None);
+        assert_eq!(again.list().len(), HISTORY_MAX);
+        assert!((0..HISTORY_MAX).all(|r| again.played_at(r) == h.played_at(r)));
+    }
+
+    #[test]
+    fn same_song_is_one_row_cue_tracks_are_their_own() {
+        let tmp = TempDir::new("hist_dedup");
+        let mut h = History::empty(&tmp.0);
+        let a = track(&tmp.0, "a.mp3");
+        assert!(h.record(&a, 1));
+        // Another spelling of the same file is the same song.
+        let mut respelled = a.clone();
+        respelled.path = paths::join(&paths::join(&tmp.0, "sub"), "../a.mp3");
+        respelled.title = "other title".into();
+        assert!(!h.record(&respelled, 2));
+        assert_eq!(h.list().len(), 1);
+        assert_eq!(h.list()[0].title, "a.mp3", "the row keeps its fields");
+        assert_eq!(h.played_at(0), Some(2));
+        // The same file name in another folder is another song.
+        assert!(h.record(&track(&paths::join(&tmp.0, "sub"), "a.mp3"), 3));
+        assert_eq!(h.list().len(), 2);
+        // CUE tracks of one image file: one row per start.
+        let cue = |start: f64, title: &str| TrackInfo {
+            path: paths::join(&tmp.0, "album.flac"),
+            title: title.into(),
+            cue: true,
+            start,
+            end: start + 60.0,
+            ..TrackInfo::default()
+        };
+        assert!(h.record(&cue(0.0, "one"), 10));
+        assert!(h.record(&cue(60.0, "two"), 11));
+        assert!(h.record(&cue(0.0, "one"), 12));
+        assert!(!h.record(&cue(0.0004, "one"), 13)); // same millisecond
+        let titles: Vec<&str> = h.list().items().iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, ["one", "two", "a.mp3", "a.mp3"]);
+        assert_eq!(
+            (0..4).map(|r| h.played_at(r)).collect::<Vec<_>>(),
+            [Some(13), Some(11), Some(3), Some(2)]
+        );
+        // The times follow the CUE rows through a save and a load.
+        h.save().unwrap();
+        let again = History::load(&tmp.0, |_| None);
+        assert_eq!(again.list().len(), 4);
+        assert_eq!(
+            (0..4).map(|r| again.played_at(r)).collect::<Vec<_>>(),
+            [Some(13), Some(11), Some(3), Some(2)]
+        );
+        assert!(again.list()[1].cue);
+        assert!((again.list()[1].start - 60.0).abs() < 1e-6);
+    }
+
+    /// Writes a history of `names` (in `dir`) and the given times file.
+    fn with_times(dir: &str, names: &[&str], times: &[u8]) -> History {
+        let nl = if cfg!(windows) { "\r\n" } else { "\n" };
+        let mut text = format!("#EXTM3U{nl}");
+        for n in names {
+            text.push_str(&paths::join(dir, n));
+            text.push_str(nl);
+        }
+        paths::write_file_atomic(&core_history::file_in(dir), text.as_bytes()).unwrap();
+        paths::write_file_atomic(&paths::join(dir, TIMES_FILE_NAME), times).unwrap();
+        History::load(dir, |_| None)
+    }
+
+    fn times_of(h: &History) -> Vec<Option<i64>> {
+        (0..h.list().len()).map(|r| h.played_at(r)).collect()
+    }
+
+    #[test]
+    fn times_file_with_stale_duplicate_and_respelled_entries() {
+        let tmp = TempDir::new("hist_times_edge");
+        let d = &tmp.0;
+        let p = |n: &str| paths::join(d, n);
+        let names = ["a.mp3", "b.mp3", "c.mp3", "d.mp3"];
+
+        // Exact paths, in another order than the rows, with entries for
+        // files that are no longer in the history and one row without any.
+        let text = format!(
+            "{TIMES_HEADER}\n40\t0\t{}\n99\t0\t{}\n10\t0\t{}\n20\t0\t{}\n",
+            p("d.mp3"),
+            p("gone.mp3"),
+            p("a.mp3"),
+            p("b.mp3"),
+        );
+        let h = with_times(d, &names, text.as_bytes());
+        assert_eq!(times_of(&h), [Some(10), Some(20), None, Some(40)]);
+        // Loading with a stale times file is not a change to save.
+        assert!(!h.is_dirty());
+
+        // The same file written twice: the first line (the most recent
+        // play) counts.
+        let text = format!("{TIMES_HEADER}\n77\t0\t{a}\n11\t0\t{a}\n", a = p("a.mp3"));
+        let h = with_times(d, &names, text.as_bytes());
+        assert_eq!(times_of(&h), [Some(77), None, None, None]);
+
+        // Another spelling of a row's path still finds the row; an exact
+        // line for another row is not disturbed by it.
+        let respelled = paths::join(&paths::join(d, "x"), "../b.mp3");
+        let doubled = format!("{d}{sep}{sep}c.mp3", sep = paths::SEPARATOR);
+        let text = format!(
+            "{TIMES_HEADER}\n5\t0\t{respelled}\n6\t0\t{doubled}\n7\t0\t{}\n",
+            p("a.mp3")
+        );
+        let h = with_times(d, &names, text.as_bytes());
+        assert_eq!(times_of(&h), [Some(7), Some(5), Some(6), None]);
+
+        // The start must match too: a time for a CUE track at 30 s is not
+        // the time of the whole file, and the other way round.
+        let text = format!(
+            "{TIMES_HEADER}\n5\t30000\t{}\n6\t0\t{}\n",
+            p("a.mp3"),
+            p("b.mp3")
+        );
+        let h = with_times(d, &names, text.as_bytes());
+        assert_eq!(times_of(&h), [None, Some(6), None, None]);
+
+        // Windows line ends, blank lines, and lines that are not entries.
+        let text = format!(
+            "{TIMES_HEADER}\r\n\r\nnot an entry\r\n12\t0\r\n\t\t\r\nsoon\t0\t{a}\r\n13\tzero\t{a}\r\n14\t0\t\r\n15\t0\t{a}\r\n-3\t0\t{b}\r\n",
+            a = p("a.mp3"),
+            b = p("b.mp3"),
+        );
+        let h = with_times(d, &names, text.as_bytes());
+        assert_eq!(times_of(&h), [Some(15), Some(-3), None, None]);
+
+        // A path with a tab in it is kept whole (three fields, the last one
+        // is the rest of the line).
+        let tabbed = p("tab\there.mp3");
+        let text = format!("{TIMES_HEADER}\n8\t0\t{tabbed}\n");
+        let h = with_times(d, &["tab\there.mp3"], text.as_bytes());
+        if h.list().len() == 1 && h.list()[0].path == tabbed {
+            assert_eq!(times_of(&h), [Some(8)]);
+        }
+    }
+
+    #[test]
+    fn times_file_that_is_not_ours_is_ignored() {
+        let tmp = TempDir::new("hist_times_bad");
+        let d = &tmp.0;
+        let a = paths::join(d, "a.mp3");
+        let entry = format!("7\t0\t{a}\n");
+        let mut cases: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            entry.clone().into_bytes(),                     // no header
+            format!("WPHISTTIMES 2\n{entry}").into_bytes(), // a later format
+            format!("\n{TIMES_HEADER}\n{entry}").into_bytes(),
+            vec![0xff, 0xfe, 0x00, 0x9f, 0x0a, 0x00],
+            vec![b'\n'; 4096],
+        ];
+        // Not UTF-8 after a good header: the good lines still count.
+        let mut mixed = format!("{TIMES_HEADER}\n").into_bytes();
+        mixed.extend_from_slice(&[0xff, 0xfe, b'\t', 0x9f, b'\t', 0xc3, 0x28, b'\n']);
+        mixed.extend_from_slice(entry.as_bytes());
+        cases.push(mixed);
+        // Cut off in the middle of the last line.
+        let cut = format!("{TIMES_HEADER}\n{entry}9\t0\t{}", &a[..a.len() - 3]);
+        cases.push(cut.into_bytes());
+        // A header with spaces around it and a time that does not fit.
+        cases.push(
+            format!("  {TIMES_HEADER}  \n99999999999999999999\t0\t{a}\n{entry}").into_bytes(),
+        );
+        let want = [
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(7),
+            Some(7),
+            Some(7),
+        ];
+        for (bytes, want) in cases.iter().zip(want) {
+            let mut h = with_times(d, &["a.mp3"], bytes);
+            assert_eq!(h.list().len(), 1);
+            assert_eq!(h.played_at(0), want, "{:?}", String::from_utf8_lossy(bytes));
+            // Not a reason to write anything, and the file is left as it is.
+            assert!(!h.is_dirty());
+            h.save().unwrap();
+            assert_eq!(
+                &paths::read_file(&paths::join(d, TIMES_FILE_NAME), 1 << 20).unwrap(),
+                bytes
+            );
+        }
+        // A folder where the times file should be: no times; a play is
+        // still recorded and saving reports the error without panicking.
+        std::fs::remove_file(paths::join(d, TIMES_FILE_NAME)).unwrap();
+        paths::create_dirs(&paths::join(d, TIMES_FILE_NAME)).unwrap();
+        let mut h = History::load(d, |_| None);
+        assert_eq!(h.played_at(0), None);
+        assert!(h.record(&track(d, "b.mp3"), 5));
+        assert!(h.save().is_err());
+        assert_eq!(h.list().len(), 2);
+        assert_eq!(
+            History::load(d, |_| None).list().len(),
+            2,
+            "the list itself was saved"
+        );
+    }
+
+    #[test]
+    fn out_of_range_rows_and_empty_lists() {
+        let tmp = TempDir::new("hist_range");
+        let mut h = History::empty(&tmp.0);
+        assert_eq!(h.played_at(0), None);
+        assert!(!h.remove(&[]));
+        assert!(!h.remove(&[0, 1, usize::MAX]));
+        assert!(!h.clear());
+        assert!(!h.is_dirty());
+        h.save().unwrap();
+        assert!(!paths::exists(&core_history::file_in(&tmp.0)));
+        h.record(&track(&tmp.0, "a"), 1);
+        h.record(&track(&tmp.0, "b"), 2);
+        h.record(&track(&tmp.0, "c"), 3);
+        assert!(h.remove(&[2, 2, 0, usize::MAX])); // duplicates, any order
+        assert_eq!(h.list().len(), 1);
+        assert_eq!(h.list()[0].title, "b");
+        assert_eq!(h.played_at(0), Some(2));
+        assert_eq!(h.played_at(1), None);
+        assert_eq!(h.played.len(), 1);
+    }
 }

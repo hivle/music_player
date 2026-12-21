@@ -1069,7 +1069,6 @@ impl ViewModel for FakeModel {
             | Command::OpenSongFolder
             | Command::ShowInFolder(_)
             | Command::OpenPaths(_)
-            | Command::About
             | Command::Minimized
             | Command::Close
             | Command::Exit => {}

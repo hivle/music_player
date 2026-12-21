@@ -366,4 +366,293 @@ mod tests {
             (1969, 12, 31, 23)
         );
     }
+
+    fn tip(t: &TrackInfo) -> String {
+        String::from_utf16(&tooltip_for(Some(t))).unwrap()
+    }
+
+    #[test]
+    fn tooltip_lengths_and_artists() {
+        let titled = |title: &str, artist: &str, album_artist: &str| TrackInfo {
+            path: "/m/file name.flac".into(),
+            title: title.into(),
+            artist: artist.into(),
+            album_artist: album_artist.into(),
+            ..TrackInfo::default()
+        };
+        // The track's artist comes first; the album artist only stands in.
+        assert_eq!(
+            tip(&titled("Song", "Singer", "Band")),
+            "Song \u{2013} Singer"
+        );
+        assert_eq!(tip(&titled("Song", "  ", "Band")), "Song \u{2013} Band");
+        // No artist at all: no dash. A blank title: the file name.
+        assert_eq!(tip(&titled("Song", "", " ")), "Song");
+        assert_eq!(tip(&titled("   ", "", "")), "file name");
+        assert_eq!(tip(&titled("", "Singer", "")), "file name \u{2013} Singer");
+        assert_eq!(display_artist(&titled("x", "", "")), "");
+        // Exactly 127 units fit; one more is cut to 126 + "…".
+        for (len, cut) in [(126, false), (127, false), (128, true), (400, true)] {
+            let w = tooltip_for(Some(&titled(&"é".repeat(len), "", "")));
+            assert_eq!(w.len(), len.min(127), "{len}");
+            assert_eq!(*w.last().unwrap() == 0x2026, cut, "{len}");
+            assert!(!w.contains(&0), "no NUL inside the text");
+        }
+        // The cut falls on either half of a surrogate pair: never a lone half.
+        for pad in 0..4 {
+            let title = format!("{}{}", "a".repeat(pad), "🎵".repeat(80));
+            let w = tooltip_for(Some(&titled(&title, "Artist", "")));
+            assert!(w.len() <= 127 && w.len() >= 126, "{pad}: {}", w.len());
+            let s = String::from_utf16(&w).expect("no lone surrogate");
+            assert!(s.ends_with('…'));
+            assert!(title.starts_with(s.trim_end_matches('…')));
+        }
+        // A long title pushes the artist out, never the other way round.
+        let w = tip(&titled(&"长".repeat(130), "Artist", ""));
+        assert_eq!(w.chars().count(), 127);
+        assert!(!w.contains("Artist"));
+    }
+
+    #[test]
+    fn forwarded_paths_survive_the_round_trip() {
+        let paths = vec![
+            "C:\\Users\\某人\\Music\\夜航 (Live) 🎵.flac".to_owned(),
+            "\\\\server\\share\\a b\\c.mp3".to_owned(),
+            "D:\\x".to_owned(),
+            "relative\\or odd,;=&name.ogg".to_owned(),
+            " leading and trailing ".to_owned(),
+        ];
+        let w = encode_paths(&paths);
+        assert_eq!(*w.last().unwrap(), 0);
+        assert_eq!(decode_paths(&w), paths);
+        // Nothing to forward: an empty payload, which decodes to nothing.
+        assert!(encode_paths(&[]).is_empty());
+        assert!(encode_paths(&[String::new(), String::new()]).is_empty());
+        assert!(decode_paths(&[0, 0, 0]).is_empty());
+        // Runs of NULs (the C++ sender padded) do not make empty paths.
+        let padded: Vec<u16> = [0u16, 0]
+            .into_iter()
+            .chain("a.mp3".encode_utf16())
+            .chain([0, 0, 0])
+            .chain("b.mp3".encode_utf16())
+            .collect();
+        assert_eq!(decode_paths(&padded), ["a.mp3", "b.mp3"]);
+        // A payload cut in the middle of a surrogate pair loses only that
+        // path.
+        let mut cut = encode_paths(&["ok.mp3".to_owned(), "🎵.mp3".to_owned()]);
+        cut.truncate(8); // "ok.mp3\0" + the high half
+        assert_eq!(decode_paths(&cut), ["ok.mp3"]);
+        // Many long paths.
+        let many: Vec<String> = (0..500)
+            .map(|i| format!("C:\\音乐\\{}\\{i}.flac", "深".repeat(100)))
+            .collect();
+        assert_eq!(decode_paths(&encode_paths(&many)), many);
+    }
+
+    #[test]
+    fn every_command_and_message_has_its_own_number() {
+        // Command codes (SMTC posts them as WPARAM).
+        let mut seen = Vec::new();
+        let mut code = 0;
+        while let Some(c) = command_from_code(code) {
+            assert_eq!(c.code(), code, "{c:?}");
+            assert!(!seen.contains(&c), "{c:?} twice");
+            seen.push(c);
+            code += 1;
+        }
+        assert_eq!(seen.len(), 15);
+        for c in [
+            Command::PlayPause,
+            Command::Stop,
+            Command::Next,
+            Command::Prev,
+            Command::SeekForward,
+            Command::SeekBack,
+            Command::VolumeUp,
+            Command::VolumeDown,
+            Command::Mute,
+            Command::ToggleShuffle,
+            Command::ShowWindow,
+            Command::Exit,
+        ] {
+            assert!(seen.contains(&c), "{c:?}");
+        }
+        assert_eq!(command_from_code(usize::MAX), None);
+
+        // Wake messages and timer ids on the sink window.
+        use crate::app::{
+            Timer, Wake, WM_APP, WM_APP_OPEN, WM_APP_RETRY, WM_APP_SMTC, WM_APP_TRAY,
+        };
+        let mut msgs: Vec<u32> = Wake::ALL.iter().map(|w| w.message()).collect();
+        for w in Wake::ALL {
+            assert_eq!(Wake::from_message(w.message()), Some(w));
+        }
+        msgs.extend([WM_APP_TRAY, WM_APP_SMTC, WM_APP_OPEN, WM_APP_RETRY]);
+        let n = msgs.len();
+        msgs.sort_unstable();
+        msgs.dedup();
+        assert_eq!(msgs.len(), n, "two meanings for one message");
+        assert!(msgs.iter().all(|m| (WM_APP + 1..0xC000).contains(m)));
+        for m in [0, WM_APP, WM_APP_TRAY, WM_APP_SMTC, WM_APP_OPEN, 0x0113] {
+            assert_eq!(Wake::from_message(m), None, "{m:#x}");
+        }
+        for t in [Timer::Position, Timer::SavePlaylists] {
+            assert_eq!(Timer::from_id(t.id()), Some(t));
+        }
+        assert_ne!(Timer::Position.id(), Timer::SavePlaylists.id());
+        assert_eq!(Timer::from_id(0), None);
+        assert_eq!(Timer::from_id(0x5703), None); // the sink's retry timer
+
+        // Media keys: four different keys, four different commands.
+        let keys = media_keys::KEYS;
+        for (i, (vk, c)) in keys.iter().enumerate() {
+            assert!((0xB0..=0xB3).contains(vk));
+            assert!(keys[i + 1..].iter().all(|(v, d)| v != vk && d != c));
+        }
+        // WM_APPCOMMAND: the device bits (key, mouse, OEM) are not part of
+        // the command; the low word of lParam is not looked at.
+        for (cmd, want) in [
+            (14, Some(Command::PlayPause)),
+            (46, Some(Command::Play)),
+            (47, Some(Command::Pause)),
+            (13, Some(Command::Stop)),
+            (11, Some(Command::Next)),
+            (12, Some(Command::Prev)),
+            (8, None),  // volume mute: the system's
+            (9, None),  // volume down
+            (10, None), // volume up
+            (0, None),
+            (48, None), // record
+        ] {
+            for device in [0isize, 0x1000, 0x8000, 0xF000] {
+                for keys in [0isize, 0x0008, 0xFFFF] {
+                    let lp = ((cmd | device) << 16) | keys;
+                    assert_eq!(media_keys::from_appcommand(lp), want, "{cmd} {device:#x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn calendar_days_are_continuous() {
+        // Every day from 1968 to 2101: the date moves on by one day, the
+        // weekday by one, and day_number() counts them.
+        let start = -731; // 1968-01-01
+        let mut prev = civil_time(start * 86_400, 0);
+        assert_eq!(
+            (prev.year, prev.month, prev.day, prev.weekday),
+            (1968, 1, 1, 1)
+        );
+        let month_days = |y: i32, m: u32| match m {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            _ if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+            _ => 28,
+        };
+        for d in start + 1..=start + 133 * 366 {
+            // Any time of that day gives the same date.
+            let t = civil_time(d * 86_400 + 86_399, 0);
+            assert_eq!(
+                t,
+                LocalTime {
+                    hour: 23,
+                    minute: 59,
+                    ..civil_time(d * 86_400, 0)
+                }
+            );
+            assert_eq!(t.day_number(), d);
+            assert_eq!(t.weekday, (prev.weekday + 1) % 7);
+            let next_day = if prev.day < month_days(prev.year, prev.month) {
+                (prev.year, prev.month, prev.day + 1)
+            } else if prev.month < 12 {
+                (prev.year, prev.month + 1, 1)
+            } else {
+                (prev.year + 1, 1, 1)
+            };
+            assert_eq!((t.year, t.month, t.day), next_day);
+            prev = t;
+        }
+        assert!(prev.year >= 2101);
+        // 1900 and 2100 are not leap years; 2000 and 2024 are.
+        assert_eq!(
+            days_from_civil(1900, 3, 1) - days_from_civil(1900, 2, 28),
+            1
+        );
+        assert_eq!(
+            days_from_civil(2100, 3, 1) - days_from_civil(2100, 2, 28),
+            1
+        );
+        assert_eq!(
+            days_from_civil(2000, 3, 1) - days_from_civil(2000, 2, 28),
+            2
+        );
+        assert_eq!(
+            days_from_civil(2024, 3, 1) - days_from_civil(2024, 2, 28),
+            2
+        );
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+    }
+
+    #[test]
+    fn time_zone_offsets_move_the_date() {
+        // 2026-03-01 00:30 UTC.
+        let t = 1_772_325_000;
+        let utc = civil_time(t, 0);
+        assert_eq!(
+            (utc.year, utc.month, utc.day, utc.hour, utc.minute),
+            (2026, 3, 1, 0, 30)
+        );
+        assert_eq!(utc.weekday, 0); // a Sunday
+                                    // West of Greenwich it is still the last day of February.
+        let west = civil_time(t, -5 * 3600);
+        assert_eq!(
+            (west.month, west.day, west.hour, west.minute),
+            (2, 28, 19, 30)
+        );
+        assert_eq!(west.weekday, 6);
+        assert_eq!(utc.day_number() - west.day_number(), 1);
+        // Offsets with minutes, and across the year's end.
+        let east = civil_time(t, 5 * 3600 + 45 * 60);
+        assert_eq!((east.day, east.hour, east.minute), (1, 6, 15));
+        let nye = civil_time(1_767_225_599, 14 * 3600); // 2025-12-31 23:59:59 UTC, +14
+        assert_eq!((nye.year, nye.month, nye.day, nye.hour), (2026, 1, 1, 13));
+        let back = civil_time(1_767_225_600, -12 * 3600); // 2026-01-01 00:00 UTC, −12
+        assert_eq!(
+            (back.year, back.month, back.day, back.hour),
+            (2025, 12, 31, 12)
+        );
+        // Two plays 30 minutes apart around local midnight are on
+        // different days ("Yesterday" / "Today").
+        let off = 8 * 3600;
+        let before = civil_time(1_766_246_100 - 1800, off); // 23:45 local
+        let after = civil_time(1_766_246_100, off); // 00:15 local
+        assert_eq!(
+            (before.hour, before.minute, after.hour, after.minute),
+            (23, 25, 23, 55)
+        );
+        let midnight = 1_766_246_400; // 2025-12-20 16:00 UTC = 21st 00:00 at +8
+        assert_eq!(
+            civil_time(midnight - 1, off).day_number() + 1,
+            civil_time(midnight, off).day_number()
+        );
+        // local_time is a calendar date for the same instant: within a day
+        // of UTC wherever the test runs, and exactly UTC off Windows.
+        let l = local_time(t);
+        assert!((l.day_number() - utc.day_number()).abs() <= 1);
+        if !cfg!(windows) {
+            assert_eq!(l, utc);
+        }
+        // Far-away times do not panic.
+        for t in [
+            i64::MIN / 4,
+            -62_135_596_800,
+            0,
+            253_402_300_799,
+            i64::MAX / 4,
+        ] {
+            let c = civil_time(t, 0);
+            assert!((1..=12).contains(&c.month) && (1..=31).contains(&c.day));
+            let _ = local_time(t);
+        }
+    }
 }

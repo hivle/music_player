@@ -943,23 +943,7 @@ pub fn row(p: &mut Painter, r: Rect, s: RowState) -> RowColors {
     }
 }
 
-/// Which part of a scroll bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SbPart {
-    /// Up arrow.
-    Up,
-    /// Down arrow.
-    Down,
-    /// Thumb.
-    Thumb,
-    /// Track above / below the thumb.
-    Track,
-}
-
-/// Arrow height of the scroll bar.
-pub const SB_ARROW: f32 = 15.0;
-/// Scroll bar width (incl. its left line).
-pub const SB_WIDTH: f32 = 15.0;
+pub use crate::layout::{scroll_thumb, SbPart, SB_ARROW, SB_WIDTH};
 
 /// A vertical scroll bar in `r` (15 wide): track with a left line, arrow
 /// boxes and the thumb `thumb` (`None` = nothing to scroll). `hover`
@@ -1017,22 +1001,6 @@ pub fn scrollbar(
             }
         }
     }
-}
-
-/// Thumb rectangle for a scroll bar in `r`: `total` content, `page`
-/// visible, `pos` first visible (same units). `None` if nothing scrolls.
-pub fn scroll_thumb(r: Rect, total: f32, page: f32, pos: f32) -> Option<Rect> {
-    if total <= page || page <= 0.0 {
-        return None;
-    }
-    let track_t = r.t + SB_ARROW + 1.0;
-    let track_h = (r.h() - 2.0 * SB_ARROW - 2.0).max(0.0);
-    let h = (track_h * page / total)
-        .round()
-        .clamp(18.0_f32.min(track_h), track_h);
-    let max = (total - page).max(1.0);
-    let y = track_t + ((track_h - h) * (pos / max).clamp(0.0, 1.0)).round();
-    Some(Rect::new(r.l + 1.0, y, r.r, y + h))
 }
 
 // ---------------------------------------------------------------------------

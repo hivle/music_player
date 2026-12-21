@@ -833,29 +833,6 @@ impl Sink {
         }
     }
 
-    /// The About box.
-    pub fn about(&self, owner: HWND) {
-        let zh = self.zh();
-        let text = format!(
-            "WinPlayer {}\n\n{}",
-            env!("CARGO_PKG_VERSION"),
-            if zh {
-                "一个小巧的 Windows 音乐播放器。"
-            } else {
-                "A small music player for Windows."
-            }
-        );
-        dialogs::inform(
-            owner,
-            if zh {
-                "关于 WinPlayer"
-            } else {
-                "About WinPlayer"
-            },
-            &text,
-        );
-    }
-
     /// After a language change: the notice that it applies after a restart.
     pub fn language_notice(&self, owner: HWND) {
         dialogs::inform(
@@ -881,5 +858,395 @@ impl Drop for Sink {
                 let _ = DestroyWindow(hwnd(h));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The sink on a real (hidden) window: run under Wine or on Windows.
+
+    use super::*;
+    use crate::app::testutil::{write_wav, TempDir};
+    use crate::app::{AppConfig, WM_APP_ENGINE, WM_APP_EVENTS};
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, SendMessageW, MSG, PM_REMOVE, WM_QUIT,
+    };
+    use wp_audio::engine::EngineOptions;
+
+    struct Fx {
+        sink: Sink,
+        app: Rc<RefCell<App>>,
+        /// Every batch the subscriber got.
+        batches: Rc<RefCell<Vec<Vec<AppEvent>>>>,
+        /// The App could be borrowed each time the subscriber ran.
+        free: Rc<Cell<bool>>,
+        quits: Rc<Cell<u32>>,
+    }
+
+    fn fixture(data: &str, music: Option<&str>) -> Fx {
+        let sink = Sink::new().expect("sink window");
+        let mut cfg = AppConfig::new(data, EngineOptions::offline(8000));
+        cfg.default_music_folder = music.map(str::to_owned);
+        let app = Rc::new(RefCell::new(App::new(cfg, sink.host())));
+        sink.attach(&app);
+        let batches = Rc::new(RefCell::new(Vec::new()));
+        let free = Rc::new(Cell::new(true));
+        {
+            let (b, f, a) = (Rc::clone(&batches), Rc::clone(&free), Rc::downgrade(&app));
+            sink.subscribe(move |ev| {
+                if let Some(app) = a.upgrade() {
+                    if app.try_borrow_mut().is_err() {
+                        f.set(false);
+                    }
+                }
+                b.borrow_mut().push(ev.to_vec());
+            });
+        }
+        Fx {
+            sink,
+            app,
+            batches,
+            free,
+            quits: Rc::new(Cell::new(0)),
+        }
+    }
+
+    impl Fx {
+        /// The message loop, until `done` (panics after 15 s).
+        fn pump_until(&self, what: &str, mut done: impl FnMut(&Fx) -> bool) {
+            let end = Instant::now() + Duration::from_secs(15);
+            loop {
+                let mut msg = MSG::default();
+                // SAFETY: a plain message loop on this thread's queue.
+                unsafe {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        if msg.message == WM_QUIT {
+                            self.quits.set(self.quits.get() + 1);
+                            continue;
+                        }
+                        DispatchMessageW(&msg);
+                    }
+                }
+                if done(self) {
+                    return;
+                }
+                assert!(
+                    Instant::now() < end,
+                    "timed out waiting for {what}: {:?}",
+                    self.batches.borrow()
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        fn pump_for(&self, ms: u64) {
+            let end = Instant::now() + Duration::from_millis(ms);
+            self.pump_until("time", |_| Instant::now() >= end);
+        }
+
+        fn events(&self) -> Vec<AppEvent> {
+            self.batches.borrow().iter().flatten().cloned().collect()
+        }
+
+        fn saw(&self, e: &AppEvent) -> bool {
+            self.batches.borrow().iter().flatten().any(|x| x == e)
+        }
+
+        /// Renders offline audio (the engine posts its events to the sink).
+        fn render(&self, seconds: f64) {
+            let app = self.app.borrow();
+            let Some(e) = app.engine.as_ref() else {
+                return;
+            };
+            let mut buf = vec![0f32; 2 * 512];
+            for _ in 0..(seconds * 8000.0 / 512.0).ceil() as usize {
+                e.render_offline(&mut buf);
+            }
+            e.render_offline(&mut []);
+        }
+
+        fn post(&self, msg: u32, wp: usize) {
+            // SAFETY: posting to our own window.
+            unsafe {
+                PostMessageW(Some(self.sink.hwnd()), msg, WPARAM(wp), LPARAM(0)).unwrap();
+            }
+        }
+
+        fn send(&self, msg: u32, wp: usize) -> isize {
+            // SAFETY: sending to our own window on its own thread.
+            unsafe { SendMessageW(self.sink.hwnd(), msg, Some(WPARAM(wp)), Some(LPARAM(0))).0 }
+        }
+    }
+
+    fn songs(tmp: &TempDir) -> String {
+        let m = tmp.path("Music");
+        for f in ["Alpha/01 Dawn.wav", "Alpha/02 Noon.wav", "Beta/01 Dusk.wav"] {
+            write_wav(&wp_core::paths::join(&m, f), 0.4, 8000);
+        }
+        m
+    }
+
+    /// Worker threads reach the App only through window messages, and the
+    /// UI hears about it afterwards, with the App free to be used.
+    #[test]
+    fn workers_wake_the_app_through_the_window() {
+        let tmp = TempDir::new("sink_wakes");
+        let m = songs(&tmp);
+        let f = fixture(&tmp.path("data"), Some(&m));
+        f.sink.with_app(|a| a.start(&[])).unwrap();
+        f.pump_until("scan", |f| {
+            let a = f.app.borrow();
+            a.library().tracks().len() == 3 && !a.scan_status().scanning
+        });
+        assert!(f.saw(&AppEvent::LibraryChanged));
+        assert!(f.saw(&AppEvent::NavChanged));
+        // Play: the engine's events arrive as WM_APP_ENGINE.
+        let first = wp_core::paths::join(&m, "Alpha/01 Dawn.wav");
+        f.sink
+            .with_app(|a| a.open_paths(std::slice::from_ref(&first)))
+            .unwrap();
+        assert!(f.saw(&AppEvent::TrackChanged));
+        f.render(0.1);
+        f.pump_until("history", |f| f.app.borrow().history().list().len() == 1);
+        assert!(f.saw(&AppEvent::PlaylistContent(crate::app::ListRef::History)));
+        // Lyrics and tags came in the same way (no lyrics: loading ends).
+        f.pump_until("lyrics", |f| !f.app.borrow().lyrics_loading());
+        assert!(f.free.get(), "a subscriber ran while the App was borrowed");
+        // Nothing is left behind: an idle app gets no messages at all.
+        f.pump_for(100);
+        let before = f.batches.borrow().len();
+        f.pump_for(150);
+        assert_eq!(f.batches.borrow().len(), before, "{:?}", f.events());
+        // A stray wake with nothing behind it is harmless.
+        f.post(WM_APP_ENGINE, 0);
+        f.post(WM_APP_EVENTS, 0);
+        f.pump_for(30);
+        assert_eq!(f.app.borrow().history().list().len(), 1);
+    }
+
+    /// The position timer is a real window timer: it ticks while playing
+    /// and visible, and stops when hidden.
+    #[test]
+    fn the_position_timer_ticks_only_while_visible() {
+        let tmp = TempDir::new("sink_timer");
+        let m = songs(&tmp);
+        let f = fixture(&tmp.path("data"), None);
+        f.sink.with_app(|a| a.start(&[])).unwrap();
+        f.sink
+            .with_app(|a| a.open_paths(&[wp_core::paths::join(&m, "Beta/01 Dusk.wav")]))
+            .unwrap();
+        let ticks = |f: &Fx| {
+            f.events()
+                .iter()
+                .filter(|e| matches!(e, AppEvent::Position { .. }))
+                .count()
+        };
+        f.pump_for(50);
+        let hidden = ticks(&f);
+        f.pump_for(2 * u64::from(crate::app::POSITION_TICK_MS) + 100);
+        assert_eq!(ticks(&f), hidden, "no ticks while the window is hidden");
+        f.sink.with_app(|a| a.set_ui_visible(true)).unwrap();
+        let shown = ticks(&f);
+        f.pump_until("two ticks", |f| ticks(f) >= shown + 2);
+        f.sink.with_app(|a| a.set_ui_visible(false)).unwrap();
+        f.pump_for(30);
+        let after = ticks(&f);
+        f.pump_for(2 * u64::from(crate::app::POSITION_TICK_MS) + 100);
+        assert_eq!(ticks(&f), after, "the timer was stopped");
+    }
+
+    /// Events caused by a subscriber (it changes something while handling
+    /// a batch) are delivered after the batch, never inside it.
+    #[test]
+    fn events_are_never_delivered_reentrantly() {
+        let tmp = TempDir::new("sink_reentrant");
+        let f = fixture(&tmp.path("data"), None);
+        let depth = Rc::new(Cell::new(0u32));
+        let max_depth = Rc::new(Cell::new(0u32));
+        let order = Rc::new(RefCell::new(Vec::<String>::new()));
+        {
+            let (d, m, o) = (Rc::clone(&depth), Rc::clone(&max_depth), Rc::clone(&order));
+            let inner = Rc::downgrade(&f.sink.inner);
+            f.sink.subscribe(move |ev| {
+                d.set(d.get() + 1);
+                m.set(m.get().max(d.get()));
+                o.borrow_mut().push(format!("begin {ev:?}"));
+                if ev.contains(&AppEvent::VolumeChanged) && !o.borrow().iter().any(|l| l == "react")
+                {
+                    o.borrow_mut().push("react".into());
+                    // Like a click handler that reacts by changing a mode.
+                    if let Some(i) = inner.upgrade() {
+                        i.with_app(|a| a.set_muted(false)).unwrap();
+                        i.with_app(|a| a.set_shuffle(true)).unwrap();
+                    }
+                }
+                o.borrow_mut().push(format!("end {ev:?}"));
+                d.set(d.get() - 1);
+            });
+        }
+        f.sink.with_app(|a| a.set_volume(0.5)).unwrap();
+        assert_eq!(max_depth.get(), 1, "{:?}", order.borrow());
+        let order = order.borrow();
+        assert!(order.len() >= 4, "{order:?}");
+        // begin/end pairs never interleave.
+        let order: Vec<&String> = order.iter().filter(|l| *l != "react").collect();
+        for pair in order.chunks(2) {
+            assert!(
+                pair[0].starts_with("begin") && pair[1].starts_with("end"),
+                "{order:?}"
+            );
+        }
+        assert!(
+            order.iter().any(|l| l.contains("ModesChanged")),
+            "{order:?}"
+        );
+        assert!(f.app.borrow().modes().shuffle);
+        assert!(f.free.get());
+        // The first subscriber saw the same batches, in the same order.
+        let seen: Vec<bool> = f
+            .batches
+            .borrow()
+            .iter()
+            .map(|b| b.contains(&AppEvent::VolumeChanged))
+            .collect();
+        assert_eq!(
+            seen.iter().filter(|v| **v).count(),
+            2,
+            "{:?}",
+            f.batches.borrow()
+        );
+        assert!(seen[0]);
+    }
+
+    /// A message that arrives while the App is in use is handled a moment
+    /// later, once, instead of being dropped or panicking.
+    #[test]
+    fn a_message_while_the_app_is_busy_is_retried() {
+        let tmp = TempDir::new("sink_busy");
+        let f = fixture(&tmp.path("data"), None);
+        let v0 = f.app.borrow().volume();
+        {
+            let _busy = f.app.borrow_mut();
+            f.sink.command(Command::VolumeDown);
+            f.post(WM_APP_SMTC, Command::Mute.code());
+            assert!(f.sink.with_app(|a| a.volume()).is_none());
+            // Still busy when the retry timer fires: it keeps waiting.
+            f.pump_for(60);
+            assert!(f.batches.borrow().is_empty());
+        }
+        f.pump_until("retry", |f| f.saw(&AppEvent::VolumeChanged));
+        f.pump_for(60);
+        let a = f.app.borrow();
+        assert!(
+            (a.volume() - (v0 - crate::app::VOLUME_STEP)).abs() < 1e-6,
+            "applied once"
+        );
+        assert!(a.muted());
+        assert!(f.free.get());
+    }
+
+    /// Media keys, the media flyout and Windows shutting down.
+    #[test]
+    fn shell_messages_become_commands_and_saves() {
+        let tmp = TempDir::new("sink_shell");
+        let m = songs(&tmp);
+        let data = tmp.path("data");
+        let f = fixture(&data, None);
+        f.sink.with_app(|a| a.start(&[])).unwrap();
+        f.sink
+            .with_app(|a| {
+                a.open_paths(&[
+                    wp_core::paths::join(&m, "Alpha/01 Dawn.wav"),
+                    wp_core::paths::join(&m, "Alpha/02 Noon.wav"),
+                ])
+            })
+            .unwrap();
+        let title = |f: &Fx| {
+            let a = f.app.borrow();
+            a.now_playing()
+                .map(|t| crate::app::track_title(t).to_owned())
+        };
+        // A media-flyout button (posted from a system thread).
+        f.post(WM_APP_SMTC, Command::Next.code());
+        f.pump_until("next", |f| title(f).as_deref() == Some("02 Noon"));
+        f.post(WM_APP_SMTC, 9_999); // not a command
+                                    // A media key that reached the main window.
+        let appcommand = |cmd: isize| LPARAM(cmd << 16);
+        let r = f
+            .sink
+            .handle_main_message(f.sink.hwnd(), WM_APPCOMMAND, WPARAM(0), appcommand(12));
+        assert_eq!(r, Some(LRESULT(1)));
+        assert_eq!(title(&f).as_deref(), Some("01 Dawn"));
+        // Volume keys and other messages are left to the system.
+        assert!(f
+            .sink
+            .handle_main_message(f.sink.hwnd(), WM_APPCOMMAND, WPARAM(0), appcommand(10))
+            .is_none());
+        assert!(f
+            .sink
+            .handle_main_message(f.sink.hwnd(), WM_TIMER, WPARAM(1), LPARAM(0))
+            .is_none());
+        // Hotkey messages are ignored unless the hotkey fallback is on.
+        f.post(WM_HOTKEY, media_keys::HOTKEY_BASE as usize + 1);
+        f.pump_for(30);
+        assert_eq!(title(&f).as_deref(), Some("01 Dawn"));
+
+        // Windows asks to end the session: everything is saved and the
+        // answer is "go ahead"; the app keeps running if it is cancelled.
+        let ini = wp_core::paths::join(&data, "settings.ini");
+        let queue = wp_core::paths::join(&data, crate::app::QUEUE_FILE_NAME);
+        assert!(!wp_core::paths::exists(&queue));
+        assert_eq!(f.send(WM_QUERYENDSESSION, 0), 1);
+        assert!(wp_core::paths::is_file(&queue));
+        let text = String::from_utf8(std::fs::read(&ini).unwrap()).unwrap();
+        assert!(text.contains("session.index=0"), "{text}");
+        assert_eq!(f.send(WM_ENDSESSION, 0), 0); // cancelled
+        assert_eq!(f.app.borrow().state(), PlayState::Playing);
+        f.sink.with_app(|a| a.next()).unwrap();
+        // The session really ends: saved again, playback stopped.
+        assert_eq!(f.send(WM_ENDSESSION, 1), 0);
+        assert_eq!(f.app.borrow().state(), PlayState::Stopped);
+        let text = String::from_utf8(std::fs::read(&ini).unwrap()).unwrap();
+        assert!(text.contains("session.index=1"), "{text}");
+        assert!(!f.app.borrow().is_quitting());
+    }
+
+    #[test]
+    fn quit_reaches_the_subscribers_once_and_ends_the_loop() {
+        let tmp = TempDir::new("sink_quit");
+        let m = songs(&tmp);
+        let f = fixture(&tmp.path("data"), Some(&m));
+        f.sink.with_app(|a| a.start(&[])).unwrap(); // a scan is running
+        f.sink.command(Command::Exit);
+        f.sink.command(Command::Exit);
+        f.post(WM_APP_SMTC, Command::Exit.code());
+        f.pump_until("WM_QUIT", |f| f.quits.get() > 0);
+        f.pump_for(80);
+        assert_eq!(f.quits.get(), 1);
+        let ev = f.events();
+        assert_eq!(ev.iter().filter(|e| **e == AppEvent::Quit).count(), 1);
+        assert_eq!(ev.last(), Some(&AppEvent::Quit), "nothing after the quit");
+        assert!(f.app.borrow().is_quitting());
+        assert!(f.free.get());
+        // Late messages and calls after the quit do nothing.
+        f.post(WM_APP_SMTC, Command::PlayPause.code());
+        f.post(WM_TIMER, Timer::SavePlaylists.id());
+        f.post(WM_APP_ENGINE, 0);
+        f.sink.shutdown_shell();
+        f.pump_for(50);
+        assert_eq!(f.events().len(), ev.len());
+        // Dropping the sink first, then the App, is fine (and the other
+        // way round): wakes to a destroyed window go nowhere.
+        let Fx { sink, app, .. } = f;
+        drop(sink);
+        drop(app);
+        let f = fixture(&tmp.path("data2"), Some(&m));
+        f.sink.with_app(|a| a.start(&[])).unwrap();
+        let Fx { sink, app, .. } = f;
+        drop(app);
+        assert!(sink.with_app(|a| a.volume()).is_none());
+        sink.command(Command::PlayPause);
+        drop(sink);
     }
 }

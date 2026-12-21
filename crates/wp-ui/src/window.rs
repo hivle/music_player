@@ -39,6 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::geom::Rect;
 use crate::gfx::{self, TextStyle};
+use crate::layout::{self, TipAnchor, TipShown};
 use crate::paint::{Canvas, Painter};
 use crate::theme::{self, HighContrast, Mode, Rgba, Theme, C, G};
 
@@ -158,6 +159,24 @@ impl Cx<'_> {
     /// This widget's id.
     pub fn id(&self) -> WidgetId {
         self.id
+    }
+}
+
+#[cfg(test)]
+impl<'a> Cx<'a> {
+    /// A context for calling a widget's handlers outside a window.
+    pub(crate) fn for_test(events: &'a mut Vec<Event>) -> Cx<'a> {
+        Cx {
+            id: WidgetId(0),
+            events,
+            dirty: false,
+            tip_dirty: false,
+        }
+    }
+
+    /// Whether the widget asked for a repaint.
+    pub(crate) fn repaint_requested(&self) -> bool {
+        self.dirty
     }
 }
 
@@ -471,7 +490,7 @@ impl Ui {
 
     /// DIPs → whole pixels.
     pub fn to_px(&self, dips: f32) -> i32 {
-        (dips * self.scale()).round() as i32
+        layout::to_px(dips, self.dpi)
     }
 
     /// Client size in DIPs.
@@ -514,10 +533,8 @@ impl Ui {
         let after = w.paint_bounds();
         let (visible, enabled) = (w.base().visible, w.base().enabled);
         // Always asked, so the widget's record of what it showed stays true.
-        let dirty = match w.changed_area() {
-            Some(part) if before == after && was == (visible, enabled) => part.intersect(&after),
-            _ => before.union(&after),
-        };
+        let changed = w.changed_area();
+        let dirty = layout::dirty_area(before, after, was == (visible, enabled), changed);
         self.invalidate_rect(dirty);
         if !visible || !enabled {
             if self.hover == Some(id) {
@@ -612,11 +629,12 @@ impl Ui {
             return;
         }
         let s = self.scale();
+        let [left, top, right, bottom] = layout::px_rect(r, s);
         let pr = RECT {
-            left: (r.l * s).floor() as i32 - 1,
-            top: (r.t * s).floor() as i32 - 1,
-            right: (r.r * s).ceil() as i32 + 1,
-            bottom: (r.b * s).ceil() as i32 + 1,
+            left,
+            top,
+            right,
+            bottom,
         };
         // SAFETY: plain call on our own window with a local rect.
         unsafe {
@@ -2645,14 +2663,6 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
 // Tooltip: one drawn popup per thread (native tooltips cannot take the skin)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug)]
-enum TipAnchor {
-    /// Top-left at the point (below-right of the pointer).
-    Below { x: i32, y: i32 },
-    /// Centred on `cx`, bottom edge at `bottom`.
-    Above { cx: i32, bottom: i32 },
-}
-
 mod tooltip {
     use super::*;
 
@@ -2664,10 +2674,8 @@ mod tooltip {
         rt: Option<ID2D1HwndRenderTarget>,
         canvas: Canvas,
         visible: bool,
-        /// Where it was last put (x, y, w, h in px), while visible.
-        placed: Option<(i32, i32, i32, i32)>,
-        /// The (w, h, corner) its window region was made for.
-        shape: Option<(i32, i32, i32)>,
+        /// Where it was last put and the shape of its window region.
+        shown: TipShown,
     }
 
     thread_local! {
@@ -2724,8 +2732,7 @@ mod tooltip {
                 rt: None,
                 canvas: Canvas::default(),
                 visible: false,
-                placed: None,
-                shape: None,
+                shown: TipShown::default(),
             })
         });
         Some(hwnd)
@@ -2733,15 +2740,9 @@ mod tooltip {
 
     pub(super) fn show(owner: HWND, text: &str, anchor: TipAnchor, dpi: u32) {
         let Some(hwnd) = ensure() else { return };
-        let s = dpi as f32 / 96.0;
         let (tw, _) = gfx::measure(text, &style());
-        let w = ((tw + 14.0 + 2.0).ceil() * s).round() as i32;
-        let h = (22.0 * s).round() as i32;
-        let (x, y) = match anchor {
-            TipAnchor::Below { x, y } => (x, y),
-            TipAnchor::Above { cx, bottom } => (cx - w / 2, bottom - h),
-        };
-        let d = ((3.0 * s).round() as i32 * 2).max(2);
+        let tb = layout::tip_box(tw, anchor, dpi);
+        let (x, y, w, h, d) = (tb.x, tb.y, tb.w, tb.h, tb.corner);
         // (repaint, move, reshape): a tip following the pointer is mostly
         // only moved, and pointer moves along the other axis change nothing.
         let (changed, moved, reshape) = TIP.with(|t| {
@@ -2761,10 +2762,7 @@ mod tooltip {
                 t.canvas.reset();
             }
             t.visible = true;
-            let moved = changed || t.placed != Some((x, y, w, h));
-            t.placed = Some((x, y, w, h));
-            let reshape = t.shape != Some((w, h, d));
-            t.shape = Some((w, h, d));
+            let (moved, reshape) = t.shown.place(changed, tb);
             (changed, moved, reshape)
         });
         if !moved {
@@ -2779,7 +2777,7 @@ mod tooltip {
                     let _ = DeleteObject(rgn.into());
                     TIP.with(|t| {
                         if let Some(t) = t.borrow_mut().as_mut() {
-                            t.shape = None;
+                            t.shown.region_failed();
                         }
                     });
                 }
@@ -2807,7 +2805,7 @@ mod tooltip {
                 return None;
             }
             t.visible = false;
-            t.placed = None;
+            t.shown.hidden();
             Some(t.hwnd)
         });
         if let Some(h) = h {

@@ -10,5 +10,7 @@ cargo test --workspace
 if [ "${1:-}" = "--win" ]; then
     T=x86_64-pc-windows-gnu
     cargo clippy --workspace --all-targets --target $T -- -D warnings
-    cargo test --target $T -p wp-core -p wp-audio
+    # wp-ui's widget tests run here only; those that render need a display
+    # (they say SKIPPED without one: run under Xvfb to include them).
+    cargo test --target $T -p wp-core -p wp-audio -p wp-ui
 fi

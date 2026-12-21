@@ -1370,3 +1370,466 @@ fn tag_results_modify_only_what_is_saved() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// "Modified" means "the saved file would differ": generated playlists
+// ---------------------------------------------------------------------------
+
+use crate::playlist_io::{load_playlist_file, save_m3u8};
+
+/// Deterministic pseudo-random numbers (xorshift64*).
+struct Gen(u64);
+
+impl Gen {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+
+    /// Uniform in lo..hi.
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * ((self.next() >> 11) as f64 / (1u64 << 53) as f64)
+    }
+
+    fn pick<'a>(&mut self, pool: &[&'a str]) -> &'a str {
+        pool[self.below(pool.len())]
+    }
+}
+
+const GEN_TITLES: &[&str] = &[
+    "",
+    "",
+    "Paper Boats",
+    "夜航",
+    "星河 (Live)",
+    "🎵🎶",
+    "Multi  Space",
+    "#hash",
+    "1999",
+    "e\u{301}toile",
+    "가짜 노래",
+];
+const GEN_ARTISTS: &[&str] = &["", "", "Lin Yu", "林雨", "The Invented Band", "DJ 😀"];
+const GEN_ALBUMS: &[&str] = &["", "Far Shore", "远岸", "Vol. 2", "#EXTALB"];
+const GEN_NAMES: &[&str] = &[
+    "song",
+    "夜航",
+    "星河 remix",
+    "🎵 tune",
+    "e\u{301}toile",
+    "#1 hit",
+    "a.b.c",
+    "Ünïcödé",
+    "한국어 노래",
+    "ひらがな",
+];
+const GEN_DIRS: &[&str] = &["", "", "sub", "a b", "林雨"];
+
+/// A playlist as a user might have built it: plain files (inside and
+/// outside the list's folder), CUE sub-tracks, names in several scripts,
+/// with and without hints.
+fn generated_tracks(g: &mut Gen, dir: &str) -> Vec<PlaylistEntry> {
+    let n = g.below(13);
+    (0..n)
+        .map(|i| {
+            let ext = g.pick(&["mp3", "flac", "ogg", "m4a"]);
+            let name = if g.chance(4) {
+                // Longer than MAX_PATH by itself.
+                format!("{} {i}.{ext}", "長い名前".repeat(70))
+            } else {
+                format!("{} {i}.{ext}", g.pick(GEN_NAMES))
+            };
+            let path = if g.chance(15) {
+                paths::absolute(&format!("/elsewhere_wp/{name}"))
+            } else {
+                paths::join(&paths::join(dir, g.pick(GEN_DIRS)), &name)
+            };
+            let mut e = E(
+                &path,
+                g.pick(GEN_TITLES),
+                g.pick(GEN_ARTISTS),
+                g.pick(GEN_ALBUMS),
+                0,
+                if g.chance(25) {
+                    -1.0
+                } else {
+                    g.range(0.6, 900.0)
+                },
+            );
+            if g.chance(20) {
+                e.cue = true;
+                e.start = (g.below(3000) as f64) / 75.0;
+                e.end = if g.chance(40) {
+                    0.0
+                } else {
+                    e.start + g.range(1.0, 400.0)
+                };
+                e.track_no = 1 + g.below(30) as i32;
+                if e.end > 0.0 {
+                    e.duration = Some(e.end - e.start);
+                }
+            }
+            e
+        })
+        .collect()
+}
+
+/// Tags that say what the row already says (possibly less, possibly with
+/// more precision and details a playlist file does not hold).
+fn agreeing_tags(g: &mut Gen, t: &TrackInfo) -> TagFields {
+    let keep = |g: &mut Gen, s: &str| {
+        if g.chance(70) {
+            s.to_owned()
+        } else {
+            String::new()
+        }
+    };
+    let whole = extinf_seconds(t.duration);
+    let length = if whole >= 1 {
+        // Another length that is written as the same whole second.
+        whole as f64 + g.range(-0.45, 0.45)
+    } else {
+        0.0 // the file does not say either
+    };
+    TagFields {
+        title: keep(g, &t.title),
+        artist: keep(g, &t.artist),
+        album: keep(g, &t.album),
+        album_artist: g.pick(GEN_ARTISTS).to_owned(),
+        year: g.below(3) as i32 * 1010,
+        disc_no: g.below(3) as i32,
+        track_no: g.below(20) as i32,
+        // A CUE row gets the whole file's length: the last track of a sheet
+        // takes it minus its start, the others ignore it.
+        duration: if !t.cue {
+            length
+        } else if t.end <= 0.0 && length > 0.0 {
+            t.start + length
+        } else if t.end <= 0.0 {
+            0.0
+        } else {
+            g.range(1.0, 5000.0)
+        },
+        bitrate: g.below(2) as i32 * 320,
+        sample_rate: g.below(2) as i32 * 44_100,
+        channels: g.below(3) as i32,
+    }
+}
+
+/// Tags that differ from the row in something a playlist file holds.
+fn differing_tags(g: &mut Gen, t: &TrackInfo, serial: &mut u32) -> TagFields {
+    let mut tags = agreeing_tags(g, t);
+    *serial += 1;
+    let fresh = |what: &str| format!("{what} ★{serial}");
+    match g.below(4) {
+        0 => tags.title = fresh("Title"),
+        1 => {
+            tags.artist = fresh("Artist");
+            // An artist shows (and is saved) only next to a title.
+            if t.title.trim().is_empty() {
+                tags.title = fresh("Title");
+            }
+        }
+        2 => tags.album = fresh("Album"),
+        _ => {
+            let whole = extinf_seconds(t.duration).max(0) as f64;
+            let length = whole + g.range(1.6, 90.0);
+            tags.duration = if t.cue { t.start + length } else { length };
+        }
+    }
+    tags
+}
+
+fn utf16le_with_bom(text: &str) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xFE];
+    out.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    out
+}
+
+#[test]
+fn saved_file_is_the_same_exactly_when_not_modified() {
+    let base = std::env::temp_dir().into_os_string().into_string().unwrap();
+    let dir = paths::join(
+        &paths::absolute(&base),
+        &format!("wp_test_playlist_{}_modified_property", std::process::id()),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    paths::create_dirs(&dir).unwrap();
+    let read = |f: &str| paths::read_file(f, paths::DEFAULT_READ_LIMIT).unwrap();
+    let (first, file, again) = (
+        paths::join(&dir, "first.m3u8"),
+        paths::join(&dir, "list.m3u8"),
+        paths::join(&dir, "again.m3u8"),
+    );
+    let variant = paths::join(&dir, "variant.m3u8");
+
+    let mut g = Gen(0x9E37_79B9_7F4A_7C15);
+    let mut serial = 0u32;
+    let (mut unchanged, mut changed, mut rows) = (0u32, 0u32, 0usize);
+    for round in 0..160 {
+        // The list as first saved, then as the app saves what it loaded.
+        // (Loading drops what a file cannot hold, e.g. a 0-second length.)
+        save_m3u8(
+            &first,
+            &entries_to_tracks(&generated_tracks(&mut g, &dir)),
+            true,
+        )
+        .unwrap();
+        let mut seed = Playlist::new("L");
+        seed.add(&load_playlist_file(&first).unwrap(), None);
+        save_m3u8(&file, seed.items(), true).unwrap();
+        let saved = read(&file);
+
+        // The next start: rows from the file.
+        let entries = load_playlist_file(&file).unwrap();
+        let mut pl = Playlist::new("L");
+        pl.add(&entries, None);
+        pl.clear_modified();
+        rows += pl.len();
+        // Saving what was just loaded changes nothing, whatever the names.
+        save_m3u8(&again, pl.items(), true).unwrap();
+        assert_eq!(read(&again), saved, "round {round}: load then save");
+
+        // The same list with a BOM, the other line ending, or as UTF-16
+        // (edited elsewhere) reads as the same rows.
+        if round % 8 == 0 {
+            let text = String::from_utf8(saved.clone()).unwrap();
+            let other_nl = if text.contains("\r\n") {
+                text.replace("\r\n", "\n")
+            } else {
+                text.replace('\n', "\r\n")
+            };
+            let mut bom = vec![0xEF, 0xBB, 0xBF];
+            bom.extend_from_slice(&saved);
+            for bytes in [bom, other_nl.into_bytes(), utf16le_with_bom(&text)] {
+                paths::write_file_atomic(&variant, &bytes).unwrap();
+                assert_eq!(
+                    load_playlist_file(&variant).unwrap(),
+                    entries,
+                    "round {round}"
+                );
+            }
+        }
+
+        // Tags arrive, states change: sometimes only what the file already
+        // says, sometimes more.
+        let only_agreeing = g.chance(50);
+        let ids: Vec<u64> = pl.items().iter().map(|t| t.id).collect();
+        for _ in 0..g.below(3 * ids.len() + 2) {
+            if ids.is_empty() {
+                pl.apply_tags(77, &TagFields::default());
+                pl.set_state(77, TrackState::Missing);
+                continue;
+            }
+            let id = ids[g.below(ids.len())];
+            let row = pl.find(id).unwrap().clone();
+            match g.below(10) {
+                0 => pl.mark_tags_failed(id),
+                1 => {
+                    let states = [
+                        TrackState::Unloaded,
+                        TrackState::Loaded,
+                        TrackState::Missing,
+                        TrackState::Unplayable,
+                    ];
+                    pl.set_state(id, states[g.below(4)]);
+                }
+                2 => pl.apply_tags(id + 1_000_000, &differing_tags(&mut g, &row, &mut serial)),
+                3..=5 if !only_agreeing => {
+                    pl.apply_tags(id, &differing_tags(&mut g, &row, &mut serial));
+                }
+                _ => pl.apply_tags(id, &agreeing_tags(&mut g, &row)),
+            }
+        }
+
+        let modified = pl.is_modified();
+        save_m3u8(&again, pl.items(), true).unwrap();
+        let same = read(&again) == saved;
+        assert_eq!(
+            same,
+            !modified,
+            "round {round}: is_modified() = {modified}, the file would be {}",
+            if same { "the same" } else { "different" }
+        );
+        if modified {
+            changed += 1;
+            // Saved and loaded again, it is settled.
+            let mut next = Playlist::new("L");
+            next.add(&load_playlist_file(&again).unwrap(), None);
+            save_m3u8(&file, next.items(), true).unwrap();
+            assert_eq!(read(&file), read(&again), "round {round}: after saving");
+        } else {
+            unchanged += 1;
+        }
+    }
+    // Both outcomes, over a real number of rows.
+    assert!(unchanged >= 40 && changed >= 40, "{unchanged} / {changed}");
+    assert!(rows > 500, "{rows} rows");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn entries_to_tracks(entries: &[PlaylistEntry]) -> Vec<TrackInfo> {
+    entries.iter().map(PlaylistEntry::to_track).collect()
+}
+
+/// `is_modified` may say "save" when the file would come out the same; it
+/// must never be the other way round. The known harmless cases.
+#[test]
+fn modified_errs_on_the_side_of_saving() {
+    let render = |pl: &Playlist| {
+        let base = std::env::temp_dir().into_os_string().into_string().unwrap();
+        let f = paths::join(
+            &paths::absolute(&base),
+            &format!("wp_test_playlist_{}_conservative.m3u8", std::process::id()),
+        );
+        save_m3u8(&f, pl.items(), false).unwrap();
+        let bytes = paths::read_file(&f, paths::DEFAULT_READ_LIMIT).unwrap();
+        let _ = std::fs::remove_file(&f);
+        bytes
+    };
+    let fresh = || {
+        let mut pl = Playlist::new("L");
+        pl.add(
+            &[
+                p(&paths::absolute("/m/Untitled Take.mp3")),
+                E(
+                    &paths::absolute("/m/b.mp3"),
+                    "Lanterns",
+                    "Lin Yu",
+                    "",
+                    0,
+                    95.0,
+                ),
+            ],
+            None,
+        );
+        pl.clear_modified();
+        pl
+    };
+    let title = |s: &str| TagFields {
+        title: s.into(),
+        ..TagFields::default()
+    };
+
+    // A title equal to the file name the row already shows.
+    let mut pl = fresh();
+    let before = render(&pl);
+    let id = pl[0].id;
+    pl.apply_tags(id, &title("Untitled Take"));
+    assert!(pl.is_modified());
+    assert_eq!(render(&pl), before);
+
+    // An artist for a row without a title: shown nowhere in the file.
+    let mut pl = fresh();
+    let id = pl[0].id;
+    pl.apply_tags(
+        id,
+        &TagFields {
+            artist: "Lin Yu".into(),
+            ..TagFields::default()
+        },
+    );
+    assert!(pl.is_modified());
+    assert_eq!(render(&pl), before);
+
+    // A change and its reverse.
+    let mut pl = fresh();
+    let id = pl[1].id;
+    pl.apply_tags(id, &title("Lanterns (Live)"));
+    pl.apply_tags(id, &title("Lanterns"));
+    assert!(pl.is_modified());
+    assert_eq!(render(&pl), before);
+
+    // Artist and title that join to the same "Artist - Title" line.
+    let mut pl = Playlist::new("L");
+    pl.add(
+        &[E(
+            &paths::absolute("/m/c.mp3"),
+            "Part - Two",
+            "Lin Yu",
+            "",
+            0,
+            -1.0,
+        )],
+        None,
+    );
+    pl.clear_modified();
+    let before = render(&pl);
+    let id = pl[0].id;
+    pl.apply_tags(
+        id,
+        &TagFields {
+            title: "Two".into(),
+            artist: "Lin Yu - Part".into(),
+            ..TagFields::default()
+        },
+    );
+    assert!(pl.is_modified());
+    assert_eq!(render(&pl), before);
+}
+
+/// Lengths around a rounding boundary: only crossing it is a change.
+#[test]
+fn modified_follows_the_whole_second_written() {
+    let mut pl = Playlist::new("L");
+    pl.add(&[E("/m/a.mp3", "A", "", "", 0, 100.0), p("/m/b.mp3")], None);
+    pl.clear_modified();
+    let (a, b) = (pl[0].id, pl[1].id);
+    let length = |d: f64| TagFields {
+        duration: d,
+        ..TagFields::default()
+    };
+    // 99.5 ..< 100.5 is written as 100.
+    for d in [100.0, 99.5, 100.49, 99.75, 100.25, 99.500001] {
+        pl.apply_tags(a, &length(d));
+        assert!(!pl.is_modified(), "{d}");
+        assert_eq!(pl[0].duration, d);
+    }
+    // Unknown, negative and non-finite lengths are no information.
+    for d in [
+        0.0,
+        -1.0,
+        -100.4,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        let v = pl.version();
+        pl.apply_tags(a, &length(d));
+        assert!(!pl.is_modified(), "{d}");
+        assert_eq!(pl[0].duration, 99.500001);
+        assert_eq!(pl.version(), v, "{d}: nothing to show either");
+    }
+    for (d, name) in [(100.5, "up"), (99.49, "down")] {
+        pl.apply_tags(a, &length(100.0));
+        pl.clear_modified();
+        pl.apply_tags(a, &length(d));
+        assert!(pl.is_modified(), "{name}");
+    }
+    // A first length is news, even one that is written as 0.
+    pl.clear_modified();
+    pl.apply_tags(b, &length(0.2));
+    assert!(pl.is_modified());
+    pl.clear_modified();
+    // The state alone never is.
+    for s in [
+        TrackState::Missing,
+        TrackState::Unplayable,
+        TrackState::Unloaded,
+        TrackState::Loaded,
+    ] {
+        pl.set_state(b, s);
+        pl.mark_tags_failed(b);
+    }
+    assert!(!pl.is_modified());
+}

@@ -131,21 +131,103 @@ impl Rect {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// A 2-D affine transform (row vectors, as Direct2D's `Matrix3x2`):
+/// `x' = x·m11 + y·m21 + dx`, `y' = x·m12 + y·m22 + dy`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Xform {
+    /// x scale.
+    pub m11: f32,
+    /// y added per x (skew / rotation).
+    pub m12: f32,
+    /// x added per y (skew / rotation).
+    pub m21: f32,
+    /// y scale.
+    pub m22: f32,
+    /// x translation.
+    pub dx: f32,
+    /// y translation.
+    pub dy: f32,
+}
 
-    #[test]
-    fn rect_basics() {
-        let r = Rect::xywh(8.0, 6.0, 64.0, 64.0);
-        assert_eq!(r.r, 72.0);
-        assert!(r.contains(8.0, 6.0));
-        assert!(!r.contains(72.0, 10.0));
-        assert_eq!(r.inset(1.0), Rect::new(9.0, 7.0, 71.0, 69.0));
-        assert!(r.intersects(&Rect::xywh(70.0, 60.0, 5.0, 5.0)));
-        assert!(!r.intersects(&Rect::xywh(72.0, 60.0, 5.0, 5.0)));
-        assert_eq!(Rect::ZERO.union(&r), r);
-        assert_eq!(r.centered(10.0, 4.0), Rect::xywh(35.0, 36.0, 10.0, 4.0));
-        assert!(Rect::new(5.0, 5.0, 4.0, 9.0).is_empty());
+impl Xform {
+    /// The transform that changes nothing.
+    pub const IDENTITY: Xform = Xform {
+        m11: 1.0,
+        m12: 0.0,
+        m21: 0.0,
+        m22: 1.0,
+        dx: 0.0,
+        dy: 0.0,
+    };
+
+    /// Where a point lands.
+    pub fn apply(&self, x: f32, y: f32) -> (f32, f32) {
+        (
+            x * self.m11 + y * self.m21 + self.dx,
+            x * self.m12 + y * self.m22 + self.dy,
+        )
+    }
+
+    /// `clip` (target coordinates) in the coordinates this transform maps
+    /// from. Exact for translation and scale; skew is ignored.
+    pub fn clip_local(&self, clip: &Rect) -> Rect {
+        let sx = if self.m11 != 0.0 { self.m11 } else { 1.0 };
+        let sy = if self.m22 != 0.0 { self.m22 } else { 1.0 };
+        Rect::new(
+            (clip.l - self.dx) / sx,
+            (clip.t - self.dy) / sy,
+            (clip.r - self.dx) / sx,
+            (clip.b - self.dy) / sy,
+        )
+    }
+
+    /// True if nothing drawn within `pad` of `r` (coordinates this
+    /// transform maps from; any transform, skew and rotation included)
+    /// can reach `clip` (target coordinates). The bounds of the padded
+    /// rectangle go through the whole matrix and get 1 DIP of slack for
+    /// antialiased edges. A bound that is not a number never culls.
+    pub fn off_clip(&self, clip: &Rect, r: &Rect, pad: f32) -> bool {
+        let m = self;
+        let (l, t, rr, b) = (r.l - pad, r.t - pad, r.r + pad, r.b + pad);
+        let x = [l * m.m11, rr * m.m11, t * m.m21, b * m.m21];
+        let y = [l * m.m12, rr * m.m12, t * m.m22, b * m.m22];
+        let (x0, x1) = (
+            x[0].min(x[1]) + x[2].min(x[3]),
+            x[0].max(x[1]) + x[2].max(x[3]),
+        );
+        let (y0, y1) = (
+            y[0].min(y[1]) + y[2].min(y[3]),
+            y[0].max(y[1]) + y[2].max(y[3]),
+        );
+        let c = clip;
+        x1 + m.dx + 1.0 <= c.l
+            || x0 + m.dx - 1.0 >= c.r
+            || y1 + m.dy + 1.0 <= c.t
+            || y0 + m.dy - 1.0 >= c.b
+    }
+
+    /// The clip in force after clipping to `r` (coordinates this transform
+    /// maps from, axis-aligned) inside `clip` (target coordinates): their
+    /// overlap, or an empty rectangle at the corner of `clip` when `r` is
+    /// empty, inverted or outside it.
+    pub fn narrowed_clip(&self, clip: &Rect, r: &Rect) -> Rect {
+        let to_target = |x: f32, y: f32| (x * self.m11 + self.dx, y * self.m22 + self.dy);
+        let (l, t) = to_target(r.l, r.t);
+        let (rr, b) = to_target(r.r, r.b);
+        let c = clip;
+        let eff = Rect::new(
+            l.min(rr).max(c.l),
+            t.min(b).max(c.t),
+            l.max(rr).min(c.r),
+            t.max(b).min(c.b),
+        );
+        if eff.r <= eff.l || eff.b <= eff.t || r.r <= r.l || r.b <= r.t {
+            return Rect::new(c.l, c.t, c.l, c.t);
+        }
+        eff
     }
 }
+
+#[cfg(test)]
+#[path = "geom_tests.rs"]
+pub(crate) mod tests;

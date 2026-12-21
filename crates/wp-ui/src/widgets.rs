@@ -12,6 +12,7 @@ use std::any::Any;
 use crate::geom::Rect;
 use crate::gfx::{self, TextStyle};
 use crate::icons::{self, Icon, Transport};
+use crate::layout::{self, groove_rect, knob_x, value_at};
 use crate::paint::Painter;
 use crate::seg7;
 use crate::skin::{self, CapKind, RowState, SbPart, State};
@@ -421,22 +422,6 @@ impl Widget for CaptionBar {
 // Slider and seek bar
 // ---------------------------------------------------------------------------
 
-fn groove_rect(r: Rect) -> Rect {
-    let t = (r.cy() - 3.5).round();
-    Rect::new(r.l, t, r.r, t + 7.0)
-}
-
-fn value_at(r: Rect, x: f32) -> f32 {
-    let g = groove_rect(r);
-    let w = (g.w() - 2.0).max(1.0);
-    ((x - g.l - 1.0) / w).clamp(0.0, 1.0)
-}
-
-fn knob_x(r: Rect, v: f32) -> f32 {
-    let g = groove_rect(r);
-    g.l + 1.0 + (g.w() - 2.0) * v.clamp(0.0, 1.0)
-}
-
 /// A horizontal slider (volume): groove, fill and knob. Emits
 /// `Changed { value, dragging }`.
 pub struct Slider {
@@ -776,17 +761,7 @@ impl Tabs {
 
     /// Border box of tab `i`.
     pub fn tab_rect(&self, i: usize) -> Rect {
-        let r = self.base.rect;
-        let n = self.items.len().max(1) as f32;
-        let inner = r.w() - 16.0 - 2.0 * (n - 1.0);
-        let w = inner / n;
-        let l = (r.l + 8.0 + i as f32 * (w + 2.0)).round();
-        let rr = (r.l + 8.0 + i as f32 * (w + 2.0) + w).round();
-        if i == self.selected {
-            Rect::new(l, r.b - 23.0, rr, r.b)
-        } else {
-            Rect::new(l, r.b - 21.0, rr, r.b - 1.0)
-        }
+        layout::tab_rect(self.base.rect, self.items.len(), i, self.selected)
     }
 
     fn index_at(&self, x: f32, y: f32) -> Option<usize> {
@@ -1073,21 +1048,7 @@ impl SbState {
     }
 
     fn part_at(&self, r: Rect, y: f32) -> Option<SbPart> {
-        if self.total <= self.page {
-            return None;
-        }
-        if y < r.t + skin::SB_ARROW {
-            return Some(SbPart::Up);
-        }
-        if y >= r.b - skin::SB_ARROW {
-            return Some(SbPart::Down);
-        }
-        let th = skin::scroll_thumb(r, self.total, self.page, self.pos)?;
-        Some(if y >= th.t && y < th.b {
-            SbPart::Thumb
-        } else {
-            SbPart::Track
-        })
+        layout::sb_part_at(r, self.total, self.page, self.pos, y)
     }
 
     fn paint(&self, p: &mut Painter, r: Rect) {
@@ -1126,12 +1087,7 @@ impl SbState {
     }
 
     fn drag(&self, r: Rect, y: f32) -> f32 {
-        let Some(th) = skin::scroll_thumb(r, self.total, self.page, self.pos) else {
-            return self.pos;
-        };
-        let track_t = r.t + skin::SB_ARROW + 1.0;
-        let track_h = (r.h() - 2.0 * skin::SB_ARROW - 2.0 - th.h()).max(1.0);
-        ((y - self.grab - track_t) / track_h).clamp(0.0, 1.0) * self.max()
+        layout::sb_drag(r, self.total, self.page, self.pos, self.grab, y)
     }
 }
 
@@ -1300,13 +1256,8 @@ impl ListView {
 
     /// Recomputes row positions after the model changed.
     pub fn model_changed(&mut self) {
-        self.tops.clear();
-        let mut y = 0.0;
-        for i in 0..self.model.len() {
-            self.tops.push(y);
-            y += self.model.height(i);
-        }
-        self.tops.push(y);
+        let model = &self.model;
+        layout::row_tops((0..model.len()).map(|i| model.height(i)), &mut self.tops);
         self.update_sb();
     }
 
@@ -1328,7 +1279,7 @@ impl ListView {
         let page = self.base.rect.h();
         self.sb.total = self.content_h();
         self.sb.page = page;
-        self.scroll = self.scroll.clamp(0.0, (self.content_h() - page).max(0.0));
+        self.scroll = layout::clamp_scroll(self.scroll, self.content_h(), page);
         self.sb.pos = self.scroll;
     }
 
@@ -1352,24 +1303,14 @@ impl ListView {
     /// The row at a client y, if any.
     pub fn row_at(&self, y: f32) -> Option<usize> {
         let cy = y - self.base.rect.t + self.scroll;
-        if cy < 0.0 || cy >= self.content_h() {
-            return None;
-        }
-        let i = self.tops.partition_point(|&t| t <= cy);
-        i.checked_sub(1).filter(|&i| i < self.model.len())
+        layout::row_at(&self.tops, self.model.len(), cy)
     }
 
     /// Makes row `i` fully visible.
     pub fn ensure_visible(&mut self, i: usize) {
-        if i + 1 >= self.tops.len() {
-            return;
-        }
-        let (t, b) = (self.tops[i], self.tops[i + 1]);
         let h = self.base.rect.h();
-        if t < self.scroll {
-            self.set_scroll(t);
-        } else if b > self.scroll + h {
-            self.set_scroll(b - h);
+        if let Some(y) = layout::scroll_to_show(&self.tops, i, self.scroll, h) {
+            self.set_scroll(y);
         }
     }
 
@@ -1519,8 +1460,9 @@ impl Widget for ListView {
         let cur = self.focus_row.or(self.selected);
         let page_rows = (self.base.rect.h() / 22.0).floor().max(1.0) as i32;
         let next = if k.vk == VK_DOWN.0 {
+            // Nothing current: the first row that can be selected.
             cur.map_or_else(
-                || self.step(0, 0).or_else(|| self.step(0, 1)),
+                || (0..n).find(|&i| self.model.selectable(i)),
                 |c| self.step(c, 1),
             )
         } else if k.vk == VK_UP.0 {
@@ -1538,7 +1480,8 @@ impl Widget for ListView {
                     None => break,
                 }
             }
-            Some(c)
+            // (Nothing current and nothing selectable: row 0 is not it.)
+            Some(c).filter(|&c| self.model.selectable(c))
         } else if k.vk == VK_RETURN.0 {
             if let Some(c) = cur {
                 cx.emit(EventKind::RowActivated(c));
@@ -1921,23 +1864,11 @@ impl Widget for LyricLine {
         match &mut self.shown {
             Some(s) if s.rect == r && s.line == *line && s.translation == *translation => {
                 let before = std::mem::replace(&mut s.sung, *sung);
-                // Where `skin::karaoke` cuts the sung colour (nothing sung:
-                // no overlay at all, which starts 1 left of the text).
+                // Between where `skin::karaoke` cut the sung colour and
+                // where it cuts it now.
                 let w = gfx::measure(line, &Self::karaoke_style()).0;
                 let l = self.text_left();
-                let cut = |f: f32| {
-                    if f > 0.0 {
-                        l + w * f.clamp(0.0, 1.0)
-                    } else {
-                        l - 1.0
-                    }
-                };
-                let (a, b) = (cut(before), cut(*sung));
-                if a == b {
-                    return Some(Rect::default());
-                }
-                // 1 DIP each side for the cut's rounding to device pixels.
-                Some(Rect::new(a.min(b) - 1.0, r.t, a.max(b) + 1.0, r.b))
+                Some(layout::sweep_strip(r, l, w, before, *sung))
             }
             shown => {
                 let s = shown.get_or_insert_with(|| ShownLyric {
@@ -2186,3 +2117,7 @@ impl Widget for IconButton {
         true
     }
 }
+
+#[cfg(test)]
+#[path = "widgets_tests.rs"]
+mod tests;

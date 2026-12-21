@@ -48,8 +48,6 @@ pub enum Dialog {
     DeletePlaylist(PlaylistId),
     /// Clear the history (asks first).
     ClearHistory,
-    /// About WinPlayer.
-    About,
     /// "The new language takes effect after a restart".
     LanguageNotice,
 }
@@ -1182,7 +1180,6 @@ impl ViewModel for Bridge {
             }
             Command::SetCloseToTray(on) => self.call(|a| a.set_close_to_tray(on)),
             Command::SetResume(on) => self.call(|a| a.set_resume_on_start(on)),
-            Command::About => self.shell.dialog(Dialog::About),
             Command::Minimized => {}
             Command::Close => {
                 let action = self.read_opt(App::close_action);
@@ -1208,6 +1205,8 @@ mod tests {
         gen: Rc<Cell<u64>>,
         dialogs: Rc<RefCell<Vec<Dialog>>>,
         events: Rc<RefCell<Vec<AppEvent>>>,
+        folders: Rc<RefCell<Vec<String>>>,
+        hidden: Rc<Cell<u32>>,
     }
 
     impl Shell for TestShell {
@@ -1226,41 +1225,95 @@ mod tests {
         fn dialog(&self, d: Dialog) {
             self.dialogs.borrow_mut().push(d);
         }
-        fn show_in_folder(&self, _path: &str) {}
-        fn hide_window(&self) {}
+        fn show_in_folder(&self, path: &str) {
+            self.folders.borrow_mut().push(path.to_owned());
+        }
+        fn hide_window(&self) {
+            self.hidden.set(self.hidden.get() + 1);
+        }
     }
 
     type Dialogs = Rc<RefCell<Vec<Dialog>>>;
 
-    fn setup(tmp: &TempDir) -> (Rc<RefCell<App>>, Bridge, Dialogs) {
+    const FOUR_SONGS: [&str; 4] = [
+        "Alpha/01 Dawn.wav",
+        "Alpha/02 Noon.wav",
+        "Beta/01 Dusk.wav",
+        "Beta/02 Night.wav",
+    ];
+
+    /// An App with a scanned library, its bridge and what the shell saw.
+    struct Fx {
+        app: Rc<RefCell<App>>,
+        b: Bridge,
+        dialogs: Dialogs,
+        events: Rc<RefCell<Vec<AppEvent>>>,
+        folders: Rc<RefCell<Vec<String>>>,
+        hidden: Rc<Cell<u32>>,
+        music: String,
+    }
+
+    /// `files` (relative to `<tmp>/Music`) are written as short WAVs;
+    /// `prepare` gets the music and the data directory before the App
+    /// exists; `tweak` adjusts its configuration.
+    fn fixture(
+        tmp: &TempDir,
+        files: &[&str],
+        prepare: impl FnOnce(&str, &str),
+        tweak: impl FnOnce(&mut crate::app::AppConfig),
+    ) -> Fx {
         let m = tmp.path("Music");
-        for f in [
-            "Alpha/01 Dawn.wav",
-            "Alpha/02 Noon.wav",
-            "Beta/01 Dusk.wav",
-            "Beta/02 Night.wav",
-        ] {
+        paths::create_dirs(&m).unwrap();
+        for f in files {
             write_wav(&paths::join(&m, f), 0.4, 8000);
         }
-        let mut h = Harness::new(&tmp.path("data"), Some(&m));
+        let data = tmp.path("data");
+        prepare(&m, &data);
+        let mut h = Harness::with_config(&data, Some(&m), tweak);
         h.app.start(&[]);
         h.pump_until("scan", |a, _| {
             !a.scan_status().scanning && a.library().progress().finished
+        });
+        h.pump_until("tags", |a, _| {
+            a.history()
+                .list()
+                .items()
+                .iter()
+                .chain(a.playlists().iter().flat_map(|l| l.list.items()))
+                .all(|t| t.state != wp_core::track::TrackState::Unloaded)
         });
         h.take();
         let Harness { app, .. } = h;
         let app = Rc::new(RefCell::new(app));
         let dialogs = Rc::new(RefCell::new(Vec::new()));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let folders = Rc::new(RefCell::new(Vec::new()));
+        let hidden = Rc::new(Cell::new(0));
         let gen = Rc::new(Cell::new(0));
         let shell = TestShell {
             app: Rc::downgrade(&app),
             gen: Rc::clone(&gen),
             dialogs: Rc::clone(&dialogs),
-            events: Rc::new(RefCell::new(Vec::new())),
+            events: Rc::clone(&events),
+            folders: Rc::clone(&folders),
+            hidden: Rc::clone(&hidden),
         };
         let mut b = Bridge::new(&app, Box::new(shell));
         b.gen = gen;
-        (app, b, dialogs)
+        Fx {
+            app,
+            b,
+            dialogs,
+            events,
+            folders,
+            hidden,
+            music: m,
+        }
+    }
+
+    fn setup(tmp: &TempDir) -> (Rc<RefCell<App>>, Bridge, Dialogs) {
+        let f = fixture(tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        (f.app, f.b, f.dialogs)
     }
 
     fn titles(d: &ListData) -> Vec<String> {
@@ -1506,5 +1559,1496 @@ mod tests {
         assert_eq!(day_label(&t, 3), "Wednesday, 17 Dec");
         assert_eq!(app_pid(ui_pid(PlaylistId(0))), Some(PlaylistId(0)));
         assert_eq!(app_pid(0), None);
+    }
+
+    // ---- helpers for the tests below ---------------------------------------
+
+    fn rows(d: &ListData, rows: &[usize]) -> Rows {
+        Rows {
+            list: d.id,
+            rows: rows.to_vec(),
+        }
+    }
+
+    fn lib_track(f: &Fx, title: &str) -> TrackInfo {
+        f.app
+            .borrow()
+            .library()
+            .tracks()
+            .iter()
+            .find(|t| track_title(t) == title)
+            .unwrap_or_else(|| panic!("no {title}"))
+            .clone()
+    }
+
+    fn outside(dir: &str, name: &str, title: &str, album: &str) -> TrackInfo {
+        TrackInfo {
+            path: paths::join(dir, name),
+            title: title.into(),
+            album: album.into(),
+            state: wp_core::track::TrackState::Loaded,
+            ..TrackInfo::default()
+        }
+    }
+
+    /// Creates a playlist of `tracks` and shows it on the Playlist tab.
+    fn show_list(f: &mut Fx, name: &str, tracks: &[TrackInfo]) -> PlaylistId {
+        let id = f.app.borrow_mut().new_playlist_with(name, tracks);
+        f.app.borrow_mut().show_playlist(id);
+        f.app.borrow_mut().take_events();
+        f.b.gen.set(f.b.gen.get() + 1);
+        id
+    }
+
+    fn list_rows(refs: &[RowRef]) -> Vec<usize> {
+        Bridge::list_rows_of(refs)
+    }
+
+    fn cover_of(r: &Row) -> CoverId {
+        match r {
+            Row::Group { cover, .. } | Row::Track { cover, .. } | Row::Album { cover, .. } => {
+                *cover
+            }
+            Row::Day { .. } => CoverId::NONE,
+        }
+    }
+
+    fn playlist_titles(f: &Fx, id: PlaylistId) -> Vec<String> {
+        f.app
+            .borrow()
+            .playlist(id)
+            .unwrap()
+            .list
+            .items()
+            .iter()
+            .map(|t| track_title(t).to_owned())
+            .collect()
+    }
+
+    // ---- which rows a command means ------------------------------------------
+
+    #[test]
+    fn selections_name_each_row_once_in_the_order_given() {
+        let tmp = TempDir::new("bridge_rows_of");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let t = |n: &str| lib_track(&f, n);
+        // Dawn appears twice (the same song added twice).
+        let tracks = [
+            t("01 Dawn"),
+            t("02 Noon"),
+            t("01 Dusk"),
+            t("01 Dawn"),
+            t("02 Night"),
+        ];
+        show_list(&mut f, "Mix", &tracks);
+        let l = f.b.list();
+        assert_eq!(
+            titles(&l),
+            [
+                "[Alpha]", "01 Dawn", "02 Noon", "[Beta]", "01 Dusk", "[Alpha]", "01 Dawn",
+                "[Beta]", "02 Night"
+            ]
+        );
+        let of = |r: &[usize]| list_rows(&f.b.rows_of(&rows(&l, r)).unwrap().1);
+        // Select all: every song once, in list order (headers add nothing).
+        assert_eq!(of(&(0..9).collect::<Vec<_>>()), [0, 1, 2, 3, 4]);
+        // The order asked for is kept.
+        assert_eq!(of(&[8, 7, 6, 5, 4, 3, 2, 1, 0]), [4, 3, 2, 1, 0]);
+        assert_eq!(of(&[6, 1]), [3, 0], "the two copies are two rows");
+        // A header stands for the rows under it, up to the next header.
+        assert_eq!(of(&[0]), [0, 1]);
+        assert_eq!(of(&[3]), [2]);
+        assert_eq!(of(&[7]), [4]);
+        // A header and its own rows, rows given twice.
+        assert_eq!(of(&[0, 1, 0, 2, 1, 2, 2]), [0, 1]);
+        assert_eq!(of(&[2, 0]), [1, 0]);
+        // Rows that do not exist are skipped.
+        assert_eq!(of(&[100, 2, usize::MAX, 9]), [1]);
+        assert!(of(&[]).is_empty());
+        // Rows of a list that is no longer on screen mean nothing.
+        for stale in [0, l.id + 1, u64::MAX] {
+            assert!(f
+                .b
+                .rows_of(&Rows {
+                    list: stale,
+                    rows: vec![1]
+                })
+                .is_none());
+        }
+
+        // On the Songs tab a row is a library track; on Albums an album.
+        f.b.command(Command::SetTab(Tab::Songs));
+        let s = f.b.list();
+        let (ctx, refs) = f.b.rows_of(&rows(&s, &[3, 0, 3, 1, 0])).unwrap();
+        assert_eq!(ctx, Ctx::Songs);
+        assert_eq!(refs.len(), 3);
+        assert!(refs.iter().all(|r| matches!(r, RowRef::Lib(_))));
+        let got: Vec<String> =
+            f.b.tracks_of(&ctx, &refs)
+                .iter()
+                .map(|t| track_title(t).to_owned())
+                .collect();
+        assert_eq!(got, ["02 Noon", "01 Dawn", "01 Dusk"]);
+        assert!(
+            f.b.rows_of(&rows(&l, &[1])).is_none(),
+            "the playlist's rows are gone"
+        );
+        f.b.command(Command::SetTab(Tab::Albums));
+        let a = f.b.list();
+        let (ctx, refs) = f.b.rows_of(&rows(&a, &[1, 0, 1])).unwrap();
+        let got: Vec<String> =
+            f.b.tracks_of(&ctx, &refs)
+                .iter()
+                .map(|t| track_title(t).to_owned())
+                .collect();
+        assert_eq!(got, ["01 Dusk", "02 Night", "01 Dawn", "02 Noon"]);
+    }
+
+    #[test]
+    fn select_all_on_a_long_playlist() {
+        let tmp = TempDir::new("bridge_select_all");
+        let mut f = fixture(&tmp, &[], |_, _| {}, |_| {});
+        // 3 000 songs in 300 albums of 10, none of them in the library.
+        let n = 3000;
+        let tracks: Vec<TrackInfo> = (0..n)
+            .map(|i| {
+                outside(
+                    &tmp.path(&format!("far/album {:03}", i / 10)),
+                    &format!("{i:04}.mp3"),
+                    &format!("Song {i:04}"),
+                    &format!("Album {:03}", i / 10),
+                )
+            })
+            .collect();
+        let id = show_list(&mut f, "Long", &tracks);
+        let l = f.b.list();
+        assert_eq!(l.rows.len(), n + 300);
+        assert_eq!(
+            l.summary,
+            Summary::Songs {
+                songs: n,
+                seconds: 0
+            }
+        );
+        // Numbers restart in every group.
+        assert!(matches!(&l.rows[0], Row::Group { title, .. } if title == "Album 000"));
+        assert!(
+            matches!(&l.rows[10], Row::Track { number: 10, title, .. } if title == "Song 0009")
+        );
+        assert!(matches!(&l.rows[11], Row::Group { title, .. } if title == "Album 001"));
+        assert!(matches!(&l.rows[12], Row::Track { number: 1, .. }));
+        // Ctrl+A names every row, headers included.
+        let all = rows(&l, &(0..l.rows.len()).collect::<Vec<_>>());
+        let (_, refs) = f.b.rows_of(&all).unwrap();
+        assert_eq!(list_rows(&refs), (0..n).collect::<Vec<_>>());
+        // Play next with everything selected queues each song once.
+        f.b.command(Command::PlayNext(all.clone()));
+        assert_eq!(f.app.borrow().queue().len(), n);
+        // Removing the selection empties the playlist.
+        f.b.command(Command::Remove(all));
+        assert!(f.app.borrow().playlist(id).unwrap().list.is_empty());
+        let l = f.b.list();
+        assert!(l.rows.is_empty());
+        assert_eq!(
+            l.summary,
+            Summary::Songs {
+                songs: 0,
+                seconds: 0
+            }
+        );
+    }
+
+    // ---- grouped playlist rows -------------------------------------------------
+
+    #[test]
+    fn playlist_groups_numbers_and_summary() {
+        let tmp = TempDir::new("bridge_groups");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let far = tmp.path("far");
+        let mut tagged = outside(&far, "a.flac", "Tagged One", "Field Notes");
+        tagged.artist = "Ines Okafor".into();
+        tagged.album_artist = "Various Hands".into();
+        tagged.year = 2019;
+        tagged.duration = 61.4;
+        let mut tagged2 = outside(
+            &tmp.path("elsewhere"),
+            "b.flac",
+            "Tagged Two",
+            "Field Notes",
+        );
+        tagged2.album_artist = "Various Hands".into();
+        tagged2.duration = 59.6;
+        let mut other_artist = outside(&far, "c.flac", "Same Name", "Field Notes");
+        other_artist.album_artist = "Someone Else".into();
+        let untagged1 = outside(&tmp.path("far/Loose Files"), "x1.mp3", "", "");
+        let untagged2 = outside(&tmp.path("far/Loose Files"), "x2.mp3", "", "  ");
+        let mut cue = outside(&far, "image.flac", "Cue Part", "Field Notes");
+        cue.album_artist = "Various Hands".into();
+        cue.cue = true;
+        cue.start = 30.0;
+        cue.end = 100.0;
+        cue.duration = 999.0;
+        let tracks = [
+            lib_track(&f, "02 Noon"),
+            lib_track(&f, "01 Dawn"),
+            tagged.clone(),
+            tagged2,
+            other_artist,
+            untagged1,
+            untagged2,
+            cue,
+            lib_track(&f, "01 Dawn"),
+            lib_track(&f, "01 Dawn"),
+        ];
+        show_list(&mut f, "Groups", &tracks);
+        let l = f.b.list();
+        assert_eq!(l.kind, ListKind::Playlist);
+        assert_eq!(
+            titles(&l),
+            [
+                "[Alpha]",
+                "02 Noon",
+                "01 Dawn",
+                // Same album title and album artist: one group, wherever
+                // the files are.
+                "[Field Notes]",
+                "Tagged One",
+                "Tagged Two",
+                // Same title, another album artist: another album.
+                "[Field Notes]",
+                "Same Name",
+                // No album tag: the folder.
+                "[Loose Files]",
+                "x1",
+                "x2",
+                "[Field Notes]",
+                "Cue Part",
+                // The same song twice in a row stays in one group.
+                "[Alpha]",
+                "01 Dawn",
+                "01 Dawn",
+            ]
+        );
+        let numbers: Vec<u32> = l
+            .rows
+            .iter()
+            .map(|r| match r {
+                Row::Track { number, .. } => *number,
+                _ => 0,
+            })
+            .collect();
+        assert_eq!(numbers, [0, 1, 2, 0, 1, 2, 0, 1, 0, 1, 2, 0, 1, 0, 1, 2]);
+        assert_eq!(
+            l.rows[3],
+            Row::Group {
+                title: "Field Notes".into(),
+                artist: "Various Hands".into(),
+                year: 2019,
+                cover: cover_of(&l.rows[4]),
+            }
+        );
+        assert!(
+            matches!(&l.rows[4], Row::Track { artist, seconds: 61, .. } if artist == "Ines Okafor")
+        );
+        assert!(matches!(&l.rows[5], Row::Track { seconds: 60, .. }));
+        // A CUE track's length is its own part of the file.
+        assert!(matches!(&l.rows[12], Row::Track { seconds: 70, .. }));
+        // The library tracks are 0.4 s long: they round to 0.
+        assert_eq!(
+            l.summary,
+            Summary::Songs {
+                songs: 10,
+                seconds: 61 + 60 + 70
+            }
+        );
+        assert_eq!(l.playing, None);
+
+        // A search regroups what is left and counts only that.
+        f.b.command(Command::Search("dawn".into()));
+        let s = f.b.list();
+        assert_eq!(titles(&s), ["[Alpha]", "01 Dawn", "01 Dawn", "01 Dawn"]);
+        assert_eq!(
+            s.summary,
+            Summary::Songs {
+                songs: 3,
+                seconds: 0
+            }
+        );
+        assert_ne!(s.id, l.id);
+        // The rows still stand for the right playlist rows.
+        let (_, refs) = f.b.rows_of(&rows(&s, &[0])).unwrap();
+        assert_eq!(list_rows(&refs), [1, 8, 9]);
+        f.b.command(Command::Search("tagged".into()));
+        assert_eq!(
+            titles(&f.b.list()),
+            ["[Field Notes]", "Tagged One", "Tagged Two"]
+        );
+        f.b.command(Command::Search("no such thing".into()));
+        let none = f.b.list();
+        assert!(none.rows.is_empty());
+        assert_eq!(
+            none.summary,
+            Summary::Songs {
+                songs: 0,
+                seconds: 0
+            }
+        );
+        assert!(!f.b.view().empty_library);
+        // Clearing the search brings the same rows back.
+        f.b.command(Command::Search(String::new()));
+        assert_eq!(f.b.list().rows, l.rows);
+    }
+
+    #[test]
+    fn rows_of_one_album_share_one_cover() {
+        let tmp = TempDir::new("bridge_cover_ids");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let far = tmp.path("far");
+        let tracks = [
+            lib_track(&f, "01 Dawn"),
+            lib_track(&f, "02 Noon"),
+            lib_track(&f, "01 Dusk"),
+            outside(&far, "p.flac", "Far One", "Far Album"),
+            outside(&far, "q.flac", "Far Two", "Far Album"),
+            lib_track(&f, "02 Noon"),
+        ];
+        show_list(&mut f, "Covers", &tracks);
+        let l = f.b.list();
+        let c: Vec<CoverId> = l.rows.iter().map(cover_of).collect();
+        // [Alpha] Dawn Noon [Beta] Dusk [Far Album] One Two [Alpha] Noon
+        assert_eq!(c.len(), 10);
+        assert!(c.iter().all(|id| *id != CoverId::NONE));
+        assert_eq!((c[0], c[1]), (c[2], c[2]), "a group and its rows");
+        assert_eq!(c[3], c[4]);
+        assert_ne!(c[0], c[3], "another album, another cover");
+        assert_eq!(
+            (c[8], c[9]),
+            (c[0], c[0]),
+            "the same album again further down"
+        );
+        // Files outside the library have their own covers (their own
+        // embedded pictures); the group shows its first song's.
+        assert_eq!(c[5], c[6]);
+        assert_ne!(c[6], c[7]);
+        assert!(c[6] != c[0] && c[6] != c[3] && c[7] != c[0] && c[7] != c[3]);
+
+        // Every other view gives the album the same id, so the screens
+        // decode and keep one image for it.
+        let alpha = c[0];
+        let beta = c[3];
+        f.b.command(Command::Play(rows(&l, &[1])));
+        assert_eq!(f.b.now_playing().unwrap().cover, alpha);
+        let up = f.b.up_next();
+        let up_covers: Vec<CoverId> = up.rows.iter().map(|r| r.cover).collect();
+        assert_eq!(up_covers, [alpha, beta, c[6], c[7], alpha]);
+        f.b.command(Command::SetTab(Tab::Songs));
+        let s = f.b.list();
+        assert_eq!(titles(&s), ["01 Dawn", "01 Dusk", "02 Night", "02 Noon"]);
+        assert_eq!(
+            s.rows.iter().map(cover_of).collect::<Vec<_>>(),
+            [alpha, beta, beta, alpha]
+        );
+        f.b.command(Command::SetTab(Tab::Albums));
+        let a = f.b.list();
+        assert_eq!(
+            a.rows.iter().map(cover_of).collect::<Vec<_>>(),
+            [alpha, beta]
+        );
+        f.b.command(Command::OpenAlbum(rows(&a, &[1])));
+        let page = f.b.list();
+        assert!(page.rows.iter().all(|r| cover_of(r) == beta));
+        // The ids do not change when the list is built again.
+        f.b.gen.set(f.b.gen.get() + 1);
+        assert!(f.b.list().rows.iter().all(|r| cover_of(r) == beta));
+        f.b.command(Command::SetTab(Tab::Playlist));
+        assert_eq!(f.b.list().rows.iter().map(cover_of).collect::<Vec<_>>(), c);
+    }
+
+    /// Waits for the cover worker (the fixture has no message loop).
+    fn wait_cover(f: &Fx, id: CoverId, px: u32) -> Option<Rc<CoverImage>> {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            f.app.borrow_mut().handle_wake(app::Wake::Covers);
+            let path = f.b.cover_path(id)?;
+            let state = f.app.borrow().covers().state(&path, px);
+            if let Some(img) = f.b.cover(id, px) {
+                return Some(img);
+            }
+            if state == crate::covers::CoverState::None {
+                return None;
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "cover {id:?} never decoded"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn cover_images_are_shared_not_copied() {
+        let tmp = TempDir::new("bridge_cover_images");
+        let decodes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = std::sync::Arc::clone(&decodes);
+        let f = fixture(
+            &tmp,
+            &FOUR_SONGS,
+            |music, _| {
+                std::fs::write(
+                    paths::join(music, "Alpha/cover.jpg"),
+                    crate::covers::fake::image(600, 600, 0x20_40_60),
+                )
+                .unwrap();
+            },
+            move |cfg| cfg.covers = Some(crate::covers::fake::factory(n)),
+        );
+        let l = f.b.list();
+        assert_eq!(titles(&l), ["Alpha/2", "Beta/2"]);
+        let (alpha, beta) = (cover_of(&l.rows[0]), cover_of(&l.rows[1]));
+        // No cover id, or one that was never handed out: nothing.
+        assert!(f.b.cover(CoverId::NONE, 64).is_none());
+        assert!(f.b.cover(CoverId(9_999), 64).is_none());
+        assert!(f.b.cover(CoverId(u64::MAX), 64).is_none());
+        // The first request starts the decoding and has nothing yet.
+        assert!(f.b.cover(alpha, 64).is_none());
+        let img = wait_cover(&f, alpha, 64).expect("Alpha has a cover");
+        assert_eq!((img.w, img.h), (64, 64));
+        // Asking again gives the very same pixels: no copy per row or frame.
+        for _ in 0..3 {
+            assert!(Rc::ptr_eq(&img, &f.b.cover(alpha, 64).unwrap()));
+        }
+        // … and they are the cover cache's own.
+        let path = f.b.cover_path(alpha).unwrap();
+        match f.app.borrow().covers().get(&path, 64) {
+            Cover::Ready { bitmap, exact } => {
+                assert!(exact);
+                assert!(Rc::ptr_eq(&bitmap, &img));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(f.app.borrow().covers().memory(), 64 * 64 * 4);
+        let after_first = decodes.load(std::sync::atomic::Ordering::SeqCst);
+        // Another size is not answered with the wrong one meanwhile (the
+        // screens keep what they get).
+        assert!(f.b.cover(alpha, 300).is_none());
+        let big = wait_cover(&f, alpha, 300).expect("the large size");
+        assert!(big.w > 64);
+        assert!(!Rc::ptr_eq(&big, &img));
+        assert!(
+            Rc::ptr_eq(&img, &f.b.cover(alpha, 64).unwrap()),
+            "the small one is still there"
+        );
+        assert!(
+            Rc::ptr_eq(&img, &f.b.cover(alpha, 60).unwrap()),
+            "same size bucket"
+        );
+        // An album without a picture has none, and is not decoded again
+        // and again.
+        assert!(wait_cover(&f, beta, 64).is_none());
+        let settled = decodes.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(settled >= after_first);
+        for _ in 0..5 {
+            assert!(f.b.cover(beta, 64).is_none());
+            assert!(f.b.cover(alpha, 64).is_some());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(decodes.load(std::sync::atomic::Ordering::SeqCst), settled);
+
+        // Without a cover decoder (or once the App is gone) there are none.
+        let tmp2 = TempDir::new("bridge_cover_none");
+        let f2 = fixture(&tmp2, &FOUR_SONGS, |_, _| {}, |_| {});
+        let id = cover_of(&f2.b.list().rows[0]);
+        assert_ne!(id, CoverId::NONE);
+        assert!(f2.b.cover(id, 64).is_none());
+        let Fx { app, b, .. } = f;
+        drop(app);
+        assert!(b.cover(alpha, 64).is_none());
+    }
+
+    // ---- what an event batch refreshes ---------------------------------------
+
+    #[test]
+    fn events_that_do_and_do_not_rebuild_the_list() {
+        use crate::app::{PlayModes, ScanStatus};
+        let gen = Cell::new(7u64);
+        // Nothing to do: the screens animate the position themselves.
+        assert!(!Bridge::note_events(&gen, &[]));
+        assert!(!Bridge::note_events(
+            &gen,
+            &[
+                AppEvent::Position {
+                    position: 1.0,
+                    duration: 2.0
+                },
+                AppEvent::LyricLine(Some(3)),
+                AppEvent::LyricLine(None),
+            ]
+        ));
+        assert_eq!(gen.get(), 7);
+        // A repaint, but the rows on screen are the same.
+        for e in [
+            AppEvent::CoverReady,
+            AppEvent::VolumeChanged,
+            AppEvent::ModesChanged(PlayModes::default()),
+            AppEvent::ScanProgress(ScanStatus {
+                scanning: true,
+                files_found: 5,
+                files_done: 1,
+            }),
+            AppEvent::LyricsChanged,
+            AppEvent::ThemeChanged(wp_ui::theme::Mode::Dark),
+            AppEvent::SettingsChanged,
+            AppEvent::DeviceError("no device".into()),
+            AppEvent::ShowWindow,
+            AppEvent::Quit,
+        ] {
+            assert!(Bridge::note_events(&gen, std::slice::from_ref(&e)), "{e:?}");
+            assert_eq!(gen.get(), 7, "{e:?}");
+        }
+        // The rows (or the playing mark, the counts) may have changed.
+        let rebuild = [
+            AppEvent::TrackChanged,
+            AppEvent::PlayState(EnginePlayState::Paused),
+            AppEvent::LibraryChanged,
+            AppEvent::PlaylistsChanged,
+            AppEvent::PlaylistContent(ListRef::History),
+            AppEvent::PlaylistContent(ListRef::User(PlaylistId(1))),
+            AppEvent::QueueChanged,
+            AppEvent::SearchChanged(app::Tab::Songs),
+            AppEvent::NavChanged,
+            AppEvent::TrackFailed {
+                path: "x".into(),
+                message: "y".into(),
+            },
+        ];
+        for (i, e) in rebuild.iter().enumerate() {
+            assert!(Bridge::note_events(&gen, std::slice::from_ref(e)), "{e:?}");
+            assert_eq!(gen.get(), 8 + i as u64, "{e:?}");
+        }
+        // A mixed batch: one look is enough to know both.
+        let gen = Cell::new(u64::MAX);
+        assert!(Bridge::note_events(
+            &gen,
+            &[
+                AppEvent::Position {
+                    position: 0.0,
+                    duration: 0.0
+                },
+                AppEvent::QueueChanged,
+                AppEvent::VolumeChanged,
+            ]
+        ));
+        assert_eq!(gen.get(), 0, "the counter wraps instead of overflowing");
+    }
+
+    #[test]
+    fn the_list_is_rebuilt_only_when_it_has_to_be() {
+        let tmp = TempDir::new("bridge_rebuild");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        f.b.command(Command::SetTab(Tab::Songs));
+        let l = f.b.list();
+        let gen = f.b.gen.get();
+        // Volume, modes, theme, mini mode's own events: the same list object
+        // (the screens keep their selection and scroll position).
+        f.b.command(Command::SetVolume(0.3));
+        f.b.command(Command::SetMuted(true));
+        f.b.command(Command::SetShuffle(true));
+        f.b.command(Command::SetRepeat(Repeat::Off));
+        assert_eq!(
+            f.b.gen.get(),
+            gen + 2,
+            "volume and mute are not looked at; Shuffle and Repeat change Up next"
+        );
+        assert!(Rc::ptr_eq(&l, &f.b.list()));
+        f.b.command(Command::SetShuffle(false));
+        let gen = f.b.gen.get();
+        // Something changed that left the rows alone: same id, same object.
+        f.b.command(Command::SetMini(true));
+        f.b.command(Command::SetLyrics(true));
+        f.b.command(Command::SetLyrics(false));
+        assert!(f.b.gen.get() > gen);
+        assert!(Rc::ptr_eq(&l, &f.b.list()));
+        // Playing a row: the same rows and id, a new playing mark.
+        f.b.command(Command::Play(rows(&l, &[1])));
+        let p = f.b.list();
+        assert_eq!((p.id, &p.rows), (l.id, &l.rows));
+        assert_eq!(p.playing, Some(1));
+        assert!(!Rc::ptr_eq(&l, &p));
+        // Row commands quoting the id from before still work.
+        f.b.command(Command::Play(rows(&l, &[3])));
+        assert_eq!(f.b.now_playing().unwrap().title, "02 Noon");
+        assert_eq!(f.b.list().playing, Some(3));
+        // Pause / resume: nothing on the list changes.
+        let before = f.b.list();
+        f.b.command(Command::PlayPause);
+        f.b.command(Command::PlayPause);
+        assert!(Rc::ptr_eq(&before, &f.b.list()));
+        // A search changes the rows: a new id; clearing it, another one
+        // (old row numbers must not be trusted across the two).
+        f.b.command(Command::Search("d".into()));
+        let s = f.b.list();
+        assert_ne!(s.id, l.id);
+        f.b.command(Command::Search(String::new()));
+        let again = f.b.list();
+        assert_eq!(again.rows, l.rows);
+        assert!(again.id != s.id && again.id != l.id);
+        // Without any event nothing is rebuilt, whatever changed behind.
+        let id = f.app.borrow_mut().create_playlist("Unseen");
+        f.app.borrow_mut().show_playlist(id);
+        assert!(Rc::ptr_eq(&again, &f.b.list()));
+        let ev = f.app.borrow_mut().take_events();
+        assert!(Bridge::note_events(&f.b.generation(), &ev));
+        assert_eq!(f.b.list().kind, ListKind::Playlist);
+    }
+
+    // ---- the playing row -----------------------------------------------------
+
+    #[test]
+    fn the_playing_row_on_every_tab() {
+        let tmp = TempDir::new("bridge_playing");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let far = tmp.path("far/one.wav");
+        write_wav(&far, 0.4, 8000);
+        let tracks = [
+            lib_track(&f, "01 Dusk"),
+            lib_track(&f, "02 Noon"),
+            outside(&tmp.path("far"), "one.wav", "Far One", ""),
+            lib_track(&f, "02 Noon"),
+        ];
+        let id = show_list(&mut f, "Marks", &tracks);
+        let l = f.b.list();
+        assert_eq!(
+            titles(&l),
+            ["[Beta]", "01 Dusk", "[Alpha]", "02 Noon", "[far]", "Far One", "[Alpha]", "02 Noon"]
+        );
+        assert_eq!(l.playing, None);
+        assert!(f.b.now_playing().is_none());
+        assert!(f.b.playlists().iter().all(|p| !p.playing));
+
+        // Double click on "02 Noon": the playlist plays from there.
+        f.b.command(Command::Play(rows(&l, &[3])));
+        let np = f.b.now_playing().unwrap();
+        assert_eq!(
+            (np.title.as_str(), np.album.as_str(), np.from.as_str()),
+            ("02 Noon", "Alpha", "Marks")
+        );
+        assert_eq!((np.index, np.count), (2, 4));
+        assert_eq!(np.lrc_name, "02 Noon.lrc");
+        assert_eq!(f.b.list().playing, Some(3), "the first row of that song");
+        assert!(f.b.playlists()[0].playing);
+        assert_eq!(f.b.player().state, PlayState::Playing);
+        // Songs: the song's row. Albums: its album. Album page: its row.
+        f.b.command(Command::SetTab(Tab::Songs));
+        assert_eq!(f.b.list().playing, Some(3)); // Dawn, Dusk, Night, Noon
+        f.b.command(Command::Search("d".into()));
+        assert_eq!(titles(&f.b.list()), ["01 Dawn", "01 Dusk"]);
+        assert_eq!(f.b.list().playing, None, "hidden by the search");
+        f.b.command(Command::Search(String::new()));
+        f.b.command(Command::SetTab(Tab::Albums));
+        let albums = f.b.list();
+        assert_eq!(albums.playing, Some(0));
+        f.b.command(Command::OpenAlbum(rows(&albums, &[1])));
+        assert_eq!(f.b.list().playing, None, "another album's page");
+        f.b.command(Command::CloseAlbum);
+        f.b.command(Command::OpenAlbum(rows(&f.b.list(), &[0])));
+        assert_eq!(titles(&f.b.list()), ["[Alpha]", "01 Dawn", "02 Noon"]);
+        assert_eq!(f.b.list().playing, Some(2));
+
+        // Next: the file outside the library. No library row is marked.
+        f.b.command(Command::Next);
+        let np = f.b.now_playing().unwrap();
+        assert_eq!((np.title.as_str(), np.album.as_str()), ("Far One", "far"));
+        assert_eq!(np.index, 3);
+        assert_eq!(f.b.list().playing, None);
+        f.b.command(Command::CloseAlbum);
+        assert_eq!(f.b.list().playing, None);
+        f.b.command(Command::SetTab(Tab::Songs));
+        assert_eq!(f.b.list().playing, None);
+        f.b.command(Command::SetTab(Tab::Playlist));
+        assert_eq!(f.b.list().playing, Some(5));
+
+        // Stopping keeps the song selected (and marked); the transport shows
+        // stopped.
+        f.app.borrow_mut().stop();
+        f.b.gen.set(f.b.gen.get() + 1);
+        assert_eq!(f.b.player().state, PlayState::Stopped);
+        assert_eq!(f.b.list().playing, Some(5));
+        // Removing the playing song from the playlist: no mark, the music
+        // (the queue's copy) is untouched.
+        f.b.command(Command::Remove(rows(&f.b.list(), &[5])));
+        let l = f.b.list();
+        assert_eq!(
+            titles(&l),
+            ["[Beta]", "01 Dusk", "[Alpha]", "02 Noon", "02 Noon"]
+        );
+        assert_eq!(l.playing, None);
+        assert_eq!(f.b.now_playing().unwrap().title, "Far One");
+        assert_eq!(playlist_titles(&f, id), ["01 Dusk", "02 Noon", "02 Noon"]);
+        // Another playlist that holds the playing song marks it too, without
+        // being "the playlist that is playing".
+        let other = [outside(&tmp.path("far"), "one.wav", "Far One", "")];
+        show_list(&mut f, "Other", &other);
+        assert_eq!(f.b.list().playing, Some(1));
+        let pls = f.b.playlists();
+        assert_eq!(
+            pls.iter().map(|p| p.playing).collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert_eq!(pls.iter().map(|p| p.songs).collect::<Vec<_>>(), [3, 1]);
+    }
+
+    // ---- search ----------------------------------------------------------------
+
+    #[test]
+    fn each_tab_keeps_its_own_search() {
+        let tmp = TempDir::new("bridge_search");
+        let mut f = fixture(
+            &tmp,
+            &[
+                "Alpha/01 Dawn.wav",
+                "Alpha/02 Noon.wav",
+                "Beta/01 Dusk.wav",
+                "夜航/灯塔.wav",
+            ],
+            |_, _| {},
+            |_| {},
+        );
+        let all = [
+            lib_track(&f, "01 Dawn"),
+            lib_track(&f, "01 Dusk"),
+            lib_track(&f, "灯塔"),
+        ];
+        show_list(&mut f, "One", &all);
+        f.b.command(Command::Search("dusk".into()));
+        assert_eq!(titles(&f.b.list()), ["[Beta]", "01 Dusk"]);
+        f.b.command(Command::SetTab(Tab::Songs));
+        assert_eq!(f.b.view().search, "");
+        assert_eq!(f.b.list().rows.len(), 4);
+        // Any case, CJK, and a search that is only spaces.
+        f.b.command(Command::Search("NOON".into()));
+        assert_eq!(titles(&f.b.list()), ["02 Noon"]);
+        assert_eq!(f.b.list().summary, Summary::Library { songs: 1 });
+        f.b.command(Command::Search("灯".into()));
+        assert_eq!(titles(&f.b.list()), ["灯塔"]);
+        f.b.command(Command::Search("   ".into()));
+        assert_eq!(f.b.list().rows.len(), 4);
+        f.b.command(Command::Search("d".into()));
+        assert_eq!(titles(&f.b.list()), ["01 Dawn", "01 Dusk"]);
+        // Playing from a search result queues the result, from the row.
+        f.b.command(Command::Play(rows(&f.b.list(), &[1])));
+        let np = f.b.now_playing().unwrap();
+        assert_eq!((np.title.as_str(), np.index, np.count), ("01 Dusk", 2, 2));
+        assert_eq!(np.from, "Songs");
+
+        f.b.command(Command::SetTab(Tab::Albums));
+        assert_eq!(f.b.view().search, "");
+        f.b.command(Command::Search("夜".into()));
+        let a = f.b.list();
+        assert_eq!(titles(&a), ["夜航/1"]);
+        // The counts are the library's, not the search result's.
+        assert_eq!(
+            a.summary,
+            Summary::Albums {
+                albums: 3,
+                songs: 4
+            }
+        );
+        // Opening an album from a search clears the search (the page would
+        // otherwise hide the songs that do not match it).
+        f.b.command(Command::OpenAlbum(rows(&a, &[0])));
+        assert_eq!(f.b.view().search, "");
+        assert_eq!(f.b.view().album.as_deref(), Some("夜航"));
+        assert_eq!(titles(&f.b.list()), ["[夜航]", "灯塔"]);
+        f.b.command(Command::CloseAlbum);
+        f.b.command(Command::OpenAlbum(rows(&f.b.list(), &[0])));
+        // Typing on an album page searches inside the album.
+        f.b.command(Command::Search("noon".into()));
+        let page = f.b.list();
+        assert_eq!(titles(&page), ["[Alpha]", "02 Noon"]);
+        assert_eq!(
+            page.summary,
+            Summary::Songs {
+                songs: 1,
+                seconds: 0
+            }
+        );
+        assert!(matches!(page.rows[1], Row::Track { number: 1, .. }));
+        // Double click there plays the album from that song, not the result.
+        f.b.command(Command::Play(rows(&page, &[1])));
+        let np = f.b.now_playing().unwrap();
+        assert_eq!((np.title.as_str(), np.index, np.count), ("02 Noon", 2, 2));
+        assert_eq!(np.from, "Alpha");
+
+        // Every tab still has what was typed on it.
+        f.b.command(Command::SetTab(Tab::Songs));
+        assert_eq!(f.b.view().search, "d");
+        f.b.command(Command::SetTab(Tab::Playlist));
+        assert_eq!(f.b.view().search, "dusk");
+        assert_eq!(titles(&f.b.list()), ["[Beta]", "01 Dusk"]);
+        f.b.command(Command::SetTab(Tab::History));
+        assert_eq!(f.b.view().search, "");
+        // Showing another playlist starts without a search; coming back to
+        // the same one keeps it.
+        let pid = f.b.playlists()[0].id;
+        f.b.command(Command::SetTab(Tab::Playlist));
+        f.b.command(Command::ShowPlaylist(pid));
+        assert_eq!(f.b.view().search, "dusk");
+        f.b.command(Command::NewPlaylist("Two".into()));
+        assert_eq!(f.b.view().search, "");
+        assert_eq!(f.b.view().playlist, f.b.playlists()[1].id);
+        assert!(f.b.list().rows.is_empty());
+        f.b.command(Command::ShowPlaylist(pid));
+        assert_eq!(f.b.view().search, "");
+        assert_eq!(f.b.list().rows.len(), 6);
+    }
+
+    // ---- history ---------------------------------------------------------------
+
+    #[test]
+    fn history_day_headers_times_and_search() {
+        let tmp = TempDir::new("bridge_history_days");
+        // The headers depend on today's date: build again if midnight
+        // passed while the test ran.
+        loop {
+            let now = unix_now();
+            let today = shell::local_time(now).day_number();
+            let day = 86_400;
+            // Noon of the local day, so that "n days ago" is exact whatever
+            // the time and the time zone.
+            let lt = shell::local_time(now);
+            let noon = now - i64::from(lt.hour) * 3600 - i64::from(lt.minute) * 60 + 12 * 3600;
+            let plays = [
+                ("Alpha/01 Dawn.wav", Some(now)),
+                ("Alpha/02 Noon.wav", Some(noon - day)),
+                ("Beta/01 Dusk.wav", Some(noon - day - 60)),
+                ("Beta/02 Night.wav", Some(noon - 3 * day)),
+                ("Gone/Old One.wav", None),
+                ("Gone/Old Two.wav", None),
+                ("Alpha/03 Late.wav", Some(noon - 40 * day)),
+            ];
+            let f = fixture(
+                &tmp,
+                &[
+                    "Alpha/01 Dawn.wav",
+                    "Alpha/02 Noon.wav",
+                    "Alpha/03 Late.wav",
+                    "Beta/01 Dusk.wav",
+                    "Beta/02 Night.wav",
+                ],
+                |music, data| {
+                    let _ = std::fs::remove_dir_all(data);
+                    paths::create_dirs(data).unwrap();
+                    let mut m3u = String::from("#EXTM3U\n");
+                    let mut times = String::from("WPHISTTIMES 1\n");
+                    for (file, at) in plays {
+                        let p = paths::join(music, file);
+                        m3u.push_str(&format!("{p}\n"));
+                        if let Some(at) = at {
+                            times.push_str(&format!("{at}\t0\t{p}\n"));
+                        }
+                    }
+                    std::fs::write(paths::join(data, "history.m3u8"), m3u).unwrap();
+                    std::fs::write(paths::join(data, app::TIMES_FILE_NAME), times).unwrap();
+                },
+                |_| {},
+            );
+            let mut f = f;
+            f.b.command(Command::SetTab(Tab::History));
+            let h = f.b.list();
+            if shell::local_time(unix_now()).day_number() != today {
+                continue;
+            }
+            let stamp = |at: i64| {
+                let l = shell::local_time(at);
+                format!("{:02}:{:02}", l.hour, l.minute)
+            };
+            let older = |at: i64| {
+                day_label(
+                    &shell::local_time(at),
+                    today - shell::local_time(at).day_number(),
+                )
+            };
+            assert_eq!(h.kind, ListKind::History);
+            assert_eq!(
+                titles(&h),
+                [
+                    "<Today 1>".to_owned(),
+                    "01 Dawn".into(),
+                    "<Yesterday 2>".into(),
+                    "02 Noon".into(),
+                    "01 Dusk".into(),
+                    format!("<{} 1>", older(noon - 3 * day)),
+                    "02 Night".into(),
+                    // Rows from before play times were kept (the C++ app's
+                    // history).
+                    "<Earlier 2>".into(),
+                    "Old One".into(),
+                    "Old Two".into(),
+                    format!("<{} 1>", older(noon - 40 * day)),
+                    "03 Late".into(),
+                ]
+            );
+            assert!(
+                !older(noon - 3 * day).contains("day,") || older(noon - 3 * day).contains(", ")
+            );
+            let stamps: Vec<&str> = h
+                .rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Track { played_at, .. } => Some(played_at.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                stamps,
+                [
+                    stamp(now).as_str(),
+                    "12:00",
+                    "11:59",
+                    "12:00",
+                    "",
+                    "",
+                    "12:00"
+                ]
+            );
+            assert_eq!(h.summary, Summary::History { plays: 7, days: 41 });
+            // Nothing is playing: no row is "now".
+            assert_eq!(h.playing, None);
+            // History rows are plain rows: no numbers, covers per album.
+            assert!(h
+                .rows
+                .iter()
+                .all(|r| !matches!(r, Row::Track { number, .. } if *number != 0)));
+            assert_eq!(cover_of(&h.rows[3]), cover_of(&h.rows[1]));
+            assert_ne!(cover_of(&h.rows[4]), cover_of(&h.rows[1]));
+
+            // A day header stands for that day's rows.
+            let (ctx, refs) = f.b.rows_of(&rows(&h, &[2])).unwrap();
+            assert_eq!(ctx, Ctx::List(ListRef::History));
+            assert_eq!(list_rows(&refs), [1, 2]);
+            // Searching keeps the days of what is left, with their counts.
+            f.b.command(Command::Search("d".into())); // Dawn, Dusk, Old One, Old Two
+            let s = f.b.list();
+            assert_eq!(
+                titles(&s),
+                [
+                    "<Today 1>",
+                    "01 Dawn",
+                    "<Yesterday 1>",
+                    "01 Dusk",
+                    "<Earlier 2>",
+                    "Old One",
+                    "Old Two"
+                ]
+            );
+            assert_eq!(s.summary, Summary::History { plays: 4, days: 2 });
+            f.b.command(Command::Search("old".into()));
+            assert_eq!(f.b.list().summary, Summary::History { plays: 2, days: 0 });
+            f.b.command(Command::Search(String::new()));
+
+            // Double click on yesterday's second row: the history plays from
+            // there; the row moves to the top and is "now".
+            let h = f.b.list();
+            f.b.command(Command::Play(rows(&h, &[4])));
+            let np = f.b.now_playing().unwrap();
+            assert_eq!(
+                (np.title.as_str(), np.from.as_str()),
+                ("01 Dusk", "History")
+            );
+            assert_eq!((np.index, np.count), (3, 7));
+            f.app.borrow_mut().render_for_test(0.1);
+            f.b.gen.set(f.b.gen.get() + 1);
+            if shell::local_time(unix_now()).day_number() != today {
+                continue;
+            }
+            let h = f.b.list();
+            assert_eq!(
+                titles(&h)[..5],
+                [
+                    "<Today 2>",
+                    "01 Dusk",
+                    "01 Dawn",
+                    "<Yesterday 1>",
+                    "02 Noon"
+                ]
+            );
+            assert_eq!(h.playing, Some(1));
+            assert!(matches!(&h.rows[1], Row::Track { played_at, .. } if played_at == "now"));
+            assert_eq!(h.summary, Summary::History { plays: 7, days: 41 });
+            // Paused is still "now"; stopped shows the time it was played.
+            f.b.command(Command::PlayPause);
+            assert_eq!(f.b.list().playing, Some(1));
+            f.app.borrow_mut().stop();
+            f.b.gen.set(f.b.gen.get() + 1);
+            let h = f.b.list();
+            assert_eq!(h.playing, None);
+            assert!(
+                matches!(&h.rows[1], Row::Track { played_at, .. } if played_at.len() == 5 && played_at.contains(':'))
+            );
+            // Removing a day removes its rows; clearing asks first.
+            f.b.command(Command::Remove(rows(&h, &[3])));
+            assert_eq!(
+                titles(&f.b.list())[..4],
+                ["<Today 2>", "01 Dusk", "01 Dawn", titles(&h)[5].as_str()]
+            );
+            assert_eq!(f.app.borrow().history().list().len(), 6);
+            f.b.command(Command::ClearHistory);
+            assert_eq!(f.dialogs.borrow().as_slice(), [Dialog::ClearHistory]);
+            assert_eq!(
+                f.app.borrow().history().list().len(),
+                6,
+                "not before the user confirmed"
+            );
+            // History rows cannot be dragged.
+            f.b.command(Command::Move(rows(&f.b.list(), &[2]), 1));
+            assert_eq!(
+                titles(&f.b.list())[..3],
+                ["<Today 2>", "01 Dusk", "01 Dawn"]
+            );
+            break;
+        }
+    }
+
+    // ---- nothing there -----------------------------------------------------------
+
+    #[test]
+    fn empty_library_playlists_and_history() {
+        let tmp = TempDir::new("bridge_empty");
+        let mut f = fixture(&tmp, &[], |_, _| {}, |_| {});
+        let v = f.b.view();
+        assert!(v.empty_library);
+        assert_eq!(
+            (v.tab, v.playlist, v.album.as_deref(), v.search.as_str()),
+            (Tab::Albums, 0, None, "")
+        );
+        assert!(!v.lyrics && !v.mini);
+        assert!(f.b.now_playing().is_none());
+        assert!(f.b.lyrics().is_none());
+        assert_eq!(f.b.up_next(), UpNext::default());
+        assert!(f.b.playlists().is_empty());
+        let p = f.b.player();
+        assert_eq!(
+            (p.state, p.position, p.duration),
+            (PlayState::Stopped, 0.0, 0.0)
+        );
+        assert!(!p.can_play);
+        let s = f.b.settings();
+        assert_eq!(s.folders, [f.music.clone()]);
+        assert!(!s.scanning);
+        for (tab, kind, summary) in [
+            (
+                Tab::Albums,
+                ListKind::Albums,
+                Summary::Albums {
+                    albums: 0,
+                    songs: 0,
+                },
+            ),
+            (Tab::Songs, ListKind::Songs, Summary::Library { songs: 0 }),
+            (
+                Tab::History,
+                ListKind::History,
+                Summary::History { plays: 0, days: 0 },
+            ),
+            // No playlist yet: an empty playlist view without counts.
+            (Tab::Playlist, ListKind::Playlist, Summary::None),
+        ] {
+            f.b.command(Command::SetTab(tab));
+            let l = f.b.list();
+            assert_eq!(
+                (l.kind, l.rows.len(), l.playing, l.summary),
+                (kind, 0, None, summary),
+                "{tab:?}"
+            );
+            // Whatever the screens send for rows that are not there is
+            // ignored.
+            let r = rows(&l, &[0, 1, 5]);
+            f.b.command(Command::Play(r.clone()));
+            f.b.command(Command::PlayNext(r.clone()));
+            f.b.command(Command::Remove(r.clone()));
+            f.b.command(Command::Move(r.clone(), 0));
+            f.b.command(Command::OpenAlbum(r.clone()));
+            f.b.command(Command::ShowInFolder(r.clone()));
+            f.b.command(Command::AddToPlaylist(r.clone(), Target::Playlist(1)));
+            f.b.command(Command::Search("nothing".into()));
+            assert!(f.b.list().rows.is_empty());
+            f.b.command(Command::Search(String::new()));
+        }
+        for c in [
+            Command::PlayPause,
+            Command::Next,
+            Command::Prev,
+            Command::Seek(10.0),
+            Command::SeekBy(-5.0),
+            Command::UpNextPlay(0),
+            Command::UpNextRemove(3),
+            Command::UpNextMove(0, 4),
+            Command::OpenSongFolder,
+            Command::CloseAlbum,
+            Command::ShowPlaylist(0),
+            Command::ShowPlaylist(77),
+            Command::RenamePlaylist(77, "x".into()),
+            Command::SortPlaylist(77, SortKey::Title),
+            Command::DeletePlaylist(0),
+            Command::ExportPlaylist(0),
+            Command::RemoveMusicFolder(9),
+            Command::OpenPaths(Vec::new()),
+            Command::OpenPaths(vec![tmp.path("no/such/file.mp3x")]),
+            Command::Minimized,
+        ] {
+            f.b.command(c);
+        }
+        assert!(f.b.now_playing().is_none());
+        assert!(f.folders.borrow().is_empty());
+        assert!(f.dialogs.borrow().is_empty());
+        assert!(f.app.borrow().playlists().is_empty());
+        assert_eq!(f.b.player().state, PlayState::Stopped);
+        // "Add to a new playlist" with nothing selected still makes the
+        // (empty) playlist the user named.
+        let l = f.b.list();
+        f.b.command(Command::AddToPlaylist(
+            rows(&l, &[]),
+            Target::New("Named".into()),
+        ));
+        let pls = f.b.playlists();
+        assert_eq!(pls.len(), 1);
+        assert_eq!(
+            (pls[0].name.as_str(), pls[0].songs, pls[0].playing),
+            ("Named", 0, false)
+        );
+        let l = f.b.list();
+        assert_eq!((l.kind, l.rows.len()), (ListKind::Playlist, 0));
+        assert_eq!(
+            l.summary,
+            Summary::Songs {
+                songs: 0,
+                seconds: 0
+            }
+        );
+        assert_eq!(f.b.view().playlist, pls[0].id);
+
+        // Opening a file with an empty library: it plays, and the "add
+        // music" screen gives way to the player.
+        let song = paths::join(&tmp.path("one"), "Solo.wav");
+        write_wav(&song, 0.4, 8000);
+        f.b.command(Command::OpenPaths(vec![song.clone()]));
+        assert!(!f.b.view().empty_library);
+        let np = f.b.now_playing().unwrap();
+        assert_eq!(
+            (np.title.as_str(), np.album.as_str(), np.from.as_str()),
+            ("Solo", "one", "Files")
+        );
+        assert_eq!((np.index, np.count), (1, 1));
+        assert!(f.b.player().can_play);
+        assert!(f.b.up_next().rows.is_empty());
+        assert_eq!(f.b.up_next().source, "Files");
+        f.b.command(Command::OpenSongFolder);
+        assert_eq!(f.folders.borrow().as_slice(), [song]);
+    }
+
+    /// While the App is busy (borrowed by a call in progress) or gone, the
+    /// screens get empty answers instead of a panic.
+    #[test]
+    fn reading_while_the_app_is_borrowed_or_gone() {
+        let tmp = TempDir::new("bridge_borrowed");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let l = f.b.list();
+        assert_eq!(l.rows.len(), 2);
+        f.b.command(Command::Play(rows(&l, &[0])));
+        {
+            let _busy = f.app.borrow_mut();
+            assert_eq!(f.b.view(), ViewState::default());
+            assert_eq!(f.b.player(), Player::default());
+            assert!(f.b.now_playing().is_none());
+            assert!(f.b.lyrics().is_none());
+            assert_eq!(f.b.up_next(), UpNext::default());
+            assert!(f.b.playlists().is_empty());
+            assert_eq!(f.b.settings(), SettingsState::default());
+            // The list keeps what it showed last.
+            f.b.gen.set(f.b.gen.get() + 1);
+            assert_eq!(f.b.list().rows, l.rows);
+        }
+        // Afterwards everything is back, and the pending rebuild happens.
+        assert_eq!(f.b.now_playing().unwrap().title, "01 Dawn");
+        assert_eq!(f.b.list().playing, Some(0));
+        let Fx { app, mut b, .. } = f;
+        drop(app);
+        assert_eq!(b.view(), ViewState::default());
+        assert!(b.now_playing().is_none());
+        assert_eq!(b.list().rows, l.rows);
+        b.command(Command::PlayPause);
+        b.command(Command::Play(rows(&l, &[0])));
+        b.command(Command::Close);
+        b.command(Command::Exit);
+    }
+
+    // ---- row commands ------------------------------------------------------------
+
+    #[test]
+    fn remove_move_play_next_and_add_on_selections() {
+        let tmp = TempDir::new("bridge_row_cmds");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let t = |n: &str| lib_track(&f, n);
+        let tracks = [
+            t("01 Dawn"),
+            t("02 Noon"),
+            t("01 Dusk"),
+            t("02 Night"),
+            t("01 Dawn"),
+        ];
+        let id = show_list(&mut f, "Edit", &tracks);
+        let l = f.b.list();
+        assert_eq!(
+            titles(&l),
+            [
+                "[Alpha]", "01 Dawn", "02 Noon", "[Beta]", "01 Dusk", "02 Night", "[Alpha]",
+                "01 Dawn"
+            ]
+        );
+
+        // Play next on a header: the songs under it, in order, once.
+        f.b.command(Command::Play(rows(&l, &[7])));
+        f.b.command(Command::PlayNext(rows(&l, &[3, 4])));
+        let up: Vec<String> = f.b.up_next().rows.iter().map(|r| r.title.clone()).collect();
+        assert_eq!(up[..2], ["01 Dusk", "02 Night"]);
+        assert_eq!(f.app.borrow().queue().len(), 7);
+        // Up next commands.
+        f.b.command(Command::UpNextMove(1, 0));
+        f.b.command(Command::UpNextRemove(1));
+        let up: Vec<String> = f.b.up_next().rows.iter().map(|r| r.title.clone()).collect();
+        assert_eq!(up[0], "02 Night");
+        assert_ne!(up[1], "01 Dusk");
+        f.b.command(Command::UpNextPlay(0));
+        assert_eq!(f.b.now_playing().unwrap().title, "02 Night");
+
+        // Show in folder: the first selected song's file.
+        f.b.command(Command::ShowInFolder(rows(&l, &[5, 1])));
+        f.b.command(Command::ShowInFolder(rows(&l, &[0])));
+        let shown = f.folders.borrow().clone();
+        assert_eq!(shown.len(), 2);
+        assert!(
+            shown[0].ends_with("02 Night.wav") && shown[1].ends_with("01 Dawn.wav"),
+            "{shown:?}"
+        );
+
+        // Drag two songs (one from each of two groups) to the very top.
+        f.b.command(Command::Move(rows(&l, &[2, 5]), 0));
+        assert_eq!(
+            playlist_titles(&f, id),
+            ["02 Noon", "02 Night", "01 Dawn", "01 Dusk", "01 Dawn"]
+        );
+        // Drag the first below everything (a drop position past the end).
+        let l = f.b.list();
+        assert_eq!(
+            titles(&l),
+            [
+                "[Alpha]", "02 Noon", "[Beta]", "02 Night", "[Alpha]", "01 Dawn", "[Beta]",
+                "01 Dusk", "[Alpha]", "01 Dawn"
+            ]
+        );
+        f.b.command(Command::Move(rows(&l, &[1]), 99));
+        assert_eq!(
+            playlist_titles(&f, id),
+            ["02 Night", "01 Dawn", "01 Dusk", "01 Dawn", "02 Noon"]
+        );
+        // Dropping a row where it already is changes nothing (and saves
+        // nothing).
+        let l = f.b.list();
+        f.events.borrow_mut().clear();
+        f.b.command(Command::Move(rows(&l, &[1]), 1));
+        f.b.command(Command::Move(rows(&l, &[1]), 0));
+        assert_eq!(
+            playlist_titles(&f, id),
+            ["02 Night", "01 Dawn", "01 Dusk", "01 Dawn", "02 Noon"]
+        );
+        assert!(!f
+            .events
+            .borrow()
+            .contains(&AppEvent::PlaylistContent(ListRef::User(id))));
+        // A whole group dragged by its header.
+        assert_eq!(
+            titles(&l)[..4],
+            ["[Beta]", "02 Night", "[Alpha]", "01 Dawn"]
+        );
+        f.b.command(Command::Move(rows(&l, &[2]), 99));
+        assert_eq!(
+            playlist_titles(&f, id),
+            ["02 Night", "01 Dusk", "01 Dawn", "02 Noon", "01 Dawn"]
+        );
+
+        // Remove: a header and one of its rows, named in any order, plus a
+        // row far away.
+        let l = f.b.list();
+        assert_eq!(
+            titles(&l),
+            ["[Beta]", "02 Night", "01 Dusk", "[Alpha]", "01 Dawn", "02 Noon", "01 Dawn"]
+        );
+        f.b.command(Command::Remove(rows(&l, &[2, 0, 6])));
+        assert_eq!(playlist_titles(&f, id), ["01 Dawn", "02 Noon"]);
+        // The old list id is stale now: a second, late Remove does nothing.
+        f.b.command(Command::Remove(rows(&l, &[4])));
+        assert_eq!(playlist_titles(&f, id), ["01 Dawn", "02 Noon"]);
+        // Remove and Move do nothing on tabs that are not a user playlist.
+        f.b.command(Command::SetTab(Tab::Songs));
+        let s = f.b.list();
+        f.b.command(Command::Remove(rows(&s, &[0, 1])));
+        f.b.command(Command::Move(rows(&s, &[0]), 3));
+        assert_eq!(f.b.list().rows.len(), 4);
+        assert_eq!(f.app.borrow().library().tracks().len(), 4);
+        assert_eq!(playlist_titles(&f, id), ["01 Dawn", "02 Noon"]);
+
+        // Add to an existing playlist: songs from Songs, whole albums from
+        // Albums; a playlist that does not exist gets nothing.
+        let target = f.b.playlists()[0].id;
+        f.b.command(Command::AddToPlaylist(
+            rows(&s, &[2]),
+            Target::Playlist(target),
+        ));
+        f.b.command(Command::AddToPlaylist(
+            rows(&s, &[2]),
+            Target::Playlist(target + 40),
+        ));
+        f.b.command(Command::AddToPlaylist(rows(&s, &[2]), Target::Playlist(0)));
+        f.b.command(Command::SetTab(Tab::Albums));
+        let a = f.b.list();
+        f.b.command(Command::AddToPlaylist(
+            rows(&a, &[1]),
+            Target::Playlist(target),
+        ));
+        assert_eq!(
+            playlist_titles(&f, id),
+            ["01 Dawn", "02 Noon", "02 Night", "01 Dusk", "02 Night"]
+        );
+        assert_eq!(f.b.playlists().len(), 1);
+        // A new playlist from albums, with and without a name.
+        f.b.command(Command::AddToPlaylist(
+            rows(&a, &[0]),
+            Target::New(" Mornings ".into()),
+        ));
+        f.b.command(Command::AddToPlaylist(
+            rows(&a, &[0, 1]),
+            Target::New(String::new()),
+        ));
+        let names: Vec<String> = f.b.playlists().iter().map(|p| p.name.clone()).collect();
+        assert_eq!(names, ["Edit", "Mornings", "New playlist"]);
+        assert_eq!(f.b.playlists()[1].songs, 2);
+        assert_eq!(f.b.playlists()[2].songs, 4);
+        // Double click on an album plays it; several selected albums play
+        // one after the other.
+        f.b.command(Command::Play(rows(&a, &[1])));
+        let np = f.b.now_playing().unwrap();
+        assert_eq!(
+            (np.title.as_str(), np.from.as_str(), np.count),
+            ("01 Dusk", "Beta", 2)
+        );
+        f.b.command(Command::Play(rows(&a, &[1, 0])));
+        let np = f.b.now_playing().unwrap();
+        assert_eq!((np.title.as_str(), np.count), ("01 Dusk", 4));
+    }
+
+    #[test]
+    fn playlist_picker_commands_and_dialogs() {
+        let tmp = TempDir::new("bridge_picker");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        f.b.command(Command::NewPlaylist("  Road 路上  ".into()));
+        f.b.command(Command::NewPlaylist(String::new()));
+        let pls = f.b.playlists();
+        let names: Vec<&str> = pls.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Road 路上", "New playlist"]);
+        // A new playlist is shown at once.
+        let v = f.b.view();
+        assert_eq!((v.tab, v.playlist), (Tab::Playlist, pls[1].id));
+        f.b.command(Command::ShowPlaylist(pls[0].id));
+        assert_eq!(f.b.view().playlist, pls[0].id);
+        f.b.command(Command::RenamePlaylist(pls[0].id, " Coast ".into()));
+        f.b.command(Command::RenamePlaylist(pls[1].id, "   ".into())); // refused
+        let names: Vec<String> = f.b.playlists().iter().map(|p| p.name.clone()).collect();
+        assert_eq!(names, ["Coast", "New playlist"]);
+        // Ids stay with their playlists.
+        assert_eq!(
+            f.b.playlists().iter().map(|p| p.id).collect::<Vec<_>>(),
+            [pls[0].id, pls[1].id]
+        );
+
+        // Sorting.
+        f.b.command(Command::SetTab(Tab::Songs));
+        let s = f.b.list();
+        f.b.command(Command::AddToPlaylist(
+            rows(&s, &[3, 2, 1, 0]),
+            Target::Playlist(pls[0].id),
+        ));
+        f.b.command(Command::SetTab(Tab::Playlist));
+        assert_eq!(
+            titles(&f.b.list()),
+            ["[Alpha]", "02 Noon", "[Beta]", "02 Night", "01 Dusk", "[Alpha]", "01 Dawn"]
+        );
+        f.b.command(Command::SortPlaylist(pls[0].id, SortKey::Title));
+        assert_eq!(
+            titles(&f.b.list()),
+            ["[Alpha]", "01 Dawn", "[Beta]", "01 Dusk", "02 Night", "[Alpha]", "02 Noon"]
+        );
+        f.b.command(Command::SortPlaylist(pls[0].id, SortKey::Album));
+        assert_eq!(
+            titles(&f.b.list()),
+            ["[Alpha]", "01 Dawn", "02 Noon", "[Beta]", "01 Dusk", "02 Night"]
+        );
+
+        // What needs a dialog goes to the platform and changes nothing yet.
+        f.b.command(Command::DeletePlaylist(pls[0].id));
+        f.b.command(Command::ExportPlaylist(pls[1].id));
+        f.b.command(Command::ImportPlaylist);
+        f.b.command(Command::AddMusicFolder);
+        let app_id = |ui: u64| app_pid(ui).unwrap();
+        assert_eq!(
+            f.dialogs.borrow().as_slice(),
+            [
+                Dialog::DeletePlaylist(app_id(pls[0].id)),
+                Dialog::ExportPlaylist(app_id(pls[1].id)),
+                Dialog::ImportPlaylist,
+                Dialog::AddMusicFolder,
+            ]
+        );
+        assert_eq!(f.b.playlists().len(), 2);
+        f.dialogs.borrow_mut().clear();
+
+        // Settings.
+        f.b.command(Command::SetLanguage(Language::Auto)); // already
+        assert!(f.dialogs.borrow().is_empty());
+        f.b.command(Command::SetLanguage(Language::Chinese));
+        f.b.command(Command::SetLanguage(Language::Chinese));
+        assert_eq!(
+            f.dialogs.borrow().as_slice(),
+            [Dialog::LanguageNotice],
+            "told once"
+        );
+        assert_eq!(f.b.settings().language, Language::Chinese);
+        f.b.command(Command::SetResume(false));
+        f.b.command(Command::ThemeChanged(wp_ui::theme::Mode::Dark));
+        let s = f.b.settings();
+        assert!(!s.resume && !s.close_to_tray);
+        assert_eq!(s.theme, wp_ui::theme::Mode::Dark);
+        f.b.command(Command::RemoveMusicFolder(0));
+        assert!(f.b.settings().folders.is_empty());
+
+        // The close button: quits, or hides when "close to tray" is on.
+        f.b.command(Command::SetCloseToTray(true));
+        assert!(f.b.settings().close_to_tray);
+        f.b.command(Command::Close);
+        assert_eq!(f.hidden.get(), 1);
+        assert!(!f.app.borrow().is_quitting());
+        f.b.command(Command::SetCloseToTray(false));
+        f.events.borrow_mut().clear();
+        f.b.command(Command::Close);
+        assert_eq!(f.hidden.get(), 1);
+        assert!(f.app.borrow().is_quitting());
+        f.b.command(Command::Exit);
+        f.b.command(Command::Close);
+        let quits = f
+            .events
+            .borrow()
+            .iter()
+            .filter(|e| **e == AppEvent::Quit)
+            .count();
+        assert_eq!(quits, 1);
     }
 }

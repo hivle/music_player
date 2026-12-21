@@ -490,8 +490,6 @@ pub enum Command {
     SetCloseToTray(bool),
     /// Resume the last song on start.
     SetResume(bool),
-    /// Show the About box.
-    About,
     /// Minimise the main window (the screens already did; e.g. to hide the
     /// tray state).
     Minimized,
