@@ -11,7 +11,7 @@
 //! * [`tz_offset`]: the local time zone (`localtime_r`), behind
 //!   [`super::local_time`];
 //! * [`show_in_folder`]: opens the file manager (`xdg-open` on the folder;
-//!   `open -R` on macOS).
+//!   `open -R` on macOS); [`open_url`]: the default browser.
 //!
 //! Each one is a thin wrapper around a function that takes the environment
 //! as an argument, which is what the tests call.
@@ -314,6 +314,18 @@ fn spawn_detached(program: &str, args: &[String]) -> bool {
             let _ = child.wait();
         });
     true
+}
+
+/// Opens a web page in the default browser. Only an `https://` URL is
+/// handed over (anything else could name a program or a file). Does not
+/// block. True if a program was started.
+pub fn open_url(url: &str) -> bool {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    crate::update::is_https(url) && spawn_detached(opener, &[url.to_owned()])
 }
 
 /// Shows `path` in the file manager: selected in the Finder on macOS; on

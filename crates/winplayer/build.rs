@@ -19,6 +19,8 @@ fn main() {
     for f in ["winplayer.rc", "app.manifest", "app.ico"] {
         println!("cargo:rerun-if-changed={}", res.join(f).display());
     }
+    // The screens on Linux (`src/main.rs`): not ready yet, see there.
+    println!("cargo:rustc-check-cfg=cfg(wp_screens)");
     println!("cargo:rerun-if-env-changed=WINDRES");
     println!("cargo:rerun-if-env-changed=RC");
 

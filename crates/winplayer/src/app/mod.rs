@@ -50,6 +50,8 @@ mod tests_notices;
 #[cfg(test)]
 pub(crate) mod testutil;
 
+#[cfg(target_os = "linux")]
+pub mod unix;
 #[cfg(windows)]
 pub mod win;
 
@@ -241,6 +243,25 @@ impl AppConfig {
             covers: Some(crate::covers::wic_codec::factory()),
             system_chinese: crate::shell::system_language_is_chinese(),
             update: UpdateConfig::from_build(),
+        })
+    }
+
+    /// The real app on Linux: `~/.config/winplayer` (or `WP_DATA_DIR`), the
+    /// system's default output, the Music folder, covers through the
+    /// `image` crate, the language of the locale, updates through `curl`.
+    /// Also registers the legacy code page that goes with the locale. Call
+    /// once at start-up.
+    #[cfg(target_os = "linux")]
+    pub fn unix() -> std::io::Result<AppConfig> {
+        crate::shell::init_text_encoding();
+        let data_dir = paths::app_data_dir()?;
+        Ok(AppConfig {
+            data_dir,
+            engine: EngineOptions::device(wp_audio::output::system_output()),
+            default_music_folder: crate::shell::music_folder(),
+            covers: Some(crate::covers::soft_codec::factory()),
+            system_chinese: crate::shell::system_language_is_chinese(),
+            update: crate::shell::linux::fetch::update_config(),
         })
     }
 }

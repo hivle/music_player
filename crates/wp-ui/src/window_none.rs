@@ -9,6 +9,9 @@
 //! `defer`, the theme functions, `work_area_at`, `on_screen`): see
 //! `window.rs`, the Windows backend, for those.
 
+use std::collections::VecDeque;
+use std::sync::{Condvar, Mutex, MutexGuard};
+
 use crate::layout::TipAnchor;
 
 pub use crate::ui::{
@@ -20,6 +23,56 @@ pub use crate::widget::{Cx, Event, EventKind, Key, TipPlace, Widget, WidgetBase,
 /// The modifier keys held down now (none: there is no keyboard here).
 pub fn modifiers() -> Modifiers {
     Modifiers::default()
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+struct Queue {
+    jobs: VecDeque<Job>,
+    quit: Option<i32>,
+}
+
+static QUEUE: Mutex<Queue> = Mutex::new(Queue {
+    jobs: VecDeque::new(),
+    quit: None,
+});
+static POSTED: Condvar = Condvar::new();
+
+fn queue() -> MutexGuard<'static, Queue> {
+    QUEUE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Prepares the UI thread (nothing to do here).
+pub fn init() {}
+
+/// Runs `f` on the thread in [`run`], in the order posted; from any thread.
+pub fn post(f: impl FnOnce() + Send + 'static) {
+    queue().jobs.push_back(Box::new(f));
+    POSTED.notify_one();
+}
+
+/// Ends [`run`], which returns `code`.
+pub fn quit(code: i32) {
+    queue().quit = Some(code);
+    POSTED.notify_one();
+}
+
+/// Runs what is [`post`]ed until [`quit`].
+pub fn run() -> i32 {
+    loop {
+        let mut q = queue();
+        let job = loop {
+            if let Some(code) = q.quit.take() {
+                return code;
+            }
+            match q.jobs.pop_front() {
+                Some(j) => break j,
+                None => q = POSTED.wait(q).unwrap_or_else(|e| e.into_inner()),
+            }
+        };
+        drop(q);
+        job();
+    }
 }
 
 /// The native window a [`Ui`] talks to: here, none. Every query answers

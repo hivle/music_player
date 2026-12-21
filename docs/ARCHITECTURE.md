@@ -52,6 +52,8 @@ New with the Rust app (no C++ counterpart), all in `crates/winplayer`:
 | `app::notices` | tray notifications (a track started while no window is on screen; the one-time "still playing" hint) and the update reminder's schedule and state | `app/tests_notices.rs` (Linux) |
 | `shell::tray` (notifications), `shell::wheel` | `Shell_NotifyIcon` `NIF_INFO` on the tray icon; a `WH_MOUSE_LL` hook that exists only while the pointer is over the icon and turns the wheel into volume steps | in `shell/wheel.rs`, `app/win.rs` (Wine) |
 | `shell::front` | which window is in front and whether it is full screen: pure decisions (`classify`, `must_yield`, `AutoMini`) and, on Windows, `Watch` (`SetWinEventHook`, out of context; hooked only while "Always on top" or "Mini mode when I click away" needs it; no polling). Off Windows `Watch` never reports | `shell/front_tests.rs` (Linux) |
+| `app::unix` | the Linux host (`Sink`), the counterpart of `app::win`: wake-ups through `wp_ui::window::post`, timers on a thread that sleeps until one is due, D-Bus events, forwarded files, signals. File dialogs are asynchronous; questions go to the UI as a `Confirm` (`Sink::set_ui`) | `app/unix_tests.rs` (Linux); `examples/controller-smoke.rs` |
+| `shell::instance_unix`, `shell::signals` | single instance through a locked file and a Unix socket in `$XDG_RUNTIME_DIR`; SIGTERM / SIGINT / SIGHUP save and quit | in `shell/instance_unix.rs`, `app/unix_tests.rs` |
 | `update` | the update reminder's portable part (version file, numeric version compare, once-a-day rule, `Fetcher` trait) and the WinHTTP download (Windows). Inert unless `WP_UPDATE_URL` is set at build time | in `update.rs` (Linux) |
 
 The app makes no network request except that optional update check, and

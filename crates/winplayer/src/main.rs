@@ -16,12 +16,21 @@
 //! stops the engine and its worker threads; the window placement is saved,
 //! the windows are destroyed and the sink removes the tray icon and SMTC
 //! and ends the message loop. The App itself is dropped last.
+//!
+//! On Linux (`linux` below) the same steps with the same parts: the sink is
+//! `winplayer::app::unix`, D-Bus stands in for the tray and SMTC, a socket
+//! for the instance window, and SIGTERM and its like quit.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn main() {
-    eprintln!("WinPlayer runs on Windows (cross-build with --target x86_64-pc-windows-gnu)");
+    eprintln!("WinPlayer runs on Windows and Linux");
+}
+
+#[cfg(target_os = "linux")]
+fn main() {
+    std::process::exit(linux::run());
 }
 
 #[cfg(windows)]
@@ -399,5 +408,331 @@ mod win {
         drop(sink);
         wp_ui::gfx::shutdown();
         code
+    }
+}
+
+/// The Linux app.
+///
+/// `cfg(wp_screens)` marks everything that needs `winplayer::ui::Screens`,
+/// which is not compiled on Linux yet. Until then the app runs without a
+/// window (tray, media keys, command line and second launches work). Once
+/// `ui/mod.rs` exports `Screens` on Linux: delete the `cfg(wp_screens)`
+/// attributes, the `cfg(not(wp_screens))` items and the line in `build.rs`.
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use winplayer::app::unix::Sink;
+    use winplayer::app::{App, AppConfig};
+    use winplayer::shell::instance_unix;
+    use wp_ui::window;
+
+    #[cfg(wp_screens)]
+    use screens::Windows;
+
+    #[cfg(not(wp_screens))]
+    struct Windows;
+
+    #[cfg(not(wp_screens))]
+    impl Windows {
+        fn create(_sink: &Rc<Sink>, _app: &Rc<RefCell<App>>) -> Option<Windows> {
+            eprintln!("WinPlayer: this build has no window yet; it runs in the background");
+            Some(Windows)
+        }
+
+        fn main_id(&self) -> window::WinId {
+            window::WinId::from_raw(0)
+        }
+
+        fn destroy(&self) {}
+    }
+
+    pub fn run() -> i32 {
+        // Not `env::args`, which panics on an argument that is not valid
+        // Unicode: skip such a path instead.
+        let args: Vec<String> = std::env::args_os()
+            .skip(1)
+            .filter_map(|a| a.into_string().ok())
+            .collect();
+        let args = instance_unix::file_args(&args);
+        if instance_unix::forward_to_existing_instance(&args) {
+            return 0;
+        }
+        window::init();
+        if let Ok(f) = std::env::var("WP_LOG") {
+            winplayer::ui::text::set_debug_log(Some(f));
+        }
+
+        let sink = Rc::new(Sink::new());
+        // From here on a signal waits for the event loop and then exits
+        // properly.
+        let _ = sink.watch_signals();
+        let cfg = match AppConfig::unix() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("WinPlayer could not open its data folder: {e}");
+                return 1;
+            }
+        };
+        let app = Rc::new(RefCell::new(App::new(cfg, sink.host())));
+        sink.attach(&app);
+
+        let Some(windows) = Windows::create(&sink, &app) else {
+            eprintln!("WinPlayer: could not create the main window");
+            return 1;
+        };
+        // Tray, MPRIS, notifications, files from later launches.
+        sink.init_shell(windows.main_id(), true);
+        // Session resume (paused), the library scan, command-line files.
+        sink.with_app(|a| a.start(&args));
+
+        let code = window::run();
+
+        // The loop ended without Quit (the display is gone): save now.
+        sink.with_app(App::quit);
+        windows.destroy();
+        sink.shutdown_shell();
+        // Worker threads are stopped (App::quit); drop the App before the
+        // sink it posts to.
+        drop(app);
+        drop(sink);
+        wp_ui::gfx::shutdown();
+        code
+    }
+
+    #[cfg(wp_screens)]
+    mod screens {
+        use std::cell::RefCell;
+        use std::rc::{Rc, Weak};
+
+        use winplayer::app::unix::{ColorScheme, Sink, UiRequest};
+        use winplayer::app::{App, AppEvent, Command};
+        use winplayer::bridge::{Bridge, Dialog, Shell};
+        use winplayer::shell;
+        use winplayer::ui::model::ViewModel;
+        use winplayer::ui::{metrics, text, Screens, StartOptions};
+        use wp_ui::window::{self, WinId};
+
+        // The main window's placement: the keys of the Windows app.
+        const KEY_X: &str = "window.main.x";
+        const KEY_Y: &str = "window.main.y";
+        const KEY_W: &str = "window.main.w";
+        const KEY_H: &str = "window.main.h";
+
+        /// What the bridge, the event subscriber and the sink's hooks share.
+        struct Ctx {
+            sink: Weak<Sink>,
+            app: Weak<RefCell<App>>,
+            screens: RefCell<Option<Screens>>,
+        }
+
+        impl Ctx {
+            fn screens(&self) -> Option<Screens> {
+                self.screens.borrow().clone()
+            }
+
+            fn owner(&self) -> WinId {
+                self.screens()
+                    .and_then(|s| s.top_id())
+                    .unwrap_or(WinId::from_raw(0))
+            }
+
+            fn save_placement(&self) {
+                let Some(((x, y), (w, h))) = self.screens().and_then(|s| s.placement()) else {
+                    return;
+                };
+                let Some(app) = self.app.upgrade() else {
+                    return;
+                };
+                let Ok(mut a) = app.try_borrow_mut() else {
+                    return;
+                };
+                let st = a.settings_mut();
+                st.set_int(KEY_X, x);
+                st.set_int(KEY_Y, y);
+                st.set_double(KEY_W, f64::from(w));
+                st.set_double(KEY_H, f64::from(h));
+                let _ = st.save();
+            }
+        }
+
+        /// The platform's part of the bridge.
+        struct LinuxShell {
+            ctx: Weak<Ctx>,
+        }
+
+        impl LinuxShell {
+            fn sink(&self) -> Option<Rc<Sink>> {
+                self.ctx.upgrade()?.sink.upgrade()
+            }
+        }
+
+        impl Shell for LinuxShell {
+            fn app(&self, f: &mut dyn FnMut(&mut App)) {
+                if let Some(s) = self.sink() {
+                    s.with_app(|a| f(a));
+                }
+            }
+
+            fn dialog(&self, d: Dialog) {
+                let (Some(c), Some(sink)) = (self.ctx.upgrade(), self.sink()) else {
+                    return;
+                };
+                let owner = c.owner();
+                match d {
+                    Dialog::AddMusicFolder => sink.add_music_folder_dialog(owner),
+                    Dialog::ImportPlaylist => sink.import_playlist_dialog(owner),
+                    Dialog::ExportPlaylist(id) => sink.export_playlist_dialog(owner, id),
+                    Dialog::DeletePlaylist(id) => sink.delete_playlist_confirmed(owner, id),
+                    Dialog::ClearHistory => sink.clear_history_confirmed(owner),
+                    Dialog::LanguageNotice => sink.language_notice(owner),
+                }
+            }
+
+            fn show_in_folder(&self, path: &str) {
+                if let Some(s) = self.sink() {
+                    s.show_in_folder(path);
+                }
+            }
+
+            fn hide_window(&self) {
+                if let Some(s) = self.ctx.upgrade().and_then(|c| c.screens()) {
+                    s.hide();
+                }
+                if let Some(s) = self.sink() {
+                    s.note_hidden_to_tray();
+                }
+            }
+
+            fn open_url(&self, url: &str) {
+                shell::unix::open_url(url);
+            }
+        }
+
+        /// The saved main window position (if its title bar lands on a
+        /// monitor) and size.
+        fn start_options(a: &App) -> StartOptions {
+            let st = a.settings();
+            let pos = (st.has(KEY_X) && st.has(KEY_Y))
+                .then(|| (st.get_int(KEY_X, 0), st.get_int(KEY_Y, 0)))
+                .filter(|&(x, y)| window::on_screen(x + 60, y + 10));
+            let saved = |key| st.has(key).then(|| st.get_double(key, 0.0));
+            StartOptions {
+                pos,
+                width: Some(metrics::start_width(saved(KEY_W))),
+                height: metrics::start_height(saved(KEY_H)),
+                show: true,
+            }
+        }
+
+        fn follow_color_scheme(s: ColorScheme) {
+            if wp_ui::theme::set_system(s == ColorScheme::Dark, None) {
+                window::apply_theme();
+            }
+        }
+
+        /// The app's windows, connected to the App and the sink.
+        pub struct Windows {
+            ctx: Rc<Ctx>,
+            main: WinId,
+        }
+
+        impl Windows {
+            pub fn create(sink: &Rc<Sink>, app: &Rc<RefCell<App>>) -> Option<Windows> {
+                let ctx = Rc::new(Ctx {
+                    sink: Rc::downgrade(sink),
+                    app: Rc::downgrade(app),
+                    screens: RefCell::new(None),
+                });
+                // Language (fixed for the session) and the theme.
+                let opts = {
+                    let a = app.borrow();
+                    text::set_chinese(a.is_chinese());
+                    window::set_theme_mode(a.theme_mode());
+                    start_options(&a)
+                };
+                let bridge = Bridge::new(
+                    app,
+                    Box::new(LinuxShell {
+                        ctx: Rc::downgrade(&ctx),
+                    }),
+                );
+                let gen = bridge.generation();
+                let model: Rc<RefCell<dyn ViewModel>> = Rc::new(RefCell::new(bridge));
+                let screens = Screens::new(model, opts)?;
+                let main = screens.main_id()?;
+                *ctx.screens.borrow_mut() = Some(screens);
+
+                // App events → the screens (no App borrow held).
+                let c = Rc::clone(&ctx);
+                sink.subscribe(move |events: &[AppEvent]| {
+                    let refresh = Bridge::note_events(&gen, events);
+                    for e in events {
+                        match e {
+                            AppEvent::ShowWindow => {
+                                if let Some(s) = c.screens() {
+                                    s.show();
+                                }
+                            }
+                            AppEvent::TrackFailed { path, message } => {
+                                text::debug_log(&format!("track failed: {path}: {message}"));
+                            }
+                            AppEvent::DeviceError(m) => {
+                                text::debug_log(&format!("audio device error: {m}"));
+                            }
+                            AppEvent::Quit => {
+                                c.save_placement();
+                                if let Some(s) = c.screens.borrow_mut().take() {
+                                    s.destroy();
+                                }
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if refresh {
+                        if let Some(s) = c.screens() {
+                            s.refresh();
+                        }
+                    }
+                });
+
+                let weak = Rc::downgrade(sink);
+                sink.set_ui(move |r| match r {
+                    // To do (U1): show the drawn popup and pass the user's
+                    // choice to `Confirm::answer`. Dropped: "no".
+                    UiRequest::Confirm(c) => drop(c),
+                    // To do (U1): the tray menu as a popup at x, y.
+                    UiRequest::TrayMenu { .. } => {
+                        if let Some(s) = weak.upgrade() {
+                            s.command(Command::ShowWindow);
+                        }
+                    }
+                    UiRequest::ColorScheme(s) => follow_color_scheme(s),
+                });
+
+                // Notifications are for when no window is on screen. Called
+                // from inside App calls: it only looks at the windows.
+                let c = Rc::downgrade(&ctx);
+                sink.set_ui_hidden_probe(move || {
+                    c.upgrade()
+                        .and_then(|c| c.screens.try_borrow().ok()?.clone())
+                        .is_some_and(|s| !s.is_on_screen())
+                });
+                Some(Windows { ctx, main })
+            }
+
+            pub fn main_id(&self) -> WinId {
+                self.main
+            }
+
+            pub fn destroy(&self) {
+                let screens = self.ctx.screens.borrow_mut().take();
+                if let Some(s) = screens {
+                    s.destroy();
+                }
+            }
+        }
     }
 }
