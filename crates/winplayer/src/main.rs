@@ -45,7 +45,7 @@ mod win {
     use winplayer::bridge::{Bridge, Dialog, Shell};
     use winplayer::shell;
     use winplayer::ui::model::ViewModel;
-    use winplayer::ui::{text, Screens, StartOptions};
+    use winplayer::ui::{metrics, text, Screens, StartOptions};
     use wp_ui::window;
 
     /// Posted to a subclassed window to look for a new mini window.
@@ -56,6 +56,9 @@ mod win {
     const KEY_X: &str = "window.main.x";
     const KEY_Y: &str = "window.main.y";
     const KEY_H: &str = "window.main.h";
+    // New with the Rust app (the C++ window had a fixed width); the C++ app
+    // keeps keys it does not know, and a file without it starts at 340.
+    const KEY_W: &str = "window.main.w";
 
     /// What the window subclass and the event subscriber share.
     struct Ctx {
@@ -109,7 +112,7 @@ mod win {
         }
 
         fn save_placement(&self) {
-            let Some(((x, y), h)) = self.screens().and_then(|s| s.placement()) else {
+            let Some(((x, y), (w, h))) = self.screens().and_then(|s| s.placement()) else {
                 return;
             };
             let Some(app) = self.app.upgrade() else {
@@ -121,6 +124,7 @@ mod win {
             let st = a.settings_mut();
             st.set_int(KEY_X, x);
             st.set_int(KEY_Y, y);
+            st.set_double(KEY_W, f64::from(w));
             st.set_double(KEY_H, f64::from(h));
             let _ = st.save();
         }
@@ -221,7 +225,7 @@ mod win {
     }
 
     /// The saved main window position (if its title bar lands on a monitor)
-    /// and height.
+    /// and size.
     fn start_options(a: &App) -> StartOptions {
         let st = a.settings();
         let pos = (st.has(KEY_X) && st.has(KEY_Y))
@@ -239,12 +243,12 @@ mod win {
                 };
                 !m.is_invalid()
             });
-        let height = st
-            .has(KEY_H)
-            .then(|| st.get_double(KEY_H, 640.0) as f32)
-            .filter(|h| h.is_finite() && *h >= 480.0 && *h <= 4000.0);
+        let saved = |key| st.has(key).then(|| st.get_double(key, 0.0));
+        let width = Some(metrics::start_width(saved(KEY_W)));
+        let height = metrics::start_height(saved(KEY_H));
         StartOptions {
             pos,
+            width,
             height,
             show: true,
         }

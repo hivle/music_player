@@ -17,12 +17,12 @@ use wp_ui::theme::{Font, Rgba, C, G};
 use wp_ui::window::{Cx, EventKind, Widget, WidgetBase};
 
 use super::draw;
+use super::metrics;
 use super::model::Lyrics;
 use super::text::{self, tr};
 
 const FIRST_TOP: f32 = 14.0;
 const GAP: f32 = 6.0;
-const LINE_W: f32 = 322.0;
 const ANCHOR: f32 = 114.0;
 
 /// What the view shows.
@@ -216,13 +216,10 @@ impl LyricsView {
     fn line_box(&self, i: usize) -> Rect {
         let r = self.base.rect;
         let top = r.t + self.tops[i] - self.scroll;
-        let l = (r.cx() - LINE_W / 2.0).round();
-        Rect::new(
-            l,
-            top,
-            l + LINE_W,
-            top + (self.tops[i + 1] - self.tops[i] - GAP),
-        )
+        // Centred; 322 wide in the design, wider with the window.
+        let w = metrics::lyric_line(r.w());
+        let l = (r.cx() - w / 2.0).round();
+        Rect::new(l, top, l + w, top + (self.tops[i + 1] - self.tops[i] - GAP))
     }
 
     fn line_at(&self, x: f32, y: f32) -> Option<usize> {
@@ -338,7 +335,7 @@ impl Widget for LyricsView {
                 p.hline(b.l + 2.0, b.r - 2.0, b.t + 1.0, t.c(C::GroupHighlight));
                 p.stroke_round(b, 4.0, t.c(C::LyricCurBorder));
                 let st = TextStyle::role(Font::LyricCurrent).no_ellipsis();
-                let w = draw::text_w(&line.text, &st).min(LINE_W - 16.0);
+                let w = draw::text_w(&line.text, &st).min(b.w() - 16.0);
                 let x = (b.cx() - w / 2.0).round();
                 let y = b.t + 1.0 + 7.0;
                 p.push_clip(Rect::new(b.l + 4.0, b.t, b.r - 4.0, b.b));

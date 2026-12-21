@@ -31,6 +31,7 @@ use wp_ui::theme::{self, Mode};
 use wp_ui::window::{self, Window, WindowOptions};
 
 use super::main_window::MainWin;
+use super::metrics;
 use super::mini::MiniWin;
 use super::model::*;
 use super::popup::{self, Anchor, PopupReq, PopupWin};
@@ -581,7 +582,10 @@ fn create_pump() -> Option<HWND> {
 pub struct StartOptions {
     /// Screen position in physical pixels (`None` = centred).
     pub pos: Option<(i32, i32)>,
-    /// Height in DIPs (the width is fixed at 340; minimum 480).
+    /// Width in DIPs (`None` = the design's 340, which is also the
+    /// minimum).
+    pub width: Option<f32>,
+    /// Height in DIPs (`None` = 640; minimum 480).
     pub height: Option<f32>,
     /// Show the window now (false: start hidden, e.g. in the tray).
     pub show: bool,
@@ -651,13 +655,17 @@ impl Screens {
         unsafe {
             SetWindowLongPtrW(pump, GWLP_USERDATA, Rc::into_raw(sh.clone()) as isize);
         }
-        let h = opts.height.unwrap_or(640.0).max(480.0);
+        let w = opts.width.unwrap_or(metrics::MIN_W).max(metrics::MIN_W);
+        let h = opts
+            .height
+            .unwrap_or(metrics::DEFAULT_H)
+            .max(metrics::MIN_H);
         let wo = WindowOptions {
             title: "WinPlayer".into(),
-            size: (340.0, h),
+            size: (w, h),
             pos: opts.pos,
-            resize: window::Resize::Vertical,
-            min_size: (340.0, 480.0),
+            resize: window::Resize::Both,
+            min_size: (metrics::MIN_W, metrics::MIN_H),
             ..WindowOptions::default()
         };
         let main = Window::create(wo, MainWin::new(sh.clone()))?;
@@ -747,12 +755,17 @@ impl Screens {
             .any(|w| w.visible())
     }
 
-    /// Main window position (physical px) and height (DIPs), to save.
-    pub fn placement(&self) -> Option<((i32, i32), f32)> {
+    /// Main window position (physical px) and size (width, height; DIPs),
+    /// to save.
+    pub fn placement(&self) -> Option<((i32, i32), (f32, f32))> {
         let main = self.sh.main.borrow().clone()?;
         let r = normal_rect(main.hwnd())?;
         let s = window_scale(main.hwnd());
-        Some(((r.left, r.top), ((r.bottom - r.top) as f32 / s).round()))
+        let dips = |px: i32| (px as f32 / s).round();
+        Some((
+            (r.left, r.top),
+            (dips(r.right - r.left), dips(r.bottom - r.top)),
+        ))
     }
 
     /// Destroys every window of the screens.
@@ -777,7 +790,11 @@ impl Screens {
         let Some(main) = main else { return };
         match d {
             Demo::SettingsMenu => {
-                sh.send(Do::Open(PopupReq::Settings, Anchor::settings(), 0));
+                // Under the caption group, wherever the width puts it.
+                let right = main
+                    .with::<MainWin, _>(|_, ui| ui.size().0 - 9.0)
+                    .unwrap_or(metrics::MIN_W - 9.0);
+                sh.send(Do::Open(PopupReq::Settings, Anchor::settings(right), 0));
                 self.hover_popup(3);
             }
             Demo::Picker => {

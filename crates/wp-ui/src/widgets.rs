@@ -1524,6 +1524,9 @@ pub struct Lcd {
     pub open: bool,
     /// Tooltip over NEXT ("Up next · N songs").
     pub next_tooltip: String,
+    /// Widest the up-next title is drawn (102 in the 250-wide design; a
+    /// wider LCD raises it by what it gained).
+    pub next_room_max: f32,
     over_next: bool,
 }
 
@@ -1542,6 +1545,7 @@ impl Lcd {
             total: "/ -:--".into(),
             open: false,
             next_tooltip: String::new(),
+            next_room_max: NEXT_ROOM_MAX,
             over_next: false,
         }
     }
@@ -1572,7 +1576,7 @@ impl Lcd {
         // (nothing loaded) has no ▾.
         let arrow = if self.base.enabled { 4.0 + 8.0 } else { 0.0 };
         let room = (total_l - LCD_GAP - x0 - 2.0 - label_w - 4.0 - arrow).max(0.0);
-        let title = title_w.min(room).min(NEXT_ROOM_MAX);
+        let title = title_w.min(room).min(self.next_room_max);
         let content = label_w + 4.0 + title + arrow;
         let cy = r.cy();
         (

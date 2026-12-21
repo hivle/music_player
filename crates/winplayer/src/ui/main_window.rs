@@ -1,10 +1,21 @@
-//! The main window (340 × 640, height-resizable): title bar with the caption
-//! group, header (cover, title, meta, LCD, slim lyric line), play bar, tabs
-//! or the Lyrics view bar, list toolbar, the list / Lyrics view / empty
-//! state, and the bottom strip.
+//! The main window (340 × 640 by design, resizable both ways from
+//! 340 × 480): title bar with the caption group, header (cover, title,
+//! meta, LCD, slim lyric line), play bar, tabs or the Lyrics view bar, list
+//! toolbar, the list / Lyrics view / empty state, and the bottom strip.
 //!
 //! Coordinates: the design measures inside the 1px window border, so a
 //! mockup box (x, y) is client (x + 1, y + 1); see [`c`].
+//!
+//! Width: at 340 the layout is the design's. A wider window keeps every
+//! design measure and gives the extra width (the *stretch*, `x` in
+//! [`MainWin::place`]) to what holds text or a track: the header's title,
+//! meta and LCD, the lyric line, the seek bar, the search box, the list
+//! rows and the Lyrics view. The cover, the transport buttons, Shuffle /
+//! Repeat, the tabs and the playlist picker stay where they are at the
+//! left; the caption group, the volume group, the Lyrics toggle, the scroll
+//! bar, the status text and the size grip stay on the right gutter; the
+//! empty states stay centred. Resizing only re-places widgets
+//! ([`MainWin::place`]) and repaints.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -39,6 +50,7 @@ use wp_ui::window::{
 use super::draw::{self, Frame};
 use super::list::{List, ListOut};
 use super::lyrics::{Content, LyricsView};
+use super::metrics;
 use super::model::*;
 use super::popup::{Anchor, Kind, PopupReq};
 use super::screens::{Demo, Do, Owner, Shared, Snap};
@@ -123,8 +135,12 @@ pub(super) struct MainWin {
     seek_drag: Option<f64>,
     /// Last whole second shown in the LCD.
     shown_secs: i64,
-    /// Current height (DIPs).
+    /// Current client size (DIPs).
+    w: f32,
     h: f32,
+    /// Left edge of the search box (mockup x): after the picker, after the
+    /// album page's Back button, or on the gutter.
+    search_l: f32,
     /// What the slim lyric line shows (lyrics identity, line, sung step),
     /// so a tick that changes nothing allocates nothing.
     lline_key: Option<(usize, usize, u32)>,
@@ -229,7 +245,9 @@ impl MainWin {
             edit: None,
             seek_drag: None,
             shown_secs: -1,
-            h: 640.0,
+            w: metrics::MIN_W,
+            h: metrics::DEFAULT_H,
+            search_l: 131.0,
             lline_key: None,
         }
     }
@@ -593,10 +611,10 @@ impl MainWin {
             } else {
                 8.0
             };
+            self.search_l = l;
             let ph = search_placeholder(s);
             let text = v.search.clone();
             ui.update::<SearchBox, _>(id, |sb| {
-                sb.base.rect = c(l, 221.0, 330.0 - l, 22.0);
                 sb.placeholder = ph;
                 if sb.text != text && !sb.focused_edit {
                     sb.text = text.clone();
@@ -605,11 +623,8 @@ impl MainWin {
             if !toolbar {
                 self.edit = None;
                 ui.update::<SearchBox, _>(id, |sb| sb.focused_edit = false);
-            } else if let Some(ed) = &mut self.edit {
-                let r = ui.get::<SearchBox>(id).map(|s| s.edit_rect());
-                if let Some(r) = r {
-                    ed.set_rect(r, ui.dpi());
-                }
+            } else if let Some(ed) = &self.edit {
+                // `place` below moves it with the search box.
                 if ed.text() != v.search && !text_is_focused(ed.hwnd()) {
                     ed.set_text(&v.search);
                 }
@@ -662,24 +677,80 @@ impl MainWin {
         ui.invalidate();
     }
 
-    /// Moves what follows the window height.
+    /// Width of the seek bar (DIPs): the design's 228 plus the stretch.
+    fn seek_w(&self) -> f32 {
+        228.0 + metrics::stretch(self.w)
+    }
+
+    /// Moves what follows the window size: the right-anchored and the
+    /// stretching widgets for the width, the list, the Lyrics view and the
+    /// bottom strip for the height.
     fn place(&mut self, ui: &mut Ui) {
-        let (_, h) = ui.size();
+        let (w, h) = ui.size();
+        let w = w.max(metrics::MIN_W);
+        self.w = w;
         self.h = h;
         let ids = self.ids;
+        // Extra width over the design, and the right gutter (mockup x 330).
+        let x = metrics::stretch(w);
+        let gutter = 330.0 + x;
+
+        // Right-anchored: caption group, volume group, Lyrics toggle.
+        if let Some(id) = ids.caption {
+            let r = ui.get::<CaptionBar>(id).map(|b| b.base.rect);
+            if let Some(r) = r {
+                ui.set_rect(id, Rect::new(w - 9.0 - r.w(), r.t, w - 9.0, r.b));
+            }
+        }
+        if let Some(id) = ids.speaker {
+            ui.set_rect(id, c(252.0 + x, 139.0, 16.0, 16.0));
+        }
+        if let Some(id) = ids.volume {
+            ui.set_rect(id, c(274.0 + x, 139.0, 56.0, 16.0));
+        }
+        if let Some(id) = ids.lyrics_btn {
+            let lw = ui.get::<Button>(id).map_or(0.0, |b| b.base.rect.w());
+            ui.set_rect(id, c(gutter - lw, 163.0, lw, 24.0));
+        }
+
+        // Stretching: LCD, lyric line, seek bar, search box.
+        if let Some(id) = ids.lcd {
+            ui.update::<Lcd, _>(id, |l| {
+                l.base.rect = c(80.0, 72.0, 250.0 + x, 26.0);
+                l.next_room_max = 102.0 + x;
+            });
+        }
+        if let Some(id) = ids.lline {
+            ui.set_rect(id, c(8.0, 104.0, 322.0 + x, 22.0));
+        }
+        if let Some(id) = ids.seek {
+            ui.set_rect(id, c(8.0, 137.0, 228.0 + x, 20.0));
+        }
+        if let Some(id) = ids.search {
+            let l = self.search_l;
+            ui.set_rect(id, c(l, 221.0, gutter - l, 22.0));
+            if let Some(ed) = &mut self.edit {
+                let r = ui.get::<SearchBox>(id).map(|s| s.edit_rect());
+                if let Some(r) = r {
+                    ed.set_rect(r, ui.dpi());
+                }
+            }
+        }
+
         let bottom = h - 1.0 - 24.0;
         if let Some(id) = ids.list {
-            ui.set_rect(id, Rect::new(1.0, LIST_TOP, 339.0, bottom.max(LIST_TOP)));
+            ui.set_rect(id, Rect::new(1.0, LIST_TOP, w - 1.0, bottom.max(LIST_TOP)));
             ui.update::<List, _>(id, |l| l.update_sb());
         }
         if let Some(id) = ids.lyrics {
             ui.set_rect(
                 id,
-                Rect::new(1.0, LYRICS_TOP, 339.0, bottom.max(LYRICS_TOP)),
+                Rect::new(1.0, LYRICS_TOP, w - 1.0, bottom.max(LYRICS_TOP)),
             );
             ui.update::<LyricsView, _>(id, |l| l.resized());
         }
         // Empty-state and no-lyrics buttons: centred.
+        let cx = (w / 2.0).round();
         for (id, top) in [
             (
                 ids.open_folder,
@@ -692,8 +763,8 @@ impl MainWin {
         ] {
             if let Some(id) = id {
                 ui.update::<Button, _>(id, |b| {
-                    let w = b.preferred_width();
-                    b.base.rect = Rect::xywh((170.0 - w / 2.0).round(), top, w, 28.0);
+                    let bw = b.preferred_width();
+                    b.base.rect = Rect::xywh((cx - bw / 2.0).round(), top, bw, 28.0);
                 });
             }
         }
@@ -828,11 +899,11 @@ impl MainWin {
         let pos = p.position.max(0.0);
         // Next whole second (LCD).
         let mut due = 1.0 - pos.fract();
-        // Next seek-bar step (the knob moves in whole DIPs of 228).
+        // Next seek-bar step (the knob moves in whole DIPs of the bar).
         if p.duration > 0.0 {
             // When a step takes longer than half a second (most songs)
             // the knob moves with the clock, in the same frame.
-            let step = p.duration / 228.0;
+            let step = p.duration / f64::from(self.seek_w());
             if step < 0.5 {
                 let f = (pos / step + 0.5).fract();
                 due = due.min((1.0 - f) * step);
@@ -1027,6 +1098,8 @@ impl MainWin {
 
     fn paint_header(&self, p: &mut Painter, s: &Snap, scale: f32) {
         let t = p.theme;
+        // Title and meta: from the cover to the right gutter.
+        let tw = 250.0 + metrics::stretch(self.w);
         let drop = t.c(C::TextDrop);
         let cov = c(8.0, 34.0, 64.0, 64.0);
         match &s.now {
@@ -1034,7 +1107,7 @@ impl MainWin {
                 draw::cover(p, &self.sh, n.cover, cov, scale, Frame::Raised);
                 p.text_drop(
                     &n.title,
-                    c(80.0, 33.0, 250.0, 18.0),
+                    c(80.0, 33.0, tw, 18.0),
                     &TextStyle::role(Font::HeaderTitle),
                     t.c(C::HeaderTitle),
                     drop,
@@ -1051,7 +1124,7 @@ impl MainWin {
                 if n.artist.is_empty() {
                     rest = rest.trim_start_matches(" · ").to_owned();
                 }
-                let w = draw::text_w(&n.artist, &meta).min(250.0);
+                let w = draw::text_w(&n.artist, &meta).min(tw);
                 p.text_drop(
                     &n.artist,
                     c(80.0, 51.0, w + 1.0, 16.0),
@@ -1061,7 +1134,7 @@ impl MainWin {
                 );
                 p.text_drop(
                     &rest,
-                    c(80.0 + w, 51.0, 250.0 - w, 16.0),
+                    c(80.0 + w, 51.0, tw - w, 16.0),
                     &meta,
                     t.c(C::HeaderMeta),
                     drop,
@@ -1073,7 +1146,7 @@ impl MainWin {
                 skin::cover_inner(p, cov);
                 p.text_drop(
                     tr("Nothing playing", "没有在播放"),
-                    c(80.0, 33.0, 250.0, 18.0),
+                    c(80.0, 33.0, tw, 18.0),
                     &TextStyle::role(Font::HeaderTitle),
                     t.c(C::HeaderTitle),
                     drop,
@@ -1084,7 +1157,7 @@ impl MainWin {
                     } else {
                         tr("Double-click a song to play", "双击歌曲开始播放")
                     },
-                    c(80.0, 51.0, 250.0, 16.0),
+                    c(80.0, 51.0, tw, 16.0),
                     &TextStyle::role(Font::HeaderMeta),
                     t.c(C::HeaderMeta),
                     drop,
@@ -1096,19 +1169,21 @@ impl MainWin {
     fn paint_empty(&self, p: &mut Painter) {
         let t = p.theme;
         let bottom = self.h - 1.0 - 24.0;
-        let r = Rect::new(1.0, LIST_TOP, 339.0, bottom);
+        let r = Rect::new(1.0, LIST_TOP, self.w - 1.0, bottom);
         p.fill_rect(r, t.c(C::ListBg));
+        // A centred column of the design's width (the text wraps as there).
+        let cx = (self.w / 2.0).round();
         let top = LIST_TOP + 58.0;
         icons::draw(
             p,
             Icon::FolderAdd,
-            Rect::xywh(170.0 - 20.0, top, 40.0, 40.0),
+            Rect::xywh(cx - 20.0, top, 40.0, 40.0),
             wp_ui::theme::Rgba::WHITE,
         );
         let y = top + 40.0 + 12.0;
         p.text(
             tr("No music yet", "还没有音乐"),
-            Rect::new(27.0, y, 313.0, y + 18.0),
+            Rect::new(cx - 143.0, y, cx + 143.0, y + 18.0),
             &TextStyle::role(Font::EmptyTitle).center(),
             t.c(C::EmptyTitle),
         );
@@ -1117,7 +1192,7 @@ impl MainWin {
                 "Choose the folder where your music files are. WinPlayer only reads files on this PC.",
                 "选择存放音乐文件的文件夹。WinPlayer 只读取这台电脑上的文件。",
             ),
-            Rect::new(27.0, y + 24.0, 313.0, y + 24.0 + 34.0),
+            Rect::new(cx - 143.0, y + 24.0, cx + 143.0, y + 24.0 + 34.0),
             &TextStyle::role(Font::EmptyText).center().wrapping().top(),
             t.c(C::EmptyText),
         );
@@ -1173,30 +1248,38 @@ impl Handler for MainWin {
     }
 
     fn paint(&mut self, ui: &Ui, p: &mut Painter) {
-        let (_, h) = ui.size();
+        let (w, h) = ui.size();
         let s = self.snap();
         let t = p.theme;
         let v = &s.view;
-        skin::title_bar(p, c(0.0, 0.0, 338.0, 28.0));
+        // The bands span the window inside its border.
+        let bw = w - 2.0;
+        skin::title_bar(p, c(0.0, 0.0, bw, 28.0));
         skin::brand(p, 9.0, 6.0, "WinPlayer");
-        skin::header(p, c(0.0, 28.0, 338.0, 104.0));
+        skin::header(p, c(0.0, 28.0, bw, 104.0));
         self.paint_header(p, &s, ui.scale());
-        skin::play_bar(p, c(0.0, 132.0, 338.0, 62.0));
-        skin::vsep(p, 244.0, 140.0, 156.0);
+        skin::play_bar(p, c(0.0, 132.0, bw, 62.0));
+        // Between the seek bar and the volume group.
+        skin::vsep(p, 244.0 + metrics::stretch(w), 140.0, 156.0);
         skin::vsep(p, 102.0, 165.0, 187.0);
         if v.lyrics {
             // View bar: Back to <tab>.
-            let r = c(0.0, 194.0, 338.0, 30.0);
+            let r = c(0.0, 194.0, bw, 30.0);
             p.fill_rect(r, t.g(wp_ui::theme::G::ViewBar));
             p.hline(r.l, r.r, r.t, t.c(C::Highlight));
             p.hline(r.l, r.r, r.b - 1.0, t.c(C::ToolbarBottom));
         } else {
-            skin::toolbar(p, c(0.0, 218.0, 338.0, 28.0));
+            // The tabs keep their design width at the left; their strip
+            // runs on to the right edge.
+            if bw > 338.0 {
+                skin::tab_strip(p, c(338.0, 194.0, bw - 338.0, 24.0));
+            }
+            skin::toolbar(p, c(0.0, 218.0, bw, 28.0));
             if v.empty_library {
                 self.paint_empty(p);
             }
         }
-        let strip = Rect::new(1.0, h - 1.0 - 24.0, 339.0, h - 1.0);
+        let strip = Rect::new(1.0, h - 1.0 - 24.0, w - 1.0, h - 1.0);
         skin::status_strip(p, strip);
         let right = if v.lyrics {
             match (&s.lyrics, &s.now) {
@@ -1258,7 +1341,11 @@ impl Handler for MainWin {
         match e.kind {
             EventKind::Custom(i) if is(ids.caption) => match i {
                 0 => self.sh.send(Do::FlipTheme),
-                1 => self.toggle_popup(Kind::Settings, PopupReq::Settings, Anchor::settings()),
+                1 => self.toggle_popup(
+                    Kind::Settings,
+                    PopupReq::Settings,
+                    Anchor::settings(self.w - 9.0),
+                ),
                 2 => self.sh.cmd(Command::SetMini(true)),
                 3 => {
                     ui.minimize();
@@ -1365,8 +1452,9 @@ impl Handler for MainWin {
         if let Some(id) = self.ids.seek {
             if p.duration > 0.0 {
                 let v = (p.position / p.duration) as f32;
-                let px_now = ui.get::<SeekBar>(id).map(|s| (s.value * 228.0).round());
-                if px_now != Some((v * 228.0).round()) {
+                let sw = self.seek_w();
+                let px_now = ui.get::<SeekBar>(id).map(|s| (s.value * sw).round());
+                if px_now != Some((v * sw).round()) {
                     ui.update::<SeekBar, _>(id, |s| s.set_value(v));
                 }
             }

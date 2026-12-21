@@ -5,6 +5,8 @@
 //! * [`fake`]: a [`model::ViewModel`] with the mockup's invented content
 //!   (screens demo, screenshots, tests).
 //! * [`text`]: English / Chinese strings and number formats.
+//! * [`metrics`]: the main window's sizes and the arithmetic of its stretch
+//!   layout (the design is 340 wide; a wider window stretches).
 //! * [`Screens`] (Windows only): creates and owns the main window, mini mode
 //!   and every popup, and keeps them in step with the model.
 //!
@@ -14,6 +16,7 @@
 //! inside a window procedure), after which the screens re-read the model.
 
 pub mod fake;
+pub mod metrics;
 pub mod model;
 pub mod text;
 

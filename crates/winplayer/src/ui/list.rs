@@ -24,6 +24,7 @@ use wp_ui::theme::{Font, C};
 use wp_ui::window::{Cx, EventKind, Key, Widget, WidgetBase};
 
 use super::draw::{self, Frame};
+use super::metrics;
 use super::model::*;
 use super::screens::Shared;
 use super::text::{self, tr};
@@ -268,6 +269,11 @@ impl List {
     fn list_rect(&self) -> Rect {
         let r = self.base.rect;
         Rect::new(r.l, r.t, r.r - SCROLL_W, r.b)
+    }
+
+    /// How much wider the rows are than in the design (338 wide list).
+    fn stretch(&self) -> f32 {
+        (self.base.rect.w() - 338.0).max(0.0)
     }
 
     fn sb_rect(&self) -> Rect {
@@ -516,7 +522,7 @@ impl List {
                 let cov = Rect::xywh(r.l + 8.0, (inner.cy() - 11.0).round(), 22.0, 22.0);
                 draw::cover(p, &self.sh, *cover, cov, self.scale, Frame::Flat);
                 let bold = TextStyle::role(Font::GroupTitle);
-                let tw = draw::text_w(title, &bold).min(170.0);
+                let tw = draw::text_w(title, &bold).min(170.0 + self.stretch());
                 let ty = (inner.cy() - 8.0).round();
                 p.text_drop(
                     title,
@@ -690,7 +696,9 @@ impl List {
                 } else {
                     TextStyle::role(Font::Row)
                 };
-                let title_r = if art { r.r - 136.0 } else { r.r - 44.0 };
+                // Songs / History: the artist column, wider in a wider list.
+                let artist_l = r.r - 44.0 - metrics::artist_column(self.stretch());
+                let title_r = if art { artist_l - 8.0 } else { r.r - 44.0 };
                 p.text_drop(
                     title,
                     Rect::new(r.l + 38.0, ty, title_r, ty + 20.0),
@@ -701,7 +709,7 @@ impl List {
                 if art {
                     p.text_drop(
                         artist,
-                        Rect::new(r.r - 128.0, ty, r.r - 44.0, ty + 20.0),
+                        Rect::new(artist_l, ty, r.r - 44.0, ty + 20.0),
                         &TextStyle::role(Font::AlbumMeta),
                         if st.selected {
                             t.c(C::RowSelText2)

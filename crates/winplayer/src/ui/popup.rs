@@ -149,11 +149,12 @@ impl Anchor {
         }
     }
 
-    /// The settings menu: under the caption group, right edge on the gutter.
-    pub fn settings() -> Anchor {
+    /// The settings menu: under the caption group, right edge on the
+    /// gutter (`right`: the caption group's right edge, client DIPs).
+    pub fn settings(right: f32) -> Anchor {
         Anchor {
             right_aligned: true,
-            ..Anchor::at(Owner::Main, 331.0, 21.0)
+            ..Anchor::at(Owner::Main, right, 21.0)
         }
     }
 

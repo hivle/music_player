@@ -4,7 +4,7 @@
 //     screens-demo [--screen playlist|albums|songs|history|lyrics|nolyrics|
 //                            menu|picker|upnext|empty|mini]
 //                  [--theme light|dark|system] [--mode light|dark|system]
-//                  [--pos X,Y] [--height H]
+//                  [--pos X,Y] [--width W] [--height H]
 //                  [--live] [--zh] [--log FILE]
 //
 // --screen puts the window in the state the matching mockup screen shows
@@ -131,6 +131,7 @@ mod demo {
             let (x, y) = p.split_once(',')?;
             Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
         });
+        let width = arg(&args, "--width").and_then(|w| w.parse().ok());
         let height = arg(&args, "--height").and_then(|h| h.parse().ok());
 
         let mut fake = if screen == "empty" {
@@ -159,6 +160,7 @@ mod demo {
         let model: Rc<RefCell<dyn ViewModel>> = Rc::new(RefCell::new(DemoModel { fake }));
         let opts = StartOptions {
             pos,
+            width,
             height,
             show: true,
         };
