@@ -37,11 +37,6 @@ Get `WinPlayer.exe` from the [Releases page](../../releases). It is a single fil
 - **Rust preview (the look in the screenshots):** the newest release named "WinPlayer (Rust preview)".
 - **Classic C++ build (older dark look):** the release marked "Latest".
 
-
-
-- **Rust preview (the look in the screenshots):** the newest release named "WinPlayer (Rust preview)".
-- **Classic C++ build (older dark look):** the release marked "Latest".
-
 Windows may show a "Windows protected your PC" warning because the file is not signed; choose **More info**, then **Run anyway**.
 
 ## Build from source
