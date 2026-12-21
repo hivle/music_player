@@ -1,5 +1,6 @@
 //! Audio output: the [`Output`] trait a platform backend implements (WASAPI
-//! on Windows), and the offline backend used by tests.
+//! on Windows, cpal elsewhere), [`system_output`] to make this platform's
+//! backend, and the offline backend used by tests.
 //!
 //! # Model
 //!
@@ -149,6 +150,29 @@ pub trait Output: Send {
 
     /// Releases the device. The engine stops the stream first.
     fn close(&mut self);
+}
+
+/// This platform's output for the system default device: WASAPI on Windows
+/// (`wasapi::WasapiOutput`), cpal elsewhere (`cpal_out::CpalOutput`: ALSA on
+/// Linux, CoreAudio on macOS). Creating it does nothing; hand it to the
+/// engine, which opens the device on its own thread:
+///
+/// ```no_run
+/// use wp_audio::engine::{AudioEngine, Callbacks, EngineOptions};
+///
+/// let engine = AudioEngine::new(
+///     Callbacks::default(),
+///     EngineOptions::device(wp_audio::output::system_output()),
+/// )
+/// .unwrap();
+/// # drop(engine);
+/// ```
+pub fn system_output() -> Box<dyn Output> {
+    #[cfg(windows)]
+    let output = crate::wasapi::WasapiOutput::new();
+    #[cfg(not(windows))]
+    let output = crate::cpal_out::CpalOutput::new();
+    Box::new(output)
 }
 
 /// Locks a mutex, ignoring poisoning: every value guarded in this crate

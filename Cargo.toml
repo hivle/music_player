@@ -18,6 +18,7 @@ lofty = "0.26"               # audio tags, cover art, embedded lyrics
 symphonia = { version = "0.6", default-features = false }   # audio decoding (features chosen in wp-audio)
 rubato = "5"                 # sample-rate conversion
 rtrb = "0.4"                 # real-time-safe SPSC ring buffer
+cpal = "0.18"                # audio output off Windows (ALSA, CoreAudio)
 windows = "0.101"            # Win32 / WinRT bindings (features chosen per crate)
 
 [workspace.lints.rust]

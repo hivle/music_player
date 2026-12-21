@@ -1,8 +1,9 @@
 //! wp-play: a tiny command-line player for testing the engine with the real
-//! WASAPI output and the Media Foundation fallback decoder.
+//! device output (WASAPI on Windows, with the Media Foundation fallback
+//! decoder; cpal elsewhere).
 //!
 //! ```text
-//! wp-play [--seconds N] [--pause-at S --resume-at S] <files…>
+//! wp-play [--seconds N] [--pause-at S --resume-at S] [--seek-at S --seek-to P] <files…>
 //! ```
 //!
 //! Plays the files one after another, gaplessly. Prints the state and the
@@ -11,47 +12,46 @@
 //! * `--seconds N` stops after N seconds (wall clock) if playback has not
 //!   finished by then.
 //! * `--pause-at S` pauses S seconds after the start; `--resume-at S`
-//!   resumes at S seconds (wall clock, both from the start).
+//!   resumes at S seconds (wall clock, both from the start). `--resume-at`
+//!   alone resumes after a device error paused playback.
+//! * `--seek-at S --seek-to P` seeks to P seconds in the current track, S
+//!   seconds after the start.
 //!
 //! Exit code: 0 when playback finished (or the time limit was reached) with
 //! no failed track and no device error; 1 otherwise; 2 for bad arguments.
 //! Before exiting it prints the CPU time the process used.
 
-#[cfg(not(windows))]
 fn main() {
-    eprintln!("wp-play plays through WASAPI and runs on Windows only");
-    std::process::exit(2);
+    std::process::exit(player::run());
 }
 
-#[cfg(windows)]
-fn main() {
-    std::process::exit(win::run());
-}
-
-#[cfg(windows)]
-mod win {
+mod player {
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use wp_audio::engine::{AudioEngine, Callbacks, EngineEvent, EngineOptions, EngineTrack};
-    use wp_audio::mf;
-    use wp_audio::wasapi::WasapiOutput;
+    use wp_audio::output::system_output;
 
     struct Args {
         seconds: Option<f64>,
         pause_at: Option<f64>,
         resume_at: Option<f64>,
+        seek_at: Option<f64>,
+        seek_to: Option<f64>,
         files: Vec<String>,
     }
 
-    const USAGE: &str = "usage: wp-play [--seconds N] [--pause-at S --resume-at S] <files...>";
+    const USAGE: &str = "usage: wp-play [--seconds N] [--pause-at S --resume-at S] \
+                         [--seek-at S --seek-to P] <files...>";
 
     fn parse_args() -> Result<Args, String> {
         let mut a = Args {
             seconds: None,
             pause_at: None,
             resume_at: None,
+            seek_at: None,
+            seek_to: None,
             files: Vec::new(),
         };
         let mut it = std::env::args_os().skip(1);
@@ -73,6 +73,8 @@ mod win {
                 "--seconds" => a.seconds = Some(number("--seconds")?),
                 "--pause-at" => a.pause_at = Some(number("--pause-at")?),
                 "--resume-at" => a.resume_at = Some(number("--resume-at")?),
+                "--seek-at" => a.seek_at = Some(number("--seek-at")?),
+                "--seek-to" => a.seek_to = Some(number("--seek-to")?),
                 "-h" | "--help" => return Err(String::new()),
                 s if s.starts_with("--") => return Err(format!("unknown option {s}")),
                 _ => a.files.push(arg),
@@ -86,10 +88,14 @@ mod win {
                 return Err("--resume-at must come after --pause-at".to_owned());
             }
         }
+        if a.seek_at.is_some() != a.seek_to.is_some() {
+            return Err("--seek-at and --seek-to go together".to_owned());
+        }
         Ok(a)
     }
 
     /// CPU time (user + kernel) of this process in seconds.
+    #[cfg(windows)]
     fn process_cpu_seconds() -> Option<f64> {
         use windows::Win32::Foundation::FILETIME;
         use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
@@ -108,6 +114,19 @@ mod win {
         Some(t(k) + t(u))
     }
 
+    /// CPU time (user + kernel) of this process in seconds: fields 14 and
+    /// 15 of `/proc/self/stat`, in clock ticks (100 per second on Linux).
+    #[cfg(not(windows))]
+    fn process_cpu_seconds() -> Option<f64> {
+        let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+        // The command name (field 2) may contain spaces; skip past it.
+        let rest = &stat[stat.rfind(')')? + 1..];
+        let mut fields = rest.split_ascii_whitespace().skip(11);
+        let user: u64 = fields.next()?.parse().ok()?;
+        let kernel: u64 = fields.next()?.parse().ok()?;
+        Some((user + kernel) as f64 / 100.0)
+    }
+
     pub fn run() -> i32 {
         let args = match parse_args() {
             Ok(a) => a,
@@ -119,7 +138,8 @@ mod win {
                 return 2;
             }
         };
-        mf::register();
+        #[cfg(windows)]
+        wp_audio::mf::register();
 
         let files = Arc::new(args.files);
         let next_files = Arc::clone(&files);
@@ -136,10 +156,7 @@ mod win {
                 let _ = tx.send((Instant::now(), e));
             },
         );
-        let engine = match AudioEngine::new(
-            callbacks,
-            EngineOptions::device(Box::new(WasapiOutput::new())),
-        ) {
+        let engine = match AudioEngine::new(callbacks, EngineOptions::device(system_output())) {
             Ok(e) => e,
             Err(e) => {
                 eprintln!("wp-play: {e}");
@@ -155,6 +172,7 @@ mod win {
         let at = |s: f64| t0 + Duration::from_secs_f64(s);
         let mut pause_at = args.pause_at.map(at);
         let mut resume_at = args.resume_at.map(at);
+        let mut seek_at = args.seek_at.map(at);
         let limit = args.seconds.map(at);
         let mut next_tick = t0 + Duration::from_secs(1);
         let mut failures = 0u32;
@@ -164,7 +182,7 @@ mod win {
         loop {
             let now = Instant::now();
             let mut deadline = next_tick;
-            for d in [pause_at, resume_at, limit].into_iter().flatten() {
+            for d in [pause_at, resume_at, seek_at, limit].into_iter().flatten() {
                 deadline = deadline.min(d);
             }
             match rx.recv_timeout(deadline.saturating_duration_since(now)) {
@@ -210,6 +228,15 @@ mod win {
                 resume_at = None;
                 println!("[{:7.3}] resume", now.duration_since(t0).as_secs_f64());
                 engine.resume();
+            }
+            if seek_at.is_some_and(|d| now >= d) {
+                seek_at = None;
+                let to = args.seek_to.unwrap_or(0.0);
+                println!(
+                    "[{:7.3}] seek to {to:.3} s",
+                    now.duration_since(t0).as_secs_f64()
+                );
+                engine.seek(to);
             }
             if now >= next_tick {
                 next_tick += Duration::from_secs(1);
