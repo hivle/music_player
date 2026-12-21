@@ -22,125 +22,11 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use crate::geom::{Rect, Xform};
 use crate::gfx::{self, TextStyle};
 use crate::layout;
+use crate::paint_common::stops_key;
 use crate::path::{self, Seg};
-use crate::theme::{Gradient, GradientStop, Rgba, Theme};
+use crate::theme::{GradientStop, Rgba, Theme};
 
-/// How a shape is filled.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Fill {
-    /// One colour.
-    Solid(Rgba),
-    /// A design gradient across the shape's box.
-    Grad(Gradient),
-    /// Two-stop vertical gradient across the box (icon gradients).
-    Pair([Rgba; 2]),
-    /// Hard left/right split at 50 % (the skin T-shirt).
-    SplitH([Rgba; 2]),
-    /// Two-stop gradient from the box's top-left corner to the point at
-    /// (fx, fy) fractions of the box (SVG `x2` / `y2` in bounding-box units).
-    Diag([Rgba; 2], (f32, f32)),
-}
-
-impl From<Rgba> for Fill {
-    fn from(c: Rgba) -> Fill {
-        Fill::Solid(c)
-    }
-}
-
-impl From<Gradient> for Fill {
-    fn from(g: Gradient) -> Fill {
-        Fill::Grad(g)
-    }
-}
-
-impl Fill {
-    /// The same fill, reversed top ↔ bottom ("pressed = face reversed").
-    pub fn reversed(self) -> Fill {
-        match self {
-            Fill::Pair([a, b]) => Fill::Pair([b, a]),
-            Fill::Grad(g) => Fill::Grad(reverse_gradient(g)),
-            other => other,
-        }
-    }
-
-    /// The same fill with every colour moved `k` of the way to white.
-    pub fn brightened(self, k: f32) -> Fill {
-        match self {
-            Fill::Solid(c) => Fill::Solid(c.brighten(k)),
-            Fill::Pair([a, b]) => Fill::Pair([a.brighten(k), b.brighten(k)]),
-            Fill::SplitH([a, b]) => Fill::SplitH([a.brighten(k), b.brighten(k)]),
-            Fill::Grad(g) => Fill::Grad(map_gradient(g, |c| c.brighten(k))),
-            Fill::Diag([a, b], v) => Fill::Diag([a.brighten(k), b.brighten(k)], v),
-        }
-    }
-}
-
-thread_local! {
-    /// Derived gradients (reversed / brightened design gradients) are leaked
-    /// once per distinct gradient; the set is small and fixed by the design.
-    static DERIVED: RefCell<HashMap<u64, &'static [GradientStop]>> = RefCell::new(HashMap::new());
-}
-
-fn derived(key: u64, make: impl FnOnce() -> Vec<GradientStop>) -> &'static [GradientStop] {
-    DERIVED.with(|d| {
-        let mut d = d.borrow_mut();
-        if let Some(s) = d.get(&key) {
-            return *s;
-        }
-        let s: &'static [GradientStop] = Box::leak(make().into_boxed_slice());
-        if d.len() < 512 {
-            d.insert(key, s);
-        }
-        s
-    })
-}
-
-fn stops_key(stops: &[GradientStop], salt: u64) -> u64 {
-    let mut h = 0xcbf29ce484222325u64 ^ salt;
-    for s in stops {
-        for v in [s.offset.to_bits(), s.color.key()] {
-            h ^= v as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
-    }
-    h
-}
-
-fn reverse_gradient(g: Gradient) -> Gradient {
-    let key = stops_key(g.stops, 1);
-    let stops = derived(key, || {
-        g.stops
-            .iter()
-            .rev()
-            .map(|s| GradientStop {
-                offset: 1.0 - s.offset,
-                color: s.color,
-            })
-            .collect()
-    });
-    Gradient {
-        horizontal: g.horizontal,
-        stops,
-    }
-}
-
-fn map_gradient(g: Gradient, f: impl Fn(Rgba) -> Rgba) -> Gradient {
-    let probe = f(Rgba::rgb8(10, 20, 30, 1.0)).key() as u64;
-    let key = stops_key(g.stops, 2 ^ probe << 8);
-    let stops = derived(key, || {
-        g.stops
-            .iter()
-            .map(|s| GradientStop {
-                offset: s.offset,
-                color: f(s.color),
-            })
-            .collect()
-    });
-    Gradient {
-        horizontal: g.horizontal,
-        stops,
-    }
-}
+pub use crate::paint_common::{Fill, Stroke};
 
 fn d2c(c: Rgba) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
@@ -173,7 +59,7 @@ pub struct Canvas {
     frame: u32,
     /// The painter's transform stack, kept here so its capacity is reused
     /// from frame to frame (no allocation per frame).
-    stack: Vec<Matrix3x2>,
+    stack: Vec<Xform>,
     /// The painter's saved clips (target coordinates), reused likewise.
     clip_stack: Vec<Rect>,
 }
@@ -350,15 +236,6 @@ fn polygon_geometry(pts: &'static [(f32, f32)]) -> Option<(ID2D1PathGeometry, Re
     g
 }
 
-/// Stroke shape for paths.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stroke {
-    /// Flat caps, miter joins (SVG default).
-    Plain,
-    /// Round caps and joins.
-    Round,
-}
-
 /// Draws one frame on a render target.
 pub struct Painter<'a> {
     rt: &'a ID2D1RenderTarget,
@@ -366,7 +243,7 @@ pub struct Painter<'a> {
     /// The theme of this frame.
     pub theme: Theme,
     clip: Rect,
-    current: Matrix3x2,
+    current: Xform,
 }
 
 impl<'a> Painter<'a> {
@@ -384,7 +261,7 @@ impl<'a> Painter<'a> {
             canvas,
             theme,
             clip,
-            current: Matrix3x2::identity(),
+            current: Xform::IDENTITY,
         }
     }
 
@@ -393,23 +270,10 @@ impl<'a> Painter<'a> {
         self.rt
     }
 
-    /// The current transform as plain numbers.
-    fn xform(&self) -> Xform {
-        let m = &self.current;
-        Xform {
-            m11: m.m11,
-            m12: m.m12,
-            m21: m.m21,
-            m22: m.m22,
-            dx: m.m31,
-            dy: m.m32,
-        }
-    }
-
     /// The area being drawn (the repainted area within the pushed clips),
     /// in the current coordinates (translation and scale transforms).
     pub fn clip(&self) -> Rect {
-        self.xform().clip_local(&self.clip)
+        self.current.clip_local(&self.clip)
     }
 
     /// True if `r` (current coordinates) needs drawing this frame.
@@ -422,16 +286,25 @@ impl<'a> Painter<'a> {
     /// can be left out: a call costs the same however little of it shows,
     /// and most paint code draws everything on every frame.
     fn off_clip(&self, r: &Rect, pad: f32) -> bool {
-        self.xform().off_clip(&self.clip, r, pad)
+        self.current.off_clip(&self.clip, r, pad)
     }
 
     fn apply_transform(&self) {
+        let m = &self.current;
+        let m = Matrix3x2 {
+            m11: m.m11,
+            m12: m.m12,
+            m21: m.m21,
+            m22: m.m22,
+            m31: m.dx,
+            m32: m.dy,
+        };
         // SAFETY: plain state change on the live target.
-        unsafe { self.rt.SetTransform(&self.current) };
+        unsafe { self.rt.SetTransform(&m) };
     }
 
     /// Prepends a transform (local → current) until [`Painter::restore`].
-    pub fn save_transform(&mut self, local: Matrix3x2) {
+    pub fn save_transform(&mut self, local: Xform) {
         self.canvas.stack.push(self.current);
         self.current = local * self.current;
         self.apply_transform();
@@ -439,7 +312,7 @@ impl<'a> Painter<'a> {
 
     /// Moves the origin until [`Painter::restore`].
     pub fn translate(&mut self, dx: f32, dy: f32) {
-        self.save_transform(Matrix3x2::translation(dx, dy));
+        self.save_transform(Xform::translation(dx, dy));
     }
 
     /// Undoes the last `save_transform` / `translate`.
@@ -458,7 +331,7 @@ impl<'a> Painter<'a> {
         // every Direct2D implementation handles (inverted or disjoint ones
         // are not handled alike), and `visible` sees the narrower area.
         let c = self.clip;
-        let eff = self.xform().narrowed_clip(&c, &r);
+        let eff = self.current.narrowed_clip(&c, &r);
         self.canvas.clip_stack.push(c);
         self.clip = eff;
         let local = self.clip();

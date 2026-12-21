@@ -160,6 +160,76 @@ impl Xform {
         dy: 0.0,
     };
 
+    /// Moves by `(x, y)`.
+    pub const fn translation(x: f32, y: f32) -> Xform {
+        Xform {
+            m11: 1.0,
+            m12: 0.0,
+            m21: 0.0,
+            m22: 1.0,
+            dx: x,
+            dy: y,
+        }
+    }
+
+    /// Scales by `sx` and `sy` about the origin.
+    pub const fn scale(sx: f32, sy: f32) -> Xform {
+        Xform {
+            m11: sx,
+            m12: 0.0,
+            m21: 0.0,
+            m22: sy,
+            dx: 0.0,
+            dy: 0.0,
+        }
+    }
+
+    /// Rotates by `deg` degrees about the origin (positive turns the x
+    /// axis towards the y axis: clockwise on screen).
+    pub fn rotation(deg: f32) -> Xform {
+        Xform::rotation_around(deg, 0.0, 0.0)
+    }
+
+    /// Rotates by `deg` degrees about `(cx, cy)`.
+    pub fn rotation_around(deg: f32, cx: f32, cy: f32) -> Xform {
+        let (sin, cos) = deg.to_radians().sin_cos();
+        Xform {
+            m11: cos,
+            m12: sin,
+            m21: -sin,
+            m22: cos,
+            dx: cx * (1.0 - cos) + cy * sin,
+            dy: cy * (1.0 - cos) - cx * sin,
+        }
+    }
+
+    /// Skews about the origin: x grows by `tan(deg_x)` per y and y by
+    /// `tan(deg_y)` per x (CSS `skew`).
+    pub fn skew(deg_x: f32, deg_y: f32) -> Xform {
+        Xform {
+            m11: 1.0,
+            m12: deg_y.to_radians().tan(),
+            m21: deg_x.to_radians().tan(),
+            m22: 1.0,
+            dx: 0.0,
+            dy: 0.0,
+        }
+    }
+
+    /// This transform followed by `next` (a point goes through `self`
+    /// first). The same as `self * next`.
+    pub fn then(&self, next: &Xform) -> Xform {
+        let (a, b) = (self, next);
+        Xform {
+            m11: a.m11 * b.m11 + a.m12 * b.m21,
+            m12: a.m11 * b.m12 + a.m12 * b.m22,
+            m21: a.m21 * b.m11 + a.m22 * b.m21,
+            m22: a.m21 * b.m12 + a.m22 * b.m22,
+            dx: a.dx * b.m11 + a.dy * b.m21 + b.dx,
+            dy: a.dx * b.m12 + a.dy * b.m22 + b.dy,
+        }
+    }
+
     /// Where a point lands.
     pub fn apply(&self, x: f32, y: f32) -> (f32, f32) {
         (
@@ -225,6 +295,20 @@ impl Xform {
             return Rect::new(c.l, c.t, c.l, c.t);
         }
         eff
+    }
+}
+
+impl Default for Xform {
+    fn default() -> Xform {
+        Xform::IDENTITY
+    }
+}
+
+/// `a * b` is `a` followed by `b` (row vectors), as Direct2D multiplies.
+impl std::ops::Mul for Xform {
+    type Output = Xform;
+    fn mul(self, next: Xform) -> Xform {
+        self.then(&next)
     }
 }
 

@@ -10,9 +10,9 @@
 use std::any::Any;
 use std::rc::Rc;
 
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_SHIFT, VK_UP,
+use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+use wp_ui::keys::{
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_UP,
 };
 
 use wp_ui::geom::Rect;
@@ -428,8 +428,8 @@ impl List {
         // SAFETY: plain keyboard state queries.
         let (ctrl, shift) = unsafe {
             (
-                GetKeyState(VK_CONTROL.0 as i32) < 0,
-                GetKeyState(VK_SHIFT.0 as i32) < 0,
+                GetKeyState(VK_CONTROL as i32) < 0,
+                GetKeyState(VK_SHIFT as i32) < 0,
             )
         };
         let n = self.data.rows.len();
@@ -1003,22 +1003,22 @@ impl Widget for List {
         }
         let cur = self.focus_row;
         let page_rows = (self.base.rect.h() / ROW).floor().max(1.0) as i32;
-        let next = if k.vk == VK_DOWN.0 {
+        let next = if k.vk == VK_DOWN {
             match cur {
                 None => (0..n).find(|&i| self.selectable(i)),
                 Some(c) => self.step(c, 1).or(Some(c)),
             }
-        } else if k.vk == VK_UP.0 {
+        } else if k.vk == VK_UP {
             match cur {
                 None => (0..n).find(|&i| self.selectable(i)),
                 Some(c) => self.step(c, -1).or(Some(c)),
             }
-        } else if k.vk == VK_HOME.0 {
+        } else if k.vk == VK_HOME {
             (0..n).find(|&i| self.selectable(i))
-        } else if k.vk == VK_END.0 {
+        } else if k.vk == VK_END {
             (0..n).rev().find(|&i| self.selectable(i))
-        } else if k.vk == VK_NEXT.0 || k.vk == VK_PRIOR.0 {
-            let dir = if k.vk == VK_NEXT.0 { 1 } else { -1 };
+        } else if k.vk == VK_NEXT || k.vk == VK_PRIOR {
+            let dir = if k.vk == VK_NEXT { 1 } else { -1 };
             let mut c = cur.unwrap_or(0);
             for _ in 0..page_rows {
                 match self.step(c, dir) {
@@ -1027,7 +1027,7 @@ impl Widget for List {
                 }
             }
             Some(c)
-        } else if k.vk == VK_RETURN.0 {
+        } else if k.vk == VK_RETURN {
             let rows = self.focus_or_selection();
             if rows.rows.is_empty() {
                 return false;
@@ -1039,7 +1039,7 @@ impl Widget for List {
             }
             cx.emit(EventKind::Custom(0));
             return true;
-        } else if k.vk == VK_DELETE.0 {
+        } else if k.vk == VK_DELETE {
             let rows = self.focus_or_selection();
             if rows.rows.is_empty() {
                 return false;

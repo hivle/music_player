@@ -21,9 +21,9 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 
-fn key(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> Key {
+fn key(vk: u16) -> Key {
     Key {
-        vk: vk.0,
+        vk,
         ctrl: false,
         shift: false,
         alt: false,

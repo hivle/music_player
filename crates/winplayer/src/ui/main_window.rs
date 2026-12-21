@@ -24,10 +24,7 @@ use std::any::Any;
 use std::rc::Rc;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, VK_BACK, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE,
-    VK_TAB, VK_UP,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::{
     DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, SetWindowSubclass, HDROP,
 };
@@ -35,6 +32,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetParent, PostMessageW, SendMessageW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_COMMAND,
     WM_CTLCOLOREDIT, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN, WM_NCRBUTTONDOWN,
     WM_NCRBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
+};
+use wp_ui::keys::{
+    VK_BACK, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
 
 use wp_ui::edit::NativeEdit;
@@ -1310,7 +1310,7 @@ extern "system" fn edit_proc(
     unsafe {
         if msg == WM_KEYDOWN {
             let vk = wp.0 as u16;
-            if vk == VK_ESCAPE.0 || vk == VK_RETURN.0 || vk == VK_DOWN.0 || vk == VK_TAB.0 {
+            if vk == VK_ESCAPE || vk == VK_RETURN || vk == VK_DOWN || vk == VK_TAB {
                 if let Ok(parent) = GetParent(hwnd) {
                     let _ = PostMessageW(Some(parent), WM_EDIT_KEY, WPARAM(vk as usize), LPARAM(0));
                 }
@@ -1596,7 +1596,7 @@ impl Handler for MainWin {
             if self.sh.popup_key(k) {
                 return true;
             }
-            if k.vk == VK_ESCAPE.0 {
+            if k.vk == VK_ESCAPE {
                 self.sh.close_popups(0, false);
                 return true;
             }
@@ -1614,26 +1614,26 @@ impl Handler for MainWin {
         if k.ctrl || k.alt {
             return false;
         }
-        if k.vk == VK_SPACE.0 {
+        if k.vk == VK_SPACE {
             self.sh.cmd(Command::PlayPause);
-        } else if k.vk == VK_LEFT.0 {
+        } else if k.vk == VK_LEFT {
             self.sh.cmd(Command::SeekBy(-5.0));
-        } else if k.vk == VK_RIGHT.0 {
+        } else if k.vk == VK_RIGHT {
             self.sh.cmd(Command::SeekBy(5.0));
-        } else if k.vk == VK_UP.0 {
+        } else if k.vk == VK_UP {
             self.sh.cmd(Command::VolumeBy(0.05));
-        } else if k.vk == VK_DOWN.0 {
+        } else if k.vk == VK_DOWN {
             self.sh.cmd(Command::VolumeBy(-0.05));
-        } else if k.vk == VK_RETURN.0 && !v.lyrics {
+        } else if k.vk == VK_RETURN && !v.lyrics {
             let rows = self.list_mut(ui, |l| l.focus_or_selection());
             if let Some(r) = rows.filter(|r| !r.rows.is_empty()) {
                 self.sh.cmd(Command::Play(r));
             }
-        } else if k.vk == VK_DELETE.0 && !v.lyrics {
+        } else if k.vk == VK_DELETE && !v.lyrics {
             if let Some(r) = self.list_mut(ui, |l| l.selection()) {
                 self.delete_rows(r);
             }
-        } else if k.vk == VK_ESCAPE.0 {
+        } else if k.vk == VK_ESCAPE {
             if v.lyrics {
                 self.sh.cmd(Command::SetLyrics(false));
             } else if !v.search.is_empty() {
@@ -1644,7 +1644,7 @@ impl Handler for MainWin {
             } else if v.album.is_some() {
                 self.sh.cmd(Command::CloseAlbum);
             }
-        } else if k.vk == VK_BACK.0 && v.album.is_some() && !v.lyrics {
+        } else if k.vk == VK_BACK && v.album.is_some() && !v.lyrics {
             self.sh.cmd(Command::CloseAlbum);
         } else {
             return false;
@@ -1699,14 +1699,14 @@ impl Handler for MainWin {
             }
             WM_EDIT_KEY => {
                 let vk = wp.0 as u16;
-                if vk == VK_ESCAPE.0 {
+                if vk == VK_ESCAPE {
                     if let Some(ed) = &self.edit {
                         ed.set_text("");
                     }
                     self.sh.cmd(Command::Search(String::new()));
                     self.drop_edit(ui);
                     self.focus_list(ui);
-                } else if vk == VK_RETURN.0 {
+                } else if vk == VK_RETURN {
                     // Play the first song shown.
                     let first = self.snap().list.rows.iter().position(|r| !r.is_header());
                     let id = self.snap().list.id;

@@ -343,11 +343,11 @@ fn app_data_dir_candidates() {
         ("HOME", "/h"),
     ]);
     assert_eq!(
-        data_dir_candidate(&env, P, no_exe).as_deref(),
+        data_dir_candidate(&env, P, false, no_exe).as_deref(),
         Some("/d/数据")
     );
     assert_eq!(
-        data_dir_candidate(&env, W, no_exe).as_deref(),
+        data_dir_candidate(&env, W, false, no_exe).as_deref(),
         Some("/d/数据")
     );
 
@@ -356,31 +356,76 @@ fn app_data_dir_candidates() {
         ("APPDATA", "C:\\Users\\u\\AppData\\Roaming"),
     ]);
     assert_eq!(
-        data_dir_candidate(&env, W, no_exe).as_deref(),
+        data_dir_candidate(&env, W, false, no_exe).as_deref(),
         Some("C:\\Users\\u\\AppData\\Roaming\\WinPlayer")
     );
     let env = fake_env(&[]);
     assert_eq!(
-        data_dir_candidate(&env, W, exe).as_deref(),
+        data_dir_candidate(&env, W, false, exe).as_deref(),
         Some("C:\\Apps\\WinPlayer\\WinPlayerData")
     );
-    assert_eq!(data_dir_candidate(&env, W, no_exe), None);
+    assert_eq!(data_dir_candidate(&env, W, false, no_exe), None);
 
     let env = fake_env(&[("XDG_CONFIG_HOME", "/x/cfg"), ("HOME", "/h")]);
     assert_eq!(
-        data_dir_candidate(&env, P, no_exe).as_deref(),
+        data_dir_candidate(&env, P, false, no_exe).as_deref(),
         Some("/x/cfg/winplayer")
     );
     // A relative XDG_CONFIG_HOME is ignored, as the spec says.
     let env = fake_env(&[("XDG_CONFIG_HOME", "cfg"), ("HOME", "/h")]);
     assert_eq!(
-        data_dir_candidate(&env, P, no_exe).as_deref(),
+        data_dir_candidate(&env, P, false, no_exe).as_deref(),
         Some("/h/.config/winplayer")
     );
     let env = fake_env(&[]);
-    assert!(data_dir_candidate(&env, P, no_exe)
+    assert!(data_dir_candidate(&env, P, false, no_exe)
         .unwrap()
         .ends_with("winplayer"));
+}
+
+#[test]
+fn app_data_dir_on_macos() {
+    let no_exe = || None;
+    let mac = |vars: &[(&str, &str)]| data_dir_candidate(fake_env(vars), P, true, no_exe);
+    assert_eq!(
+        mac(&[("HOME", "/Users/u")]).as_deref(),
+        Some("/Users/u/Library/Application Support/WinPlayer")
+    );
+    assert_eq!(
+        mac(&[("HOME", "/Users/名字/")]).as_deref(),
+        Some("/Users/名字/Library/Application Support/WinPlayer")
+    );
+    // XDG_CONFIG_HOME and APPDATA are not Mac things.
+    assert_eq!(
+        mac(&[
+            ("XDG_CONFIG_HOME", "/x/cfg"),
+            ("APPDATA", "C:\\R"),
+            ("HOME", "/Users/u")
+        ])
+        .as_deref(),
+        Some("/Users/u/Library/Application Support/WinPlayer")
+    );
+    // WP_DATA_DIR still overrides everything; an empty one does not.
+    assert_eq!(
+        mac(&[("WP_DATA_DIR", "/d/数据"), ("HOME", "/Users/u")]).as_deref(),
+        Some("/d/数据")
+    );
+    assert_eq!(
+        mac(&[("WP_DATA_DIR", ""), ("HOME", "/Users/u")]).as_deref(),
+        Some("/Users/u/Library/Application Support/WinPlayer")
+    );
+    // No home (a bare launchd job): the temporary directory, never
+    // `.config` and never the XDG directory.
+    for vars in [&[][..], &[("HOME", "")], &[("XDG_CONFIG_HOME", "/x/cfg")]] {
+        let d = mac(vars).unwrap();
+        assert!(d.ends_with("winplayer"), "{d}");
+        assert!(!d.contains(".config") && !d.starts_with("/x/cfg"), "{d}");
+    }
+    // Linux is unchanged by the same variables.
+    assert_eq!(
+        data_dir_candidate(fake_env(&[("HOME", "/Users/u")]), P, false, no_exe).as_deref(),
+        Some("/Users/u/.config/winplayer")
+    );
 }
 
 #[cfg(unix)]
@@ -393,7 +438,7 @@ fn app_data_dir_ignores_non_unicode_variables() {
         _ => None,
     };
     assert_eq!(
-        data_dir_candidate(env, P, || None).as_deref(),
+        data_dir_candidate(env, P, false, || None).as_deref(),
         Some("/h/.config/winplayer")
     );
 }

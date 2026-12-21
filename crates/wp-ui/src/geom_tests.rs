@@ -592,3 +592,185 @@ fn pushed_clips_only_narrow() {
         }
     }
 }
+
+fn parts(m: &Xform) -> [f32; 6] {
+    [m.m11, m.m12, m.m21, m.m22, m.dx, m.dy]
+}
+
+fn near(m: &Xform, want: [f32; 6]) {
+    for (got, want) in parts(m).iter().zip(want) {
+        assert!((got - want).abs() < 1e-5, "{m:?} != {want:?}");
+    }
+}
+
+#[test]
+fn xform_constructors_give_the_known_matrices() {
+    assert_eq!(Xform::default(), Xform::IDENTITY);
+    assert_eq!(
+        parts(&Xform::translation(3.0, -4.0)),
+        [1.0, 0.0, 0.0, 1.0, 3.0, -4.0]
+    );
+    assert_eq!(
+        parts(&Xform::scale(2.0, 0.5)),
+        [2.0, 0.0, 0.0, 0.5, 0.0, 0.0]
+    );
+    assert_eq!(parts(&Xform::rotation(0.0)), parts(&Xform::IDENTITY));
+    // 90° takes +x to +y (clockwise on a y-down screen).
+    near(&Xform::rotation(90.0), [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]);
+    near(&Xform::rotation(180.0), [-1.0, 0.0, 0.0, -1.0, 0.0, 0.0]);
+    let h = 0.5f32.sqrt();
+    near(&Xform::rotation(45.0), [h, h, -h, h, 0.0, 0.0]);
+    near(
+        &Xform::rotation(-30.0),
+        [0.8660254, -0.5, 0.5, 0.8660254, 0.0, 0.0],
+    );
+    assert_eq!(
+        parts(&Xform::skew(0.0, 0.0)),
+        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    );
+    near(&Xform::skew(45.0, 0.0), [1.0, 0.0, 1.0, 1.0, 0.0, 0.0]);
+    near(&Xform::skew(0.0, 45.0), [1.0, 1.0, 0.0, 1.0, 0.0, 0.0]);
+    near(
+        &Xform::skew(-5.0, 0.0),
+        [1.0, 0.0, -0.08748866, 1.0, 0.0, 0.0],
+    );
+}
+
+#[test]
+fn xform_points_land_where_the_constructor_says() {
+    let close = |(x, y): (f32, f32), (wx, wy): (f32, f32)| {
+        assert!(
+            (x - wx).abs() < 1e-4 && (y - wy).abs() < 1e-4,
+            "({x}, {y}) != ({wx}, {wy})"
+        );
+    };
+    close(Xform::translation(3.0, -4.0).apply(1.0, 1.0), (4.0, -3.0));
+    close(Xform::scale(2.0, 3.0).apply(5.0, 7.0), (10.0, 21.0));
+    close(Xform::rotation(90.0).apply(1.0, 0.0), (0.0, 1.0));
+    close(Xform::rotation(90.0).apply(0.0, 1.0), (-1.0, 0.0));
+    // The centre of a rotation stays put; other points turn around it.
+    let r = Xform::rotation_around(90.0, 10.0, 20.0);
+    close(r.apply(10.0, 20.0), (10.0, 20.0));
+    close(r.apply(11.0, 20.0), (10.0, 21.0));
+    near(&r, [0.0, 1.0, -1.0, 0.0, 30.0, 10.0]);
+    close(
+        Xform::rotation_around(-20.0, 3.4, 9.5).apply(3.4, 9.5),
+        (3.4, 9.5),
+    );
+    // skew x: x moves by tan(angle) per unit of y; y is unchanged.
+    close(Xform::skew(45.0, 0.0).apply(2.0, 3.0), (5.0, 3.0));
+    close(Xform::skew(0.0, 45.0).apply(2.0, 3.0), (2.0, 5.0));
+}
+
+#[test]
+fn xform_multiply_applies_left_then_right() {
+    let a = Xform::scale(2.0, 3.0);
+    let b = Xform::translation(10.0, 20.0);
+    // Scale first, then move …
+    assert_eq!(parts(&(a * b)), [2.0, 0.0, 0.0, 3.0, 10.0, 20.0]);
+    assert_eq!((a * b).apply(1.0, 1.0), (12.0, 23.0));
+    // … is not move first, then scale.
+    assert_eq!(parts(&(b * a)), [2.0, 0.0, 0.0, 3.0, 20.0, 60.0]);
+    assert_eq!((b * a).apply(1.0, 1.0), (22.0, 63.0));
+    assert_eq!(a.then(&b), a * b);
+    assert_eq!(a * Xform::IDENTITY, a);
+    assert_eq!(Xform::IDENTITY * a, a);
+    // A full 2×3 product, worked by hand.
+    let m = Xform {
+        m11: 1.0,
+        m12: 2.0,
+        m21: 3.0,
+        m22: 4.0,
+        dx: 5.0,
+        dy: 6.0,
+    };
+    let n = Xform {
+        m11: 7.0,
+        m12: 8.0,
+        m21: 9.0,
+        m22: 10.0,
+        dx: 11.0,
+        dy: 12.0,
+    };
+    assert_eq!(parts(&(m * n)), [25.0, 28.0, 57.0, 64.0, 100.0, 112.0]);
+    // Associative, and the product maps like the two steps in turn.
+    let mut g = Rng::new(7);
+    for _ in 0..500 {
+        let (a, b, c) = (any_xform(&mut g), any_xform(&mut g), any_xform(&mut g));
+        let (x, y) = (g.range(-50.0, 50.0), g.range(-50.0, 50.0));
+        let (sx, sy) = a.apply(x, y);
+        let step = b.apply(sx, sy);
+        let once = (a * b).apply(x, y);
+        let tol = 1e-3 * (1.0 + step.0.abs().max(step.1.abs()));
+        assert!((once.0 - step.0).abs() <= tol && (once.1 - step.1).abs() <= tol);
+        let (l, r) = ((a * b) * c, a * (b * c));
+        for (p, q) in parts(&l).iter().zip(parts(&r)) {
+            assert!((p - q).abs() <= 1e-2 * (1.0 + q.abs()), "{l:?} {r:?}");
+        }
+    }
+}
+
+/// The constructors must give Direct2D's numbers bit for bit: the Windows
+/// painter used `Matrix3x2` before, and a last-bit change moves pixels.
+#[cfg(windows)]
+#[test]
+fn xform_matches_matrix3x2_bit_for_bit() {
+    use windows::Foundation::Numerics::{Matrix3x2, Vector2};
+    let bits = |m: &Xform| parts(m).map(f32::to_bits);
+    let mbits = |m: &Matrix3x2| [m.m11, m.m12, m.m21, m.m22, m.m31, m.m32].map(f32::to_bits);
+    let mut g = Rng::new(11);
+    for i in 0..2000 {
+        let (a, b) = (g.range(-400.0, 400.0), g.range(-400.0, 400.0));
+        let (c, d) = (g.range(-9.0, 9.0), g.range(-9.0, 9.0));
+        let deg = if i < 8 {
+            i as f32 * 45.0
+        } else {
+            g.range(-360.0, 360.0)
+        };
+        let pairs = [
+            (Xform::translation(a, b), Matrix3x2::translation(a, b)),
+            (Xform::scale(c, d), Matrix3x2::scale(c, d)),
+            (Xform::rotation(deg), Matrix3x2::rotation(deg)),
+            (
+                Xform::rotation_around(deg, a, b),
+                Matrix3x2::rotation_around(deg, Vector2 { x: a, y: b }),
+            ),
+            // `Matrix3x2::skew` has -0.0 as its translation; the painter's
+            // callers wrote the matrix out with 0.0, as `Xform::skew` does.
+            (
+                Xform::skew(c * 9.0, d * 9.0),
+                Matrix3x2 {
+                    m31: 0.0,
+                    m32: 0.0,
+                    ..Matrix3x2::skew(c * 9.0, d * 9.0)
+                },
+            ),
+        ];
+        for (x, m) in &pairs {
+            assert_eq!(bits(x), mbits(m), "{x:?} {m:?}");
+        }
+        for (x, m) in &pairs {
+            for (y, n) in &pairs {
+                assert_eq!(bits(&(*x * *y)), mbits(&(*m * *n)));
+            }
+        }
+        // The chains the app builds.
+        assert_eq!(
+            bits(
+                &(Xform::translation(1.2, 0.0)
+                    * Xform::skew(-5.0, 0.0)
+                    * Xform::scale(c, c)
+                    * Xform::translation(a, b))
+            ),
+            mbits(
+                &(Matrix3x2::translation(1.2, 0.0)
+                    * Matrix3x2 {
+                        m21: (-5.0f32).to_radians().tan(),
+                        ..Matrix3x2::identity()
+                    }
+                    * Matrix3x2::scale(c, c)
+                    * Matrix3x2::translation(a, b))
+            )
+        );
+    }
+}

@@ -13,6 +13,10 @@
 //! * [`dialogs`]: file / folder dialogs, message boxes, Show in Explorer;
 //! * [`icon`]: window and tray icons from the embedded `app.ico`.
 //!
+//! Off Windows, [`unix`] answers what the app asks the system at start-up
+//! (Music folder, language, legacy code page), gives [`local_time`] its time
+//! zone and shows a file in the file manager.
+//!
 //! The controller's sink window (`crate::app::win`) owns the tray, SMTC and
 //! hotkeys and routes their messages to the [`App`](crate::app::App). The
 //! pieces that do not touch Win32 (tooltip text, the forwarding payload,
@@ -28,12 +32,20 @@ pub mod dialogs;
 pub mod icon;
 #[cfg(windows)]
 pub mod instance;
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(windows)]
 pub mod smtc;
 #[cfg(windows)]
 pub mod tray;
+#[cfg(unix)]
+pub mod unix;
 #[cfg(windows)]
 pub mod wheel;
+
+// Linux and macOS: the same three questions, answered from the environment.
+#[cfg(unix)]
+pub use unix::{init_text_encoding, music_folder, system_language_is_chinese};
 
 /// Media-key mapping (portable part; hotkeys are registered by the sink).
 pub mod media_keys {
@@ -234,12 +246,18 @@ pub fn civil_time(unix: i64, offset_seconds: i64) -> LocalTime {
     }
 }
 
-/// Unix seconds in the local time zone (Windows: the current zone rules for
-/// that date; elsewhere UTC).
+/// Unix seconds in the local time zone, by the zone's rules for that date
+/// (UTC if the system cannot say).
 pub fn local_time(unix: i64) -> LocalTime {
     #[cfg(windows)]
     {
         if let Some(off) = win_tz_offset(unix) {
+            return civil_time(unix, off);
+        }
+    }
+    #[cfg(unix)]
+    {
+        if let Some(off) = unix::tz_offset(unix) {
             return civil_time(unix, off);
         }
     }
@@ -723,12 +741,10 @@ mod tests {
             civil_time(midnight, off).day_number()
         );
         // local_time is a calendar date for the same instant: within a day
-        // of UTC wherever the test runs, and exactly UTC off Windows.
+        // of UTC wherever the test runs (the zones themselves are tested in
+        // `unix::tests`).
         let l = local_time(t);
         assert!((l.day_number() - utc.day_number()).abs() <= 1);
-        if !cfg!(windows) {
-            assert_eq!(l, utc);
-        }
         // Far-away times do not panic.
         for t in [
             i64::MIN / 4,

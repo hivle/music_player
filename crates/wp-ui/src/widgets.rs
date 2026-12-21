@@ -19,7 +19,7 @@ use crate::skin::{self, CapKind, RowState, SbPart, State};
 use crate::theme::{Font, Rgba, C};
 use crate::window::{Cx, EventKind, Key, TipPlace, Widget, WidgetBase};
 
-use windows::Win32::UI::Input::KeyboardAndMouse::{
+use crate::keys::{
     VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 
@@ -45,7 +45,7 @@ fn state_of(b: &WidgetBase) -> State {
 }
 
 fn activate_key(k: Key) -> bool {
-    !k.ctrl && !k.alt && (k.vk == VK_SPACE.0 || k.vk == VK_RETURN.0)
+    !k.ctrl && !k.alt && (k.vk == VK_SPACE || k.vk == VK_RETURN)
 }
 
 // ---------------------------------------------------------------------------
@@ -534,9 +534,9 @@ impl Widget for Slider {
     }
 
     fn key(&mut self, cx: &mut Cx, k: Key) -> bool {
-        let d = if k.vk == VK_LEFT.0 || k.vk == VK_DOWN.0 {
+        let d = if k.vk == VK_LEFT || k.vk == VK_DOWN {
             -self.step
-        } else if k.vk == VK_RIGHT.0 || k.vk == VK_UP.0 {
+        } else if k.vk == VK_RIGHT || k.vk == VK_UP {
             self.step
         } else {
             return false;
@@ -712,9 +712,9 @@ impl Widget for SeekBar {
             return false;
         }
         let step = 5.0 / self.duration as f32;
-        let d = if k.vk == VK_LEFT.0 {
+        let d = if k.vk == VK_LEFT {
             -step
-        } else if k.vk == VK_RIGHT.0 {
+        } else if k.vk == VK_RIGHT {
             step
         } else {
             return false;
@@ -839,9 +839,9 @@ impl Widget for Tabs {
         if n == 0 {
             return false;
         }
-        let i = if k.vk == VK_LEFT.0 {
+        let i = if k.vk == VK_LEFT {
             (self.selected + n - 1) % n
-        } else if k.vk == VK_RIGHT.0 {
+        } else if k.vk == VK_RIGHT {
             (self.selected + 1) % n
         } else {
             return false;
@@ -1459,20 +1459,20 @@ impl Widget for ListView {
         }
         let cur = self.focus_row.or(self.selected);
         let page_rows = (self.base.rect.h() / 22.0).floor().max(1.0) as i32;
-        let next = if k.vk == VK_DOWN.0 {
+        let next = if k.vk == VK_DOWN {
             // Nothing current: the first row that can be selected.
             cur.map_or_else(
                 || (0..n).find(|&i| self.model.selectable(i)),
                 |c| self.step(c, 1),
             )
-        } else if k.vk == VK_UP.0 {
+        } else if k.vk == VK_UP {
             cur.and_then(|c| self.step(c, -1))
-        } else if k.vk == VK_HOME.0 {
+        } else if k.vk == VK_HOME {
             (0..n).find(|&i| self.model.selectable(i))
-        } else if k.vk == VK_END.0 {
+        } else if k.vk == VK_END {
             (0..n).rev().find(|&i| self.model.selectable(i))
-        } else if k.vk == VK_NEXT.0 || k.vk == VK_PRIOR.0 {
-            let dir = if k.vk == VK_NEXT.0 { 1 } else { -1 };
+        } else if k.vk == VK_NEXT || k.vk == VK_PRIOR {
+            let dir = if k.vk == VK_NEXT { 1 } else { -1 };
             let mut c = cur.unwrap_or(0);
             for _ in 0..page_rows {
                 match self.step(c, dir) {
@@ -1482,7 +1482,7 @@ impl Widget for ListView {
             }
             // (Nothing current and nothing selectable: row 0 is not it.)
             Some(c).filter(|&c| self.model.selectable(c))
-        } else if k.vk == VK_RETURN.0 {
+        } else if k.vk == VK_RETURN {
             if let Some(c) = cur {
                 cx.emit(EventKind::RowActivated(c));
             }
@@ -2048,7 +2048,7 @@ impl Widget for Combo {
     }
 
     fn key(&mut self, cx: &mut Cx, k: Key) -> bool {
-        if activate_key(k) || (k.alt && k.vk == VK_DOWN.0) {
+        if activate_key(k) || (k.alt && k.vk == VK_DOWN) {
             cx.emit(EventKind::Clicked);
             return true;
         }

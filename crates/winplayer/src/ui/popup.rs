@@ -11,14 +11,13 @@
 use std::rc::Rc;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetParent, GetWindowRect, PostMessageW, SendMessageW, MA_NOACTIVATE, WA_INACTIVE, WM_ACTIVATE,
     WM_APP, WM_CHAR, WM_CTLCOLOREDIT, WM_KEYDOWN, WM_MOUSEACTIVATE, WM_RBUTTONUP,
 };
+use wp_ui::keys::{VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP};
 
 use wp_ui::edit::NativeEdit;
 use wp_ui::geom::Rect;
@@ -941,15 +940,15 @@ impl PopupWin {
     /// A key forwarded by the owner window. True if used.
     pub fn key(&mut self, ui: &mut Ui, k: Key) -> bool {
         let n = self.count();
-        if k.vk == VK_ESCAPE.0 {
+        if k.vk == VK_ESCAPE {
             self.sh.send(Do::Close(self.level));
             return true;
         }
-        if k.vk == VK_DOWN.0 || k.vk == VK_UP.0 {
+        if k.vk == VK_DOWN || k.vk == VK_UP {
             if n == 0 {
                 return true;
             }
-            let dir: i64 = if k.vk == VK_DOWN.0 { 1 } else { -1 };
+            let dir: i64 = if k.vk == VK_DOWN { 1 } else { -1 };
             let mut i = self
                 .hover
                 .map_or(if dir > 0 { -1 } else { n as i64 }, |h| h as i64);
@@ -967,20 +966,20 @@ impl PopupWin {
             ui.invalidate();
             return true;
         }
-        if k.vk == VK_RETURN.0 || (k.vk == VK_RIGHT.0 && matches!(self.body, Body::Menu { .. })) {
+        if k.vk == VK_RETURN || (k.vk == VK_RIGHT && matches!(self.body, Body::Menu { .. })) {
             if let Some(i) = self.hover {
                 let is_sub = self.entry(i).is_some_and(|e| matches!(e.act, Act::Sub(_)));
-                if k.vk == VK_RETURN.0 || is_sub {
+                if k.vk == VK_RETURN || is_sub {
                     self.activate(ui, i);
                 }
             }
             return true;
         }
-        if k.vk == VK_LEFT.0 && self.level > 0 {
+        if k.vk == VK_LEFT && self.level > 0 {
             self.sh.send(Do::Close(self.level));
             return true;
         }
-        if k.vk == VK_DELETE.0 {
+        if k.vk == VK_DELETE {
             if let (Body::UpNext(_), Some(i)) = (&self.body, self.hover) {
                 self.sh.cmd(Command::UpNextRemove(i));
                 return true;
@@ -1303,7 +1302,7 @@ extern "system" fn prompt_edit_proc(
 ) -> LRESULT {
     // SAFETY: forwards to our parent / the default subclass procedure.
     unsafe {
-        if msg == WM_KEYDOWN && (wp.0 as u16 == VK_RETURN.0 || wp.0 as u16 == VK_ESCAPE.0) {
+        if msg == WM_KEYDOWN && (wp.0 as u16 == VK_RETURN || wp.0 as u16 == VK_ESCAPE) {
             if let Ok(parent) = GetParent(hwnd) {
                 let _ = PostMessageW(Some(parent), WM_PROMPT_KEY, wp, LPARAM(0));
             }
@@ -1541,7 +1540,7 @@ impl Handler for PopupWin {
                 Some(LRESULT(0))
             }
             WM_PROMPT_KEY => {
-                self.commit(wp.0 as u16 == VK_RETURN.0);
+                self.commit(wp.0 as u16 == VK_RETURN);
                 Some(LRESULT(0))
             }
             WM_CTLCOLOREDIT => {
@@ -1554,8 +1553,8 @@ impl Handler for PopupWin {
 
     fn key(&mut self, ui: &mut Ui, k: Key) -> bool {
         if matches!(self.body, Body::Prompt(_)) {
-            if k.vk == VK_RETURN.0 || k.vk == VK_ESCAPE.0 {
-                self.commit(k.vk == VK_RETURN.0);
+            if k.vk == VK_RETURN || k.vk == VK_ESCAPE {
+                self.commit(k.vk == VK_RETURN);
                 return true;
             }
             return false;

@@ -53,9 +53,7 @@ const CHECK: &str = "M3.5 8.5 L6.5 11.5 L12.5 4.5";
 
 /// A check mark in a 16 × 16 box (menu gutter).
 pub(super) fn check(p: &mut Painter, r: Rect, color: Rgba) {
-    p.save_transform(windows::Foundation::Numerics::Matrix3x2::translation(
-        r.l, r.t,
-    ));
+    p.translate(r.l, r.t);
     p.stroke_path(CHECK, color, 1.6, Stroke::Round);
     p.restore();
 }

@@ -6,7 +6,7 @@
 //! the border box; `border: 1px` is drawn inside it; "below" lines
 //! (`0 1px 0` shadows) are drawn just outside its bottom edge.
 
-use crate::geom::Rect;
+use crate::geom::{Rect, Xform};
 use crate::gfx::TextStyle;
 use crate::icons::{self, Icon, Transport};
 use crate::paint::{Fill, Painter};
@@ -411,21 +411,12 @@ pub fn lcd_panel(p: &mut Painter, r: Rect) {
 pub fn seven_seg(p: &mut Painter, x: f32, y: f32, h: f32, text: &str, on: Rgba, off: Rgba) -> f32 {
     let (glyphs, w) = seg7::layout(text);
     let s = h / seg7::CELL_H;
-    let skew = (seg7::SKEW_DEG.to_radians()).tan();
     // translate(x, y) · scale(s) · skewX(-5°) · translate(1.2, 0)
-    let m = windows::Foundation::Numerics::Matrix3x2 {
-        m11: 1.0,
-        m12: 0.0,
-        m21: skew,
-        m22: 1.0,
-        m31: 0.0,
-        m32: 0.0,
-    };
     p.save_transform(
-        windows::Foundation::Numerics::Matrix3x2::translation(1.2, 0.0)
-            * m
-            * windows::Foundation::Numerics::Matrix3x2::scale(s, s)
-            * windows::Foundation::Numerics::Matrix3x2::translation(x, y),
+        Xform::translation(1.2, 0.0)
+            * Xform::skew(seg7::SKEW_DEG, 0.0)
+            * Xform::scale(s, s)
+            * Xform::translation(x, y),
     );
     let polys = seg7::segment_polygons();
     for g in glyphs {

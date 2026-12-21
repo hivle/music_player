@@ -525,6 +525,7 @@ pub fn same_path(a: &str, b: &str) -> bool {
 fn data_dir_candidate(
     env: impl Fn(&str) -> Option<OsString>,
     style: Style,
+    macos: bool,
     exe_dir: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
     // Unset, empty and non-Unicode values are all ignored.
@@ -542,10 +543,19 @@ fn data_dir_candidate(
         }
         return exe_dir().map(|exe| join_in(&exe, "WinPlayerData", style));
     }
-    if let Some(xdg) = var("XDG_CONFIG_HOME").filter(|x| x.starts_with('/')) {
+    if macos {
+        // The Mac convention; XDG variables mean nothing there.
+        if let Some(home) = var("HOME") {
+            return Some(join_in(
+                &home,
+                "Library/Application Support/WinPlayer",
+                style,
+            ));
+        }
+    } else if let Some(xdg) = var("XDG_CONFIG_HOME").filter(|x| x.starts_with('/')) {
         return Some(join_in(&xdg, "winplayer", style));
     }
-    if let Some(home) = var("HOME") {
+    if let Some(home) = var("HOME").filter(|_| !macos) {
         return Some(join_in(&home, ".config/winplayer", style));
     }
     let tmp = std::env::temp_dir().into_os_string().into_string().ok()?;
@@ -556,14 +566,20 @@ fn data_dir_candidate(
 ///
 /// `WP_DATA_DIR` overrides everything (tests, portable mode). Otherwise
 /// `%APPDATA%\WinPlayer` on Windows (falling back to `WinPlayerData` next to
-/// the executable if `APPDATA` is unset), and `$XDG_CONFIG_HOME/winplayer` or
+/// the executable if `APPDATA` is unset), `~/Library/Application
+/// Support/WinPlayer` on macOS, and `$XDG_CONFIG_HOME/winplayer` or
 /// `~/.config/winplayer` elsewhere. The result is absolute and normalised.
 ///
 /// Fails if no location can be determined (a variable that is not valid
 /// Unicode is ignored) or the directory cannot be created.
 pub fn app_data_dir() -> io::Result<String> {
-    let dir = data_dir_candidate(|name| std::env::var_os(name), Style::NATIVE, exe_dir)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no data directory location"))?;
+    let dir = data_dir_candidate(
+        |name| std::env::var_os(name),
+        Style::NATIVE,
+        cfg!(target_os = "macos"),
+        exe_dir,
+    )
+    .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no data directory location"))?;
     let dir = absolute(&dir);
     create_dirs(&dir)?;
     Ok(dir)

@@ -421,14 +421,14 @@ impl Handler for MiniWin {
         if k.ctrl || k.alt {
             return false;
         }
-        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SPACE};
-        if k.vk == VK_SPACE.0 {
+        use wp_ui::keys::{VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SPACE};
+        if k.vk == VK_SPACE {
             self.sh.cmd(Command::PlayPause);
-        } else if k.vk == VK_LEFT.0 {
+        } else if k.vk == VK_LEFT {
             self.sh.cmd(Command::SeekBy(-5.0));
-        } else if k.vk == VK_RIGHT.0 {
+        } else if k.vk == VK_RIGHT {
             self.sh.cmd(Command::SeekBy(5.0));
-        } else if k.vk == VK_ESCAPE.0 {
+        } else if k.vk == VK_ESCAPE {
             if self.sh.popup_open().is_some() {
                 self.sh.close_popups(0, false);
             } else {

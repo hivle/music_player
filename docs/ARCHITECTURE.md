@@ -118,7 +118,7 @@ formats for everything the user created, so switching the exe keeps it all.
 
 | data | location and format |
 |---|---|
-| data directory | `%APPDATA%\WinPlayer` on Windows; `$XDG_CONFIG_HOME/winplayer` or `~/.config/winplayer` on Linux; the `WP_DATA_DIR` environment variable overrides both |
+| data directory | `%APPDATA%\WinPlayer` on Windows; `$XDG_CONFIG_HOME/winplayer` or `~/.config/winplayer` on Linux; `~/Library/Application Support/WinPlayer` on macOS; the `WP_DATA_DIR` environment variable overrides all three |
 | settings | `settings.ini`: UTF-8 `key=value` lines, keys sorted on save, `#` comments, values escape `\\`, `\n`, `\r`; same key names as the C++ app |
 | playlists | `playlists/<id>.m3u8` (+ settings keys `playlists.order`, `playlists.name.<id>`): M3U8 with `#EXTINF`, `#EXTALB`, `#WP-CUE` |
 | history | `history.m3u8`, most recent first, absolute paths |

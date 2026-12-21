@@ -6,9 +6,7 @@
 //! destination rectangle (uniform scale, centred, like SVG's default
 //! `xMidYMid meet`).
 
-use windows::Foundation::Numerics::Matrix3x2;
-
-use crate::geom::Rect;
+use crate::geom::{Rect, Xform};
 use crate::paint::{Fill, Painter, Stroke};
 use crate::theme::{IconGrad, Rgba, C, SKIN_SPLIT};
 
@@ -189,7 +187,7 @@ fn fit(dest: Rect, w: f32, h: f32) -> (f32, f32, f32) {
 
 fn begin(p: &mut Painter, dest: Rect, w: f32, h: f32) {
     let (s, x, y) = fit(dest, w, h);
-    p.save_transform(Matrix3x2::scale(s, s) * Matrix3x2::translation(x, y));
+    p.save_transform(Xform::scale(s, s) * Xform::translation(x, y));
 }
 
 /// The fixed stroke used around blue icon parts.
@@ -236,9 +234,7 @@ pub fn draw(p: &mut Painter, icon: Icon, dest: Rect, color: Rgba) {
             let steel = Fill::Pair(t.icon(IconGrad::Steel));
             let ss = steel_stroke(p);
             for i in 0..8 {
-                p.save_transform(
-                    Matrix3x2::rotation(i as f32 * 45.0) * Matrix3x2::translation(7.0, 7.0),
-                );
+                p.save_transform(Xform::rotation(i as f32 * 45.0) * Xform::translation(7.0, 7.0));
                 p.fill_round(r(-1.6, -6.6, 3.2, 3.6), 0.6, steel);
                 p.stroke_round_centered(r(-1.6, -6.6, 3.2, 3.6), 0.6, ss, 0.7);
                 p.restore();
@@ -400,10 +396,7 @@ pub fn draw(p: &mut Painter, icon: Icon, dest: Rect, color: Rgba) {
             p.stroke_path(MARK_WAVE_2, color, 1.2, Stroke::Round);
         }
         Icon::NoteMark => {
-            p.save_transform(Matrix3x2::rotation_around(
-                -20.0,
-                windows::Foundation::Numerics::Vector2 { x: 3.4, y: 9.5 },
-            ));
+            p.save_transform(Xform::rotation_around(-20.0, 3.4, 9.5));
             p.fill_ellipse(Rect::new(3.4 - 2.7, 9.5 - 2.0, 3.4 + 2.7, 9.5 + 2.0), color);
             p.restore();
             p.fill_rect(r(4.9, 1.0, 1.4, 8.6), color);

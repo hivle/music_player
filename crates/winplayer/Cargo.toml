@@ -31,6 +31,12 @@ wp-ui = { workspace = true }
 [dev-dependencies]
 encoding_rs = { workspace = true }   # tests: legacy GBK playlists
 
+[target.'cfg(not(windows))'.dependencies]
+# Cover decoding where there is no WIC (`covers_soft.rs`): JPEG and PNG in,
+# JPEG thumbnails out. Not in the Windows dependency tree.
+image = { workspace = true, features = ["jpeg", "png"] }
+libc = { workspace = true }          # localtime_r; the cover worker's priority
+
 [target.'cfg(windows)'.dependencies]
 # `#[implement]` (COM / WinRT delegates) expands to `::windows_core` paths.
 windows-core = "0.101"

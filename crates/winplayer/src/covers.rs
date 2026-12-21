@@ -15,7 +15,8 @@
 //! ```
 //!
 //! Decoding is pluggable ([`CoverCodec`]): on Windows it is WIC
-//! ([`wic_codec`]); tests use a fake. Thumbnail names are the C++ app's
+//! ([`wic_codec`]), elsewhere the `image` crate (`soft_codec`, in
+//! `covers_soft.rs`); tests use a fake. Thumbnail names are the C++ app's
 //! (`fnv1a(path, "|size|mtime")`, `%016x_<px>.jpg` in `<data>/covers`), so
 //! its thumbnails are reused. Memory: decoded pixels are kept in an LRU
 //! bounded by [`MEMORY_BUDGET`].
@@ -756,6 +757,14 @@ pub mod wic_codec {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Portable codec (everywhere else)
+// ---------------------------------------------------------------------------
+
+#[cfg(not(windows))]
+#[path = "covers_soft.rs"]
+pub mod soft_codec;
 
 // ---------------------------------------------------------------------------
 // Tests

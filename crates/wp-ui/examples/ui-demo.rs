@@ -25,8 +25,7 @@ mod app {
     use std::any::Any;
     use std::cell::RefCell;
 
-    use windows::Foundation::Numerics::Matrix3x2;
-    use wp_ui::geom::Rect;
+    use wp_ui::geom::{Rect, Xform};
     use wp_ui::gfx::{self, TextStyle};
     use wp_ui::icons::{self, Icon, Transport};
     use wp_ui::paint::{Fill, Painter};
@@ -133,9 +132,7 @@ mod app {
         );
         let w = Rgba::WHITE.with_alpha(0.38);
         p.push_clip(r);
-        p.save_transform(
-            Matrix3x2::scale(r.w() / 100.0, r.h() / 100.0) * Matrix3x2::translation(r.l, r.t),
-        );
+        p.save_transform(Xform::scale(r.w() / 100.0, r.h() / 100.0) * Xform::translation(r.l, r.t));
         match a.motif {
             Motif::Moon => p.fill_ellipse(Rect::new(26.0, 28.0, 74.0, 76.0), w),
             Motif::Square => p.fill_rect(Rect::xywh(28.0, 30.0, 44.0, 44.0), w),
