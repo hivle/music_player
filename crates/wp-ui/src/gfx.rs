@@ -16,8 +16,8 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
-use crate::text_style::UI_FONTS;
 pub use crate::text_style::{Align, TextExtent, TextStyle, VAlign, CJK_FALLBACK};
+use crate::text_style::{CJK_RANGES, UI_FONTS};
 
 /// NUL-terminated UTF-16 for Win32.
 pub fn wide(s: &str) -> Vec<u16> {
@@ -211,23 +211,6 @@ pub fn set_ui_font(family: Option<&str>) {
         s.layouts.clear();
     });
 }
-
-const CJK_RANGES: &[(u32, u32)] = &[
-    (0x1100, 0x11FF),   // Hangul jamo
-    (0x2E80, 0x2FDF),   // CJK radicals, Kangxi radicals
-    (0x3000, 0x303F),   // CJK symbols & punctuation
-    (0x3040, 0x30FF),   // Hiragana, Katakana
-    (0x3100, 0x31FF),   // Bopomofo, Hangul compatibility jamo, Katakana ext
-    (0x3200, 0x33FF),   // enclosed CJK, CJK compatibility
-    (0x3400, 0x4DBF),   // CJK Ext-A
-    (0x4E00, 0x9FFF),   // CJK Unified
-    (0xA960, 0xA97F),   // Hangul jamo ext-A
-    (0xAC00, 0xD7FF),   // Hangul syllables + jamo ext-B
-    (0xF900, 0xFAFF),   // CJK compatibility ideographs
-    (0xFE30, 0xFE4F),   // CJK compatibility forms
-    (0xFF00, 0xFFEF),   // half/full-width forms
-    (0x20000, 0x2FA1F), // CJK Ext-B.. and compatibility supplement
-];
 
 /// A one-string analysis source (used to probe a fallback).
 #[implement(IDWriteTextAnalysisSource)]

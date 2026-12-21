@@ -170,6 +170,14 @@
     defaultBtnBorder:  ['#3c7fb1', '#2c8fd6'],
     dayHeadText:       ['#2a3138', '#dfe6ed'],
     playedAt:          ['#6b7580', '#7f8d9c'],
+
+    /* update banner (info bar under the title bar) */
+    noticeBorder:      ['#c3b26a', '#0b0d14'],
+    noticeHighlight:   ['rgba(255,255,255,0.75)', 'rgba(255,255,255,0.09)'],
+    noticeText:        ['#3d3616', '#f0e6c2'],
+    noticeLink:        ['#1a5fc2', '#7fdcff'],
+    noticeClose:       ['#6f6534', '#c9bd92'],
+    noticeCloseHoverBg:['rgba(120,96,0,0.16)', 'rgba(255,240,180,0.14)'],
   };
 
   const G = {
@@ -214,6 +222,7 @@
     menuHead:   [[[0, '#eceef1'], [1, '#e1e4e8']], [[0, '#2f3742'], [1, '#262d36']]],
     tip:        [[[0, '#ffffff'], [1, '#e4e5f0']], [[0, '#353d48'], [1, '#272e37']]],
     mini:       [[[0, '#eceef0'], [0.5, '#d3d7db'], [1, '#bfc4ca']], [[0, '#434e5d'], [0.42, '#303945'], [0.6, '#252c35'], [1, '#1b2027']]],
+    notice:     [[[0, '#fffce6'], [1, '#f7ecba']], [[0, '#4b4429'], [1, '#3b351e']]],
   };
 
   /* icon gradients (colour icons stay the same in both themes, like a 2010 icon set; glyph icons follow C) */

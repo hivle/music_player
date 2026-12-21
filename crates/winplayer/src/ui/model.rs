@@ -362,7 +362,8 @@ pub struct SettingsState {
     /// "Check for updates": `None` when this build has no update check
     /// (the menu item is hidden), else whether it is on.
     pub update_check: Option<bool>,
-    /// A newer version to mention in the bottom strip (not dismissed).
+    /// A newer version to mention (not dismissed): the main window shows
+    /// the update banner under its title bar while this is set.
     pub update: Option<UpdateInfo>,
 }
 
@@ -371,7 +372,7 @@ pub struct SettingsState {
 pub struct UpdateInfo {
     /// The version ("2.1.0").
     pub version: String,
-    /// One line about it ("" = none): the notice's tooltip.
+    /// One line about it ("" = none): the tooltip of the banner's text.
     pub notes: String,
     /// There is a download page to open ([`Command::OpenUpdate`]).
     pub has_link: bool,
@@ -512,10 +513,10 @@ pub enum Command {
     SetNotify(bool),
     /// Check for updates on / off.
     SetUpdateCheck(bool),
-    /// The update notice was clicked: open the download page in the
+    /// The update banner's Download link: open the download page in the
     /// browser.
     OpenUpdate,
-    /// The × on the update notice: do not mention this version again.
+    /// The × on the update banner: do not mention this version again.
     DismissUpdate,
     /// Minimise the main window (the screens already did; e.g. to hide the
     /// tray state).

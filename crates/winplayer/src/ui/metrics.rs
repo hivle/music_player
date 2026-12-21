@@ -21,6 +21,100 @@ const ARTIST_MAX_W: f32 = 240.0;
 /// Widest box of a line in the Lyrics view.
 const LYRIC_MAX_W: f32 = 520.0;
 
+/// Height of the update banner (the info bar under the title bar), DIPs,
+/// with its top and bottom lines.
+pub const BANNER_H: f32 = 24.0;
+
+/// Height the update banner takes in the main window: [`BANNER_H`] while
+/// there is a notice to show, nothing otherwise.
+pub fn banner_height(notice: bool) -> f32 {
+    if notice {
+        BANNER_H
+    } else {
+        0.0
+    }
+}
+
+/// Client y of the main window's bands, top to bottom (the 1px window
+/// border included, so the title bar starts at 1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bands {
+    /// The update banner (its height is the `banner` given to [`bands`]).
+    pub banner: f32,
+    /// Header (cover, title, LCD, lyric line), 104 tall.
+    pub header: f32,
+    /// Play bar, 62 tall.
+    pub play_bar: f32,
+    /// Tabs (24 tall) or the Lyrics view bar (30 tall).
+    pub tabs: f32,
+    /// List toolbar, 28 tall.
+    pub toolbar: f32,
+    /// The list (1 under the toolbar's edge line).
+    pub list: f32,
+    /// The Lyrics view (1 under the view bar).
+    pub lyrics: f32,
+    /// The bottom strip, 24 tall: the list and the Lyrics view end here.
+    pub strip: f32,
+}
+
+/// The bands of a main window `h` high whose update banner is `banner`
+/// high (see [`banner_height`]). Everything under the title bar moves down
+/// by the banner; the bottom strip stays, so the list and the Lyrics view
+/// absorb it (never below nothing: `strip` is at least their top).
+pub fn bands(h: f32, banner: f32) -> Bands {
+    let banner_top = 29.0;
+    let header = banner_top + banner.max(0.0);
+    let list = header + 218.0;
+    let lyrics = header + 196.0;
+    Bands {
+        banner: banner_top,
+        header,
+        play_bar: header + 104.0,
+        tabs: header + 166.0,
+        toolbar: header + 190.0,
+        list,
+        lyrics,
+        strip: (h - 25.0).max(list),
+    }
+}
+
+/// Where the parts of the update banner go across a client width `w`
+/// (client x, left and right edge of each).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BannerParts {
+    /// The info icon, 14 wide.
+    pub icon: (f32, f32),
+    /// The text; it ellipsizes inside this.
+    pub text: (f32, f32),
+    /// The "Download" link's box (its text plus 3 each side), if there is
+    /// a link.
+    pub link: Option<(f32, f32)>,
+    /// The × box, 16 wide, on the right gutter.
+    pub close: (f32, f32),
+}
+
+/// Lays the update banner out: the icon on the left gutter, the × on the
+/// right one, the link (`link_w` = width of its text, `None` = no link)
+/// left of the ×, and the text in what is left. The link and the × keep
+/// their size at any width; only the text gives way.
+pub fn banner_parts(w: f32, link_w: Option<f32>) -> BannerParts {
+    let w = w.max(MIN_W);
+    let close_r = w - 9.0;
+    let close = (close_r - 16.0, close_r);
+    let link = link_w.map(|lw| {
+        let r = close.0 - 6.0;
+        (r - lw.max(0.0).ceil() - 6.0, r)
+    });
+    let text_l = 28.0;
+    let text_r = link.map_or(close.0, |l| l.0) - 10.0;
+    BannerParts {
+        icon: (9.0, 23.0),
+        text: (text_l, text_r.max(text_l)),
+        link,
+        close,
+    }
+}
+
 /// Extra width over the design for a client width `w` (never negative).
 pub fn stretch(w: f32) -> f32 {
     (w - MIN_W).max(0.0)
@@ -137,6 +231,102 @@ mod tests {
             340.0
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_banner_is_the_design_layout() {
+        assert_eq!(banner_height(false), 0.0);
+        assert_eq!(banner_height(true), BANNER_H);
+        // Mockup y + 1 (the window border): 28, 132, 194, 218, 246 / 224,
+        // and the strip at 614 of 640.
+        assert_eq!(
+            bands(640.0, banner_height(false)),
+            Bands {
+                banner: 29.0,
+                header: 29.0,
+                play_bar: 133.0,
+                tabs: 195.0,
+                toolbar: 219.0,
+                list: 247.0,
+                lyrics: 225.0,
+                strip: 615.0,
+            }
+        );
+    }
+
+    #[test]
+    fn the_banner_moves_everything_but_the_strip() {
+        for h in [MIN_H, DEFAULT_H, 900.0] {
+            let (a, b) = (bands(h, 0.0), bands(h, BANNER_H));
+            assert_eq!(b.banner, a.banner, "the banner sits under the title bar");
+            assert_eq!(b.header, a.banner + BANNER_H);
+            for (with, without) in [
+                (b.header, a.header),
+                (b.play_bar, a.play_bar),
+                (b.tabs, a.tabs),
+                (b.toolbar, a.toolbar),
+                (b.list, a.list),
+                (b.lyrics, a.lyrics),
+            ] {
+                assert_eq!(with, without + BANNER_H);
+            }
+            // The window does not grow: the list and the Lyrics view give
+            // up the banner's height.
+            assert_eq!(b.strip, a.strip);
+            assert_eq!(b.strip - b.list, a.strip - a.list - BANNER_H);
+            assert_eq!(b.strip - b.lyrics, a.strip - a.lyrics - BANNER_H);
+        }
+    }
+
+    #[test]
+    fn the_list_keeps_rows_at_the_minimum_height_with_the_banner() {
+        let b = bands(MIN_H, BANNER_H);
+        // 480 high: 184 of list (eight 22px rows), as 208 without.
+        assert_eq!(b.strip - b.list, 184.0);
+        assert_eq!(bands(MIN_H, 0.0).strip - bands(MIN_H, 0.0).list, 208.0);
+        // A window squeezed below the minimum never gets a negative list.
+        let tiny = bands(100.0, BANNER_H);
+        assert_eq!(tiny.strip, tiny.list);
+        // A nonsense banner height is no banner.
+        assert_eq!(bands(640.0, -5.0), bands(640.0, 0.0));
+    }
+
+    #[test]
+    fn banner_parts_at_the_design_width() {
+        let p = banner_parts(340.0, Some(52.0));
+        assert_eq!(p.icon, (9.0, 23.0));
+        // × on the gutter (mockup x 330), link 6 left of it, text 10 left
+        // of the link.
+        assert_eq!(p.close, (315.0, 331.0));
+        assert_eq!(p.link, Some((251.0, 309.0)));
+        assert_eq!(p.text, (28.0, 241.0));
+        // No download page: the text runs up to the ×.
+        let p = banner_parts(340.0, None);
+        assert_eq!(p.link, None);
+        assert_eq!(p.text, (28.0, 305.0));
+    }
+
+    #[test]
+    fn banner_link_and_close_stay_on_the_right_at_any_width() {
+        for w in [340.0f32, 341.0, 520.0, 1200.0] {
+            let p = banner_parts(w, Some(52.4));
+            let link = p.link.unwrap();
+            assert_eq!(p.close, (w - 25.0, w - 9.0));
+            assert_eq!(link.1, w - 31.0);
+            assert_eq!(link.1 - link.0, 59.0, "the link is never squeezed");
+            assert_eq!(p.text.0, 28.0);
+            assert_eq!(p.text.1, link.0 - 10.0, "the text takes the rest");
+            assert!(p.icon.1 < p.text.0 && p.text.1 < link.0 && link.1 < p.close.0);
+        }
+        // Below the minimum width the layout is the minimum's.
+        assert_eq!(
+            banner_parts(200.0, Some(52.0)),
+            banner_parts(340.0, Some(52.0))
+        );
+        // A link too wide for the window leaves the text empty, not
+        // inverted.
+        let p = banner_parts(340.0, Some(400.0));
+        assert_eq!(p.text, (28.0, 28.0));
     }
 
     #[test]

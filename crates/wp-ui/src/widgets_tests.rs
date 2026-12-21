@@ -1,6 +1,7 @@
-//! Widget behaviour without a window (run under Wine): input handling,
-//! layout, and — on an off-screen Direct2D target — that painting part of
-//! a widget gives the pixels a full paint gives.
+//! Widget behaviour without a window: input handling, layout, and — on an
+//! off-screen target of the platform's renderer (Direct2D under Wine, the
+//! software renderer elsewhere) — that painting part of a widget gives the
+//! pixels a full paint gives.
 
 use super::*;
 use crate::geom::tests::Rng;
@@ -8,17 +9,23 @@ use crate::paint::Canvas;
 use crate::theme::Theme;
 use crate::window::Event;
 
+#[cfg(windows)]
 use windows::core::Interface;
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct2D::{
     ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_RENDER_TARGET_PROPERTIES,
 };
+#[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+#[cfg(windows)]
 use windows::Win32::Graphics::Imaging::{
     GUID_WICPixelFormat32bppPBGRA, IWICBitmap, WICBitmapCacheOnLoad,
 };
+#[cfg(windows)]
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 
 fn key(vk: u16) -> Key {
@@ -42,11 +49,12 @@ fn drive<W: Widget>(w: &mut W, f: impl FnOnce(&mut W, &mut Cx)) -> (Vec<EventKin
     (events.into_iter().map(|e| e.kind).collect(), dirty)
 }
 
-/// Runs a test body that uses DirectWrite or Direct2D on the one thread
-/// all such tests share, as the app draws from one thread only: Wine's
-/// shared DirectWrite factory misbehaves (crashes, garbage metrics) when
-/// the test harness's threads take turns with it, and graphics objects
-/// released at a thread's exit can hang it.
+/// Runs a test body that measures or draws on the one thread all such
+/// tests share, as the app draws from one thread only: Wine's shared
+/// DirectWrite factory misbehaves (crashes, garbage metrics) when the test
+/// harness's threads take turns with it, and graphics objects released at
+/// a thread's exit can hang it. (Off Windows it saves each test listing
+/// the fonts again: the text caches are per thread.)
 fn on_gfx_thread(body: fn()) {
     use std::sync::{mpsc, Mutex, OnceLock};
     type Job = (fn(), mpsc::Sender<std::thread::Result<()>>);
@@ -597,12 +605,24 @@ fn text_layouts_are_cached_with_their_extent() {
     on_gfx_thread(text_layouts_are_cached_with_their_extent_on_gfx);
 }
 
+/// Whether two layouts from the cache are one object.
+#[cfg(windows)]
+fn same_layout<T: Interface>(a: &T, b: &T) -> bool {
+    a.as_raw() == b.as_raw()
+}
+
+/// Whether two layouts from the cache are one object.
+#[cfg(not(windows))]
+fn same_layout<T>(a: &std::rc::Rc<T>, b: &std::rc::Rc<T>) -> bool {
+    std::rc::Rc::ptr_eq(a, b)
+}
+
 fn text_layouts_are_cached_with_their_extent_on_gfx() {
     let st = TextStyle::new(12.0);
     let text = "An invented title, measured once";
-    let (a, ea) = gfx::layout_with_extent(text, &st, 300.0, 16.0).expect("DirectWrite");
+    let (a, ea) = gfx::layout_with_extent(text, &st, 300.0, 16.0).expect("a text layout");
     let (b, eb) = gfx::layout_with_extent(text, &st, 300.0, 16.0).unwrap();
-    assert_eq!(a.as_raw(), b.as_raw(), "the same layout object is reused");
+    assert!(same_layout(&a, &b), "the same layout object is reused");
     let ea = ea.expect("metrics");
     assert_eq!(Some(ea), eb);
     assert!(
@@ -611,16 +631,16 @@ fn text_layouts_are_cached_with_their_extent_on_gfx() {
     );
     // `layout` is the same cache.
     let c = gfx::layout(text, &st, 300.0, 16.0).unwrap();
-    assert_eq!(a.as_raw(), c.as_raw());
+    assert!(same_layout(&a, &c));
     // Another box, style or text is another layout.
     let (d, _) = gfx::layout_with_extent(text, &st, 301.0, 16.0).unwrap();
-    assert_ne!(a.as_raw(), d.as_raw());
+    assert!(!same_layout(&a, &d));
     let (e, ee) = gfx::layout_with_extent(text, &st.bold(), 300.0, 16.0).unwrap();
-    assert_ne!(a.as_raw(), e.as_raw());
+    assert!(!same_layout(&a, &e));
     assert!(ee.unwrap().width >= ea.width, "bold is not narrower");
     let (f, _) =
         gfx::layout_with_extent("An invented title, measured twice", &st, 300.0, 16.0).unwrap();
-    assert_ne!(a.as_raw(), f.as_raw());
+    assert!(!same_layout(&a, &f));
     // A negative box is an empty one, not an error.
     assert!(gfx::layout_with_extent(text, &st, -5.0, -5.0).is_some());
 }
@@ -900,12 +920,14 @@ fn lyric_line_hit_testing_follows_the_mode_on_gfx() {
 const W: u32 = 360;
 const H: u32 = 300;
 
+#[cfg(windows)]
 struct Target {
     bitmap: IWICBitmap,
     rt: ID2D1RenderTarget,
     canvas: Canvas,
 }
 
+#[cfg(windows)]
 impl Target {
     /// `None` when this machine cannot render (no Direct2D device: Wine
     /// without a display). The caller then has nothing to compare.
@@ -992,6 +1014,41 @@ impl Target {
                 .expect("CopyPixels")
         };
         px
+    }
+}
+
+/// The software renderer's off-screen target, at 100 %.
+#[cfg(not(windows))]
+struct Target {
+    surface: crate::paint::Surface,
+    canvas: Canvas,
+}
+
+#[cfg(not(windows))]
+impl Target {
+    fn new() -> Option<Target> {
+        Some(Target {
+            surface: crate::paint::Surface::new(W, H, 1.0),
+            canvas: Canvas::default(),
+        })
+    }
+
+    /// One frame as a window paints it: everything, or only `clip`.
+    fn frame(&mut self, clip: Option<Rect>, widgets: &[&dyn Widget]) {
+        let theme = Theme::LIGHT;
+        let area = clip.unwrap_or(Rect::new(0.0, 0.0, W as f32, H as f32));
+        self.canvas.begin_frame();
+        let mut p = Painter::new(&mut self.surface, &mut self.canvas, theme, area);
+        p.fill_rect(area, theme.c(C::ListBg));
+        for w in widgets {
+            if w.base().visible && w.paint_bounds().intersects(&area) {
+                w.paint(&mut p);
+            }
+        }
+    }
+
+    fn pixels(&self) -> Vec<u8> {
+        self.surface.data().to_vec()
     }
 }
 
@@ -1100,7 +1157,7 @@ fn painting_any_part_gives_the_pixels_of_a_full_paint() {
 
 fn painting_any_part_gives_the_pixels_of_a_full_paint_on_gfx() {
     let (Some(mut full), Some(mut part)) = (Target::new(), Target::new()) else {
-        eprintln!("SKIPPED: no Direct2D render target here (Wine needs a display)");
+        eprintln!("SKIPPED: no render target here (Wine needs a display)");
         return;
     };
     let scene = scene();
@@ -1172,7 +1229,7 @@ fn karaoke_sweep_repaints_exactly_what_changed() {
 
 fn karaoke_sweep_repaints_exactly_what_changed_on_gfx() {
     let (Some(mut full), Some(mut live)) = (Target::new(), Target::new()) else {
-        eprintln!("SKIPPED: no Direct2D render target here (Wine needs a display)");
+        eprintln!("SKIPPED: no render target here (Wine needs a display)");
         return;
     };
     let mut line = LyricLine::new(LYRIC);
@@ -1250,7 +1307,7 @@ fn widget_changes_repaint_all_they_touch() {
 
 fn widget_changes_repaint_all_they_touch_on_gfx() {
     let (Some(mut full), Some(mut live)) = (Target::new(), Target::new()) else {
-        eprintln!("SKIPPED: no Direct2D render target here (Wine needs a display)");
+        eprintln!("SKIPPED: no render target here (Wine needs a display)");
         return;
     };
     // The knob hangs over the groove's ends and the hover tick is drawn

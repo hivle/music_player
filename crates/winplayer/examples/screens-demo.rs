@@ -9,7 +9,8 @@
 //
 // --screen puts the window in the state the matching mockup screen shows
 // (selection, hover, open popup); --live lets the fake clock run; --update
-// shows the update notice for that version (and the Options toggle).
+// shows the update banner for that version under the title bar (and the
+// Options toggle).
 // Commands the screens send are printed on stderr.
 //
 // (Plain comments, not doc comments: a development shim include!s this

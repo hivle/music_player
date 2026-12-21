@@ -23,7 +23,8 @@
 //! and comes back through [`Wake::Update`]. A newer version is remembered
 //! (`update.seen`, `update.url`, `update.notes`) so the notice survives a
 //! restart without another request, until the user dismisses that version
-//! (`update.dismissed`) or installs it.
+//! (`update.dismissed`) or installs it. The main window shows it as a banner
+//! under its title bar (`ui::main_window`).
 
 use std::sync::Arc;
 

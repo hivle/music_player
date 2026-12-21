@@ -443,7 +443,7 @@ impl FakeModel {
 
     /// Removes the lyrics of the song playing (the no-lyrics state).
     /// A build with the update check, and a newer version found: the
-    /// bottom strip shows the notice and Options its toggle.
+    /// main window shows the update banner and Options its toggle.
     pub fn with_update(mut self, version: &str) -> FakeModel {
         self.settings.update_check = Some(true);
         self.settings.update = Some(UpdateInfo {
@@ -1274,6 +1274,43 @@ mod tests {
         assert_eq!(i, 2);
         assert!((ly.progress(i, 83.0) - 0.45).abs() < 0.01);
         assert_eq!(m.player().position, 83.0);
+    }
+
+    #[test]
+    fn the_update_banner_shows_until_dismissed() {
+        use crate::ui::metrics::{bands, banner_height, BANNER_H};
+        let shown = |m: &FakeModel| banner_height(m.settings().update.is_some());
+        // The default build: no update check, no banner, the design layout.
+        let m = FakeModel::new();
+        assert_eq!(m.settings().update_check, None);
+        assert_eq!(shown(&m), 0.0);
+        assert_eq!(bands(640.0, shown(&m)).list, 247.0);
+
+        let mut m = FakeModel::new().with_update("2.1.0");
+        let u = m.settings().update.unwrap();
+        assert_eq!((u.version.as_str(), u.has_link), ("2.1.0", true));
+        assert!(!u.notes.is_empty());
+        assert_eq!(shown(&m), BANNER_H);
+        assert_eq!(bands(640.0, shown(&m)).list, 247.0 + BANNER_H);
+        // The status text is the list's as always (the banner does not
+        // take its place).
+        assert!(matches!(m.list().summary, Summary::Songs { songs: 13, .. }));
+        // Opening the page is the app's business and hides nothing.
+        m.apply(Command::OpenUpdate);
+        assert_eq!(shown(&m), BANNER_H);
+        // ×: the banner goes and the layout is the design's again; the
+        // Options toggle stays.
+        m.apply(Command::DismissUpdate);
+        assert_eq!(m.settings().update, None);
+        assert_eq!(m.settings().update_check, Some(true));
+        assert_eq!(shown(&m), 0.0);
+        assert_eq!(bands(640.0, shown(&m)), bands(640.0, 0.0));
+
+        // Turning the check off hides it too.
+        let mut m = FakeModel::new().with_update("2.1.0");
+        m.apply(Command::SetUpdateCheck(false));
+        assert_eq!(shown(&m), 0.0);
+        assert_eq!(m.settings().update_check, Some(false));
     }
 
     #[test]

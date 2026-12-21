@@ -1,33 +1,47 @@
-//! WinPlayer UI framework: Direct2D / DirectWrite drawing, the light and
-//! dark themes from `docs/design/tokens.json`, skinned windows and widgets.
-//! No player logic: the app crate builds the player on top of this.
+//! WinPlayer UI framework: drawing, the light and dark themes from
+//! `docs/design/tokens.json`, skinned windows and widgets. No player
+//! logic: the app crate builds the player on top of this.
 //!
-//! [`theme`], [`geom`], [`layout`], [`seg7`], [`path`], [`json`], [`keys`],
-//! [`text_style`] and [`paint_common`] build on every platform so they can
-//! be unit-tested on Linux; everything that touches Win32, Direct2D or
-//! DirectWrite exists on Windows only.
+//! Two drawing backends share one public API ([`paint`], [`gfx`]):
+//! Direct2D / DirectWrite on Windows (`paint.rs`, `gfx.rs`), and a
+//! software one elsewhere (`paint_sk.rs`, `gfx_sk.rs`: zeno coverage
+//! masks, HarfRust + skrifa for text) that draws into a BGRA pixel
+//! buffer. Everything else is the same code on every platform, except
+//! the windows themselves ([`window`]), which exist on Windows only so far.
 
 pub mod geom;
+pub mod icons;
 pub mod json;
 pub mod keys;
 pub mod layout;
 pub mod paint_common;
 pub mod path;
 pub mod seg7;
+pub mod skin;
 pub mod text_style;
 pub mod theme;
+pub mod widget;
+pub mod widgets;
 
 #[cfg(windows)]
 pub mod edit;
 #[cfg(windows)]
 pub mod gfx;
 #[cfg(windows)]
-pub mod icons;
-#[cfg(windows)]
 pub mod paint;
 #[cfg(windows)]
-pub mod skin;
-#[cfg(windows)]
-pub mod widgets;
-#[cfg(windows)]
 pub mod window;
+
+#[cfg(not(windows))]
+#[path = "gfx_sk.rs"]
+pub mod gfx;
+#[cfg(not(windows))]
+#[path = "paint_sk.rs"]
+pub mod paint;
+
+/// Off Windows there are no windows yet: only the widget base, under the
+/// path the shared widgets import it by.
+#[cfg(not(windows))]
+pub mod window {
+    pub use crate::widget::{Cx, Event, EventKind, Key, TipPlace, Widget, WidgetBase, WidgetId};
+}

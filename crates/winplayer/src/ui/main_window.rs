@@ -2,9 +2,12 @@
 //! 340 × 480): title bar with the caption group, header (cover, title,
 //! meta, LCD, slim lyric line), play bar, tabs or the Lyrics view bar, list
 //! toolbar, the list / Lyrics view / empty state, and the bottom strip.
-//! When a newer version is known, the strip's status text gives way to a
-//! link ("Version 2.1.0 is available") with a small × to dismiss it:
-//! nothing else moves.
+//! When a newer version is known, a one-line banner ([`Banner`]: "Version
+//! 2.1.0 is available", a Download link and a × to dismiss it) sits
+//! directly under the title bar: everything below moves down by its
+//! height ([`MainWin::top`]) and the list / Lyrics view give that height
+//! up, so the window keeps its size. Without a notice there is no banner
+//! and the layout is the design's.
 //!
 //! Coordinates: the design measures inside the 1px window border, so a
 //! mockup box (x, y) is client (x + 1, y + 1); see [`c`].
@@ -44,7 +47,7 @@ use wp_ui::icons::{self, Icon, Transport};
 use wp_ui::paint::Painter;
 use wp_ui::seg7;
 use wp_ui::skin::{self, CapKind};
-use wp_ui::theme::{self, Font, C};
+use wp_ui::theme::{self, Font, C, G};
 use wp_ui::widgets::*;
 use wp_ui::window::{
     self, Cx, Event, EventKind, Handler, Hit, Key, Ui, Widget, WidgetBase, WidgetId,
@@ -70,9 +73,9 @@ const EM_SETSEL: u32 = 0x00B1;
 const WM_EDIT_KEY: u32 = WM_APP + 0x41;
 const TIMER_EDIT: usize = window::USER_TIMER_BASE + 1;
 
-/// Top of the list (client) and of the Lyrics view.
-const LIST_TOP: f32 = 247.0;
-const LYRICS_TOP: f32 = 225.0;
+/// [`Banner`]'s events (`EventKind::Custom`).
+const BANNER_OPEN: u32 = 0;
+const BANNER_DISMISS: u32 = 1;
 
 /// An invisible clickable area (the header cover). Emits `Clicked`.
 pub(super) struct Hotspot {
@@ -96,6 +99,221 @@ impl Widget for Hotspot {
     fn mouse_up(&mut self, cx: &mut Cx, _x: f32, _y: f32, inside: bool) {
         if inside {
             cx.emit(EventKind::Clicked);
+        }
+    }
+}
+
+/// A part of the [`Banner`] under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BannerPart {
+    Text,
+    Link,
+    Close,
+}
+
+/// The update banner: an info bar under the title bar with an icon, the
+/// text ("Version 2.1.0 is available"), a link-style "Download" and a ×.
+/// Emits `Custom(BANNER_OPEN)` and `Custom(BANNER_DISMISS)`. It is not a
+/// Tab stop and a click on it leaves the keyboard focus where it is.
+/// Invisible (so neither drawn nor hit) while there is no notice.
+pub(super) struct Banner {
+    pub base: WidgetBase,
+    /// What is shown, as the model gave it.
+    info: Option<UpdateInfo>,
+    text: String,
+    /// Widths of the text and of the link's label (measured when set).
+    text_w: f32,
+    link_w: f32,
+    hover: Option<BannerPart>,
+    down: Option<BannerPart>,
+}
+
+impl Banner {
+    fn new() -> Banner {
+        let mut base = WidgetBase::new(Rect::xywh(
+            1.0,
+            metrics::bands(0.0, 0.0).banner,
+            metrics::MIN_W - 2.0,
+            metrics::BANNER_H,
+        ));
+        base.visible = false;
+        Banner {
+            base,
+            info: None,
+            text: String::new(),
+            text_w: 0.0,
+            link_w: 0.0,
+            hover: None,
+            down: None,
+        }
+    }
+
+    fn font() -> TextStyle {
+        TextStyle::role(Font::StatusButton)
+    }
+
+    fn link_label() -> &'static str {
+        tr("Download", "下载")
+    }
+
+    /// Shows `u` (measures its text once).
+    fn set(&mut self, u: &UpdateInfo) {
+        self.text = banner_text(&u.version);
+        self.text_w = draw::text_w(&self.text, &Self::font().no_ellipsis());
+        self.link_w = draw::text_w(Self::link_label(), &Self::font().no_ellipsis());
+        self.info = Some(u.clone());
+    }
+
+    fn parts(&self) -> metrics::BannerParts {
+        let link = self.info.as_ref().is_some_and(|u| u.has_link);
+        // The bar spans the window inside its 1px border.
+        metrics::banner_parts(self.base.rect.r + 1.0, link.then_some(self.link_w))
+    }
+
+    fn part_at(&self, x: f32, y: f32) -> Option<BannerPart> {
+        if !self.base.rect.contains(x, y) {
+            return None;
+        }
+        let p = self.parts();
+        let within = |(l, r): (f32, f32)| x >= l && x < r;
+        if within(p.close) {
+            Some(BannerPart::Close)
+        } else if p.link.is_some_and(within) {
+            Some(BannerPart::Link)
+        } else if x >= p.icon.0 && x < p.text.1.min(p.text.0 + self.text_w) {
+            Some(BannerPart::Text)
+        } else {
+            None
+        }
+    }
+}
+
+impl Widget for Banner {
+    fn base(&self) -> &WidgetBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut WidgetBase {
+        &mut self.base
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn paint_bounds(&self) -> Rect {
+        self.base.rect
+    }
+
+    fn paint(&self, p: &mut Painter) {
+        let t = p.theme;
+        let r = self.base.rect;
+        let parts = self.parts();
+        p.fill_rect(r, t.g(G::Notice));
+        p.hline(r.l, r.r, r.t, t.c(C::NoticeBorder));
+        p.hline(r.l, r.r, r.t + 1.0, t.c(C::NoticeHighlight));
+        p.hline(r.l, r.r, r.b - 1.0, t.c(C::NoticeBorder));
+        icons::draw(
+            p,
+            Icon::Info,
+            Rect::xywh(parts.icon.0, r.t + 5.0, 14.0, 14.0),
+            wp_ui::theme::Rgba::WHITE,
+        );
+        let (top, bottom) = (r.t + 1.0, r.b - 1.0);
+        let font = Self::font();
+        if parts.text.1 > parts.text.0 {
+            p.text(
+                &self.text,
+                Rect::new(parts.text.0, top, parts.text.1, bottom),
+                &font,
+                t.c(C::NoticeText),
+            );
+        }
+        let held = |part| self.base.pressed && self.down == Some(part) && self.hover == Some(part);
+        if let Some((l, right)) = parts.link {
+            let dy = if held(BannerPart::Link) { 1.0 } else { 0.0 };
+            let col = t.c(C::NoticeLink);
+            p.text(
+                Self::link_label(),
+                Rect::new(l + 3.0, top + dy, right, bottom + dy),
+                &font.no_ellipsis(),
+                col,
+            );
+            if self.hover == Some(BannerPart::Link) {
+                p.hline(l + 3.0, right - 3.0, r.t + 18.0 + dy, col);
+            }
+        }
+        let cb = Rect::new(parts.close.0, r.t + 4.0, parts.close.1, r.t + 20.0);
+        if self.hover == Some(BannerPart::Close) {
+            p.fill_round(cb, 2.0, t.c(C::NoticeCloseHoverBg));
+        }
+        let dy = if held(BannerPart::Close) { 1.0 } else { 0.0 };
+        icons::draw(
+            p,
+            Icon::Remove,
+            Rect::xywh(cb.l + 4.0, cb.t + 4.0 + dy, 8.0, 8.0),
+            t.c(if self.hover == Some(BannerPart::Close) {
+                C::NoticeText
+            } else {
+                C::NoticeClose
+            }),
+        );
+    }
+
+    fn mouse_down(&mut self, cx: &mut Cx, x: f32, y: f32) {
+        self.down = self.part_at(x, y);
+        cx.invalidate();
+    }
+
+    fn mouse_move(&mut self, cx: &mut Cx, x: f32, y: f32) {
+        let h = self.part_at(x, y);
+        if h != self.hover {
+            self.hover = h;
+            cx.invalidate();
+            cx.tooltip_changed();
+        }
+    }
+
+    fn mouse_leave(&mut self, cx: &mut Cx) {
+        if self.hover.take().is_some() {
+            cx.invalidate();
+        }
+    }
+
+    fn capture_lost(&mut self, cx: &mut Cx) {
+        self.down = None;
+        cx.invalidate();
+    }
+
+    fn mouse_up(&mut self, cx: &mut Cx, x: f32, y: f32, inside: bool) {
+        let down = self.down.take();
+        if inside && down.is_some() && down == self.part_at(x, y) {
+            match down {
+                Some(BannerPart::Link) => cx.emit(EventKind::Custom(BANNER_OPEN)),
+                Some(BannerPart::Close) => cx.emit(EventKind::Custom(BANNER_DISMISS)),
+                _ => {}
+            }
+        }
+        cx.invalidate();
+    }
+
+    fn tooltip(&self) -> Option<String> {
+        let u = self.info.as_ref()?;
+        match self.hover? {
+            BannerPart::Link => Some(tr("Open the download page", "打开下载页面").to_owned()),
+            BannerPart::Close => Some(
+                tr(
+                    "Hide (do not mention this version again)",
+                    "隐藏（不再提示这个版本）",
+                )
+                .to_owned(),
+            ),
+            BannerPart::Text => banner_tooltip(
+                &self.text,
+                &u.notes,
+                self.text_w > self.parts().text.1 - self.parts().text.0,
+            ),
         }
     }
 }
@@ -125,9 +343,36 @@ struct Ids {
     open_folder: Option<WidgetId>,
     empty_add: Option<WidgetId>,
     add: Option<WidgetId>,
-    /// The update notice in the bottom strip, and its ×.
-    update: Option<WidgetId>,
-    update_x: Option<WidgetId>,
+    /// The update banner under the title bar.
+    banner: Option<WidgetId>,
+}
+
+impl Ids {
+    /// The widgets that move down with the update banner and are not
+    /// placed afresh by [`MainWin::place`].
+    fn below_banner(&self) -> [Option<WidgetId>; 19] {
+        [
+            self.cover,
+            self.lcd,
+            self.lline,
+            self.seek,
+            self.speaker,
+            self.volume,
+            self.prev,
+            self.play,
+            self.next,
+            self.shuffle,
+            self.repeat,
+            self.lyrics_btn,
+            self.tabs,
+            self.back,
+            self.picker,
+            self.album_back,
+            self.search,
+            self.open_folder,
+            self.empty_add,
+        ]
+    }
 }
 
 /// The main window's handler.
@@ -144,6 +389,9 @@ pub(super) struct MainWin {
     /// Current client size (DIPs).
     w: f32,
     h: f32,
+    /// Height of the update banner now (0 without one): how far
+    /// everything under the title bar is moved down from the design.
+    top: f32,
     /// Left edge of the search box (mockup x): after the picker, after the
     /// album page's Back button, or on the gutter.
     search_l: f32,
@@ -223,34 +471,28 @@ fn summary_text(s: Summary) -> String {
     }
 }
 
-/// The update notice's label; `short` when the long one does not fit
-/// beside "Add music folder…" (a 340-wide window with a long version).
-fn update_label(version: &str, short: bool) -> String {
-    match (text::is_chinese(), short) {
-        (false, false) => format!("Version {version} is available"),
-        (false, true) => format!("New: {version}"),
-        (true, false) => format!("有新版本 {version}"),
-        (true, true) => format!("新版 {version}"),
+/// The update banner's text.
+fn banner_text(version: &str) -> String {
+    if text::is_chinese() {
+        format!("有新版本 {version}")
+    } else {
+        format!("Version {version} is available")
     }
 }
 
-fn update_tooltip(u: &UpdateInfo) -> String {
-    let head = if u.has_link {
-        tr("Open the download page", "打开下载页面").to_owned()
-    } else if text::is_chinese() {
-        format!("WinPlayer {} 已发布", u.version)
-    } else {
-        format!("WinPlayer {} is available", u.version)
-    };
-    if u.notes.is_empty() {
-        return head;
+/// The tooltip of the banner's text: the release's note (one line, cut if
+/// it is long); the text itself when it is cut off (`clipped`) and there
+/// is no note; else none.
+fn banner_tooltip(text: &str, notes: &str, clipped: bool) -> Option<String> {
+    let notes = notes.trim();
+    if notes.is_empty() {
+        return clipped.then(|| text.to_owned());
     }
-    // One line (tooltips are): the note, cut if it is long.
-    let mut notes: String = u.notes.chars().take(60).collect();
-    if notes.len() < u.notes.len() {
-        notes.push('…');
+    let mut tip: String = notes.chars().take(80).collect();
+    if tip.len() < notes.len() {
+        tip.push('…');
     }
-    format!("{head} · {notes}")
+    Some(tip)
 }
 
 fn search_placeholder(s: &Snap) -> String {
@@ -283,6 +525,7 @@ impl MainWin {
             shown_secs: -1,
             w: metrics::MIN_W,
             h: metrics::DEFAULT_H,
+            top: 0.0,
             search_l: 131.0,
             lline_key: None,
         }
@@ -428,23 +671,8 @@ impl MainWin {
         add.base.rect = c(5.0, 616.0, aw, 20.0);
         ids.add = Some(ui.add(add));
 
-        // The update notice: a flat link where the status text is, and its
-        // ×. Hidden until a newer version is known.
-        let mut upd = Button::new(c(200.0, 616.0, 0.0, 20.0), None, "");
-        upd.style = ButtonStyle::Flat;
-        upd.font = TextStyle::role(Font::StatusButton).no_ellipsis();
-        upd.pad = (5.0, 5.0);
-        upd.text_role = Some(C::AccentText);
-        upd.base.visible = false;
-        ids.update = Some(ui.add(upd));
-        let mut x = IconButton::new(c(306.0, 616.0, 14.0, 20.0), Icon::Remove, C::StatusText);
-        x.base.tooltip = tr(
-            "Hide (do not mention this version again)",
-            "隐藏（不再提示这个版本）",
-        )
-        .into();
-        x.base.visible = false;
-        ids.update_x = Some(ui.add(x));
+        // The update banner: hidden until a newer version is known.
+        ids.banner = Some(ui.add(Banner::new()));
 
         // SAFETY: registers our own window for Explorer drops.
         unsafe { DragAcceptFiles(ui.hwnd(), true) };
@@ -466,6 +694,9 @@ impl MainWin {
         }
         let old = self.snap.replace(s.clone());
         let ids = self.ids;
+        // Where things are now; `place` below moves them if the banner
+        // comes or goes.
+        let top = self.top;
         let v = &s.view;
         let p = &s.player;
         let idle = s.now.is_none();
@@ -630,7 +861,7 @@ impl MainWin {
                     tab_label(v.tab)
                 );
                 let w = b.preferred_width();
-                b.base.rect = c(8.0, 197.0, w, 24.0);
+                b.base.rect = c(8.0, 197.0 + top, w, 24.0);
             });
         }
 
@@ -725,21 +956,18 @@ impl MainWin {
         if let Some(id) = ids.empty_add {
             ui.set_visible(id, empty);
         }
-        // The update notice (`place` sizes it).
-        let update = s.settings.update.as_ref();
-        if let Some(id) = ids.update {
+        // The update banner (`place` makes room for it).
+        if let Some(id) = ids.banner {
+            let update = s.settings.update.as_ref();
             ui.set_visible(id, update.is_some());
             if let Some(u) = update {
-                let tip = update_tooltip(u);
-                ui.update::<Button, _>(id, |b| {
-                    if b.base.tooltip != tip {
-                        b.base.tooltip = tip;
-                    }
-                });
+                if ui
+                    .get::<Banner>(id)
+                    .is_some_and(|b| b.info.as_ref() != Some(u))
+                {
+                    ui.update::<Banner, _>(id, |b| b.set(u));
+                }
             }
-        }
-        if let Some(id) = ids.update_x {
-            ui.set_visible(id, update.is_some());
         }
 
         self.place(ui);
@@ -752,15 +980,51 @@ impl MainWin {
         228.0 + metrics::stretch(self.w)
     }
 
-    /// Moves what follows the window size: the right-anchored and the
-    /// stretching widgets for the width, the list, the Lyrics view and the
-    /// bottom strip for the height.
+    /// Height of the update banner now (0 without one).
+    pub fn top(&self) -> f32 {
+        self.top
+    }
+
+    /// Client y of the bands for the window as it is.
+    fn bands(&self) -> metrics::Bands {
+        metrics::bands(self.h, self.top)
+    }
+
+    /// Moves what follows the window size and the update banner: the
+    /// right-anchored and the stretching widgets for the width, the list,
+    /// the Lyrics view and the bottom strip for the height, and everything
+    /// under the title bar when the banner comes or goes.
     fn place(&mut self, ui: &mut Ui) {
         let (w, h) = ui.size();
         let w = w.max(metrics::MIN_W);
         self.w = w;
         self.h = h;
         let ids = self.ids;
+        let notice = self
+            .snap
+            .as_ref()
+            .is_some_and(|s| s.settings.update.is_some());
+        let top = metrics::banner_height(notice);
+        if top != self.top {
+            let dy = top - self.top;
+            self.top = top;
+            for id in ids.below_banner().into_iter().flatten() {
+                if let Some(r) = ui.rect(id) {
+                    ui.set_rect(id, r.offset(0.0, dy));
+                }
+            }
+            // The bands are painted by the window.
+            ui.invalidate();
+        }
+        let bands = self.bands();
+        if let (true, Some(id)) = (notice, ids.banner) {
+            ui.set_rect(
+                id,
+                Rect::new(1.0, bands.banner, w - 1.0, bands.banner + top),
+            );
+        }
+        // A mockup box, moved down by the banner.
+        let c = |x: f32, y: f32, w: f32, h: f32| c(x, y + top, w, h);
         // Extra width over the design, and the right gutter (mockup x 330).
         let x = metrics::stretch(w);
         let gutter = 330.0 + x;
@@ -807,15 +1071,15 @@ impl MainWin {
             }
         }
 
-        let bottom = h - 1.0 - 24.0;
+        let (list_top, lyrics_top) = (bands.list, bands.lyrics);
         if let Some(id) = ids.list {
-            ui.set_rect(id, Rect::new(1.0, LIST_TOP, w - 1.0, bottom.max(LIST_TOP)));
+            ui.set_rect(id, Rect::new(1.0, list_top, w - 1.0, bands.strip));
             ui.update::<List, _>(id, |l| l.update_sb());
         }
         if let Some(id) = ids.lyrics {
             ui.set_rect(
                 id,
-                Rect::new(1.0, LYRICS_TOP, w - 1.0, bottom.max(LYRICS_TOP)),
+                Rect::new(1.0, lyrics_top, w - 1.0, bands.strip.max(lyrics_top)),
             );
             ui.update::<LyricsView, _>(id, |l| l.resized());
         }
@@ -824,11 +1088,11 @@ impl MainWin {
         for (id, top) in [
             (
                 ids.open_folder,
-                LYRICS_TOP + 84.0 + 36.0 + 12.0 + 18.0 + 6.0 + 34.0 + 16.0,
+                lyrics_top + 84.0 + 36.0 + 12.0 + 18.0 + 6.0 + 34.0 + 16.0,
             ),
             (
                 ids.empty_add,
-                LIST_TOP + 58.0 + 40.0 + 12.0 + 18.0 + 6.0 + 34.0 + 16.0,
+                list_top + 58.0 + 40.0 + 12.0 + 18.0 + 6.0 + 34.0 + 16.0,
             ),
         ] {
             if let Some(id) = id {
@@ -844,29 +1108,6 @@ impl MainWin {
                 .map(|b| b.base.rect)
                 .unwrap_or_default();
             ui.set_rect(id, Rect::xywh(r.l, h - 1.0 - 22.0, r.w(), 20.0));
-        }
-        // The update notice ends where the status text ends (18 from the
-        // edge, clear of the size grip): link, then ×.
-        let version = self
-            .snap
-            .as_ref()
-            .and_then(|s| s.settings.update.as_ref().map(|u| u.version.clone()));
-        if let (Some(version), Some(link), Some(close)) = (version, ids.update, ids.update_x) {
-            let add_r = ids
-                .add
-                .and_then(|id| ui.get::<Button>(id))
-                .map_or(100.0, |b| b.base.rect.r);
-            let right = w - 19.0;
-            let top = h - 1.0 - 22.0;
-            ui.set_rect(close, Rect::xywh(right - 14.0, top, 14.0, 20.0));
-            ui.update::<Button, _>(link, |b| {
-                b.label = update_label(&version, false);
-                if right - 15.0 - b.preferred_width() < add_r + 4.0 {
-                    b.label = update_label(&version, true);
-                }
-                let bw = b.preferred_width();
-                b.base.rect = Rect::xywh(right - 15.0 - bw, top, bw, 20.0);
-            });
         }
     }
 
@@ -1152,7 +1393,7 @@ impl MainWin {
         let y = ui
             .get::<List>(id)
             .and_then(|l| l.row_top(row))
-            .unwrap_or(LIST_TOP);
+            .unwrap_or(self.bands().list);
         let Some(rows) = self.list_mut(ui, |l| l.context_at(y + 5.0)).flatten() else {
             return;
         };
@@ -1194,6 +1435,9 @@ impl MainWin {
         // Title and meta: from the cover to the right gutter.
         let tw = 250.0 + metrics::stretch(self.w);
         let drop = t.c(C::TextDrop);
+        // Mockup boxes, moved down by the update banner.
+        let top = self.top;
+        let c = |x: f32, y: f32, w: f32, h: f32| c(x, y + top, w, h);
         let cov = c(8.0, 34.0, 64.0, 64.0);
         match &s.now {
             Some(n) => {
@@ -1261,12 +1505,12 @@ impl MainWin {
 
     fn paint_empty(&self, p: &mut Painter) {
         let t = p.theme;
-        let bottom = self.h - 1.0 - 24.0;
-        let r = Rect::new(1.0, LIST_TOP, self.w - 1.0, bottom);
+        let bands = self.bands();
+        let r = Rect::new(1.0, bands.list, self.w - 1.0, self.h - 1.0 - 24.0);
         p.fill_rect(r, t.c(C::ListBg));
         // A centred column of the design's width (the text wraps as there).
         let cx = (self.w / 2.0).round();
-        let top = LIST_TOP + 58.0;
+        let top = bands.list + 58.0;
         icons::draw(
             p,
             Icon::FolderAdd,
@@ -1349,25 +1593,27 @@ impl Handler for MainWin {
         let bw = w - 2.0;
         skin::title_bar(p, c(0.0, 0.0, bw, 28.0));
         skin::brand(p, 9.0, 6.0, "WinPlayer");
-        skin::header(p, c(0.0, 28.0, bw, 104.0));
+        // Everything below is moved down by the update banner (a widget).
+        let top = self.top;
+        skin::header(p, c(0.0, 28.0 + top, bw, 104.0));
         self.paint_header(p, &s, ui.scale());
-        skin::play_bar(p, c(0.0, 132.0, bw, 62.0));
+        skin::play_bar(p, c(0.0, 132.0 + top, bw, 62.0));
         // Between the seek bar and the volume group.
-        skin::vsep(p, 244.0 + metrics::stretch(w), 140.0, 156.0);
-        skin::vsep(p, 102.0, 165.0, 187.0);
+        skin::vsep(p, 244.0 + metrics::stretch(w), 140.0 + top, 156.0 + top);
+        skin::vsep(p, 102.0, 165.0 + top, 187.0 + top);
         if v.lyrics {
             // View bar: Back to <tab>.
-            let r = c(0.0, 194.0, bw, 30.0);
-            p.fill_rect(r, t.g(wp_ui::theme::G::ViewBar));
+            let r = c(0.0, 194.0 + top, bw, 30.0);
+            p.fill_rect(r, t.g(G::ViewBar));
             p.hline(r.l, r.r, r.t, t.c(C::Highlight));
             p.hline(r.l, r.r, r.b - 1.0, t.c(C::ToolbarBottom));
         } else {
             // The tabs keep their design width at the left; their strip
             // runs on to the right edge.
             if bw > 338.0 {
-                skin::tab_strip(p, c(338.0, 194.0, bw - 338.0, 24.0));
+                skin::tab_strip(p, c(338.0, 194.0 + top, bw - 338.0, 24.0));
             }
-            skin::toolbar(p, c(0.0, 218.0, bw, 28.0));
+            skin::toolbar(p, c(0.0, 218.0 + top, bw, 28.0));
             if v.empty_library {
                 self.paint_empty(p);
             }
@@ -1400,16 +1646,13 @@ impl Handler for MainWin {
             .add
             .and_then(|id| ui.get::<Button>(id))
             .map_or(100.0, |b| b.base.rect.r);
-        // The update notice (two widgets) takes the status text's place.
-        if s.settings.update.is_none() {
-            p.text_drop(
-                &right,
-                Rect::new(add_r + 8.0, strip.t + 1.0, strip.r - 18.0, strip.b),
-                &TextStyle::role(Font::Status).right(),
-                t.c(C::StatusText),
-                t.c(C::TextDrop),
-            );
-        }
+        p.text_drop(
+            &right,
+            Rect::new(add_r + 8.0, strip.t + 1.0, strip.r - 18.0, strip.b),
+            &TextStyle::role(Font::Status).right(),
+            t.c(C::StatusText),
+            t.c(C::TextDrop),
+        );
         skin::size_grip(p, strip.r, strip.b);
     }
 
@@ -1424,7 +1667,7 @@ impl Handler for MainWin {
             return Some(Hit::Grip);
         }
         // Below the header the window does not drag.
-        if y >= 132.0 {
+        if y >= 132.0 + self.top {
             return Some(Hit::Client);
         }
         None
@@ -1463,7 +1706,7 @@ impl Handler for MainWin {
             }
             EventKind::Clicked if is(ids.lcd) => {
                 if s.now.is_some() {
-                    self.toggle_popup(Kind::UpNext, PopupReq::UpNext, Anchor::up_next());
+                    self.toggle_popup(Kind::UpNext, PopupReq::UpNext, Anchor::up_next(self.top));
                 }
             }
             EventKind::Changed { value, dragging } if is(ids.seek) => {
@@ -1504,7 +1747,7 @@ impl Handler for MainWin {
                 self.sh.cmd(Command::SetTab(Tab::ALL[i.min(3)]));
             }
             EventKind::Clicked if is(ids.picker) => {
-                self.toggle_popup(Kind::Picker, PopupReq::Picker, Anchor::picker());
+                self.toggle_popup(Kind::Picker, PopupReq::Picker, Anchor::picker(self.top));
             }
             EventKind::Clicked if is(ids.album_back) => self.sh.cmd(Command::CloseAlbum),
             EventKind::Clicked if is(ids.search) => self.focus_search(ui),
@@ -1512,8 +1755,12 @@ impl Handler for MainWin {
                 self.sh.cmd(Command::AddMusicFolder);
             }
             EventKind::Clicked if is(ids.open_folder) => self.sh.cmd(Command::OpenSongFolder),
-            EventKind::Clicked if is(ids.update) => self.sh.cmd(Command::OpenUpdate),
-            EventKind::Clicked if is(ids.update_x) => self.sh.cmd(Command::DismissUpdate),
+            EventKind::Custom(BANNER_OPEN) if is(ids.banner) => {
+                self.sh.cmd(Command::OpenUpdate);
+            }
+            EventKind::Custom(BANNER_DISMISS) if is(ids.banner) => {
+                self.sh.cmd(Command::DismissUpdate);
+            }
             _ => {}
         }
     }
@@ -1533,7 +1780,7 @@ impl Handler for MainWin {
             let anchor = Anchor::at(Owner::Main, x, y);
             self.sh
                 .send(Do::Open(PopupReq::PlaylistMenu(id), anchor, 0));
-        } else if y < 132.0 && widget.is_none_or(|w| Some(w) == self.ids.cover) {
+        } else if y < 132.0 + self.top && widget.is_none_or(|w| Some(w) == self.ids.cover) {
             let anchor = Anchor::at(Owner::Main, x, y);
             self.sh.send(Do::Open(PopupReq::Settings, anchor, 0));
         }

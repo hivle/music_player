@@ -3099,6 +3099,14 @@ mod tests {
         assert!(f.events.borrow().contains(&AppEvent::UpdateChanged));
         let s = f.b.settings();
         assert_eq!((s.update_check, s.update), (Some(true), None));
+        // Remembered: that version stays hidden.
+        assert_eq!(
+            f.app
+                .borrow_mut()
+                .settings_mut()
+                .get(crate::app::keys::UPDATE_DISMISSED),
+            Some("2.1.0")
+        );
         f.b.command(Command::OpenUpdate);
         assert_eq!(f.urls.borrow().len(), 1);
         f.b.command(Command::SetUpdateCheck(false));

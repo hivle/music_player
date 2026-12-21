@@ -38,6 +38,18 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# The drawing backend off Windows (paint_sk.rs, gfx_sk.rs). Nothing here
+# reaches the Windows build.
+[target.'cfg(not(windows))'.dependencies]
+fontdb = { workspace = true }
+harfrust = { workspace = true }
+skrifa = { workspace = true }
+zeno = { workspace = true }
+
 [[example]]
 name = "ui-demo"
 path = "examples/ui-demo.rs"
+
+[[example]]
+name = "ui-shot"
+path = "examples/ui-shot.rs"

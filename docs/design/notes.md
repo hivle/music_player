@@ -2,7 +2,7 @@
 
 This is one 340×640 layout in the shape of the 2010 QQ Music window. Light mode comes from Silver and dark mode from Midnight.
 `theme.js` is the only colour source: every role is `[light, dark]`, and the mock and `tokens.json` are both built from it.
-Both themes share the layout, metrics, radii, fonts, icon shapes and states; only the values change. Top to bottom: title bar 28 · header 104 · play bar 62 · tabs 24 · list toolbar 28 · list 368 · bottom strip 24.
+Both themes share the layout, metrics, radii, fonts, icon shapes and states; only the values change. Top to bottom: title bar 28 · header 104 · play bar 62 · tabs 24 · list toolbar 28 · list 368 · bottom strip 24. (An update banner, 24, can sit under the title bar: see below.)
 Every edge sits on x=8 and x=330. That now includes the lyric line, which has a frame at rest.
 
 ## Taken from Midnight
@@ -20,8 +20,14 @@ Every edge sits on x=8 and x=330. That now includes the lyric line, which has a 
 - **Albums as a list with 36px covers**: 9 albums with full names; hovering shows a play button.
 - **Lyrics view** replaces the tabs and list with "Back to <tab>" | Lyrics. Lines are centred and the current line is boxed. While it is open, the lyric line reads "Playing from Chill 放松 · 2 of 13".
 - **Bottom strip**: Add music folder… on the left, the count on the right (or `<file>.lrc · synced` in the Lyrics view), and a size grip.
-  When a newer version is known (update reminder), the text on the right gives way to an accent link "Version 2.1.0 is available" with a small × to dismiss it; nothing else moves. If the link does not fit beside the button at 340 wide it shortens to "New: 2.1.0".
 - **Mini mode**: Silver's LCD panel with a 3px progress line, the same 7-segment elapsed time as the main LCD, and Silver's two caption glyphs.
+
+## Update banner (only when a newer version is known)
+- A 24px info bar directly under the title bar, above the header: info icon · "Version 2.1.0 is available" (有新版本 2.1.0) · a link-style **Download** (下载) · × on the right gutter.
+  It is the classic 2010 info bar: pale cream #fffce6→#f7ecba with a #c3b26a line above and below in light, a muted amber-brown #4b4429→#3b351e in dark, so it reads as a notice and not as part of the navy header. Tokens: `gradients.notice`, `colors.notice*`, `metrics.updateBanner`.
+- While it shows, the header, play bar, tabs and toolbar sit 24px lower and the list (or the Lyrics view) is 24px shorter. The window keeps its size and its 340×480 minimum; the bottom strip and its status text do not change.
+- Download opens the release's https page (it is absent when the version file names none). × hides that version for good and the layout goes back. The text's tooltip is the release's one-line note. The text ellipsizes first; the link and × keep their place on the right at any width.
+- It is not a Tab stop and a click on it leaves the list's keyboard focus alone. Mini mode has no banner. A build without an update address never shows it, and then nothing of it is laid out or drawn.
 
 ## How the themes map (same role, two values)
 | role | light (Silver) | dark (Midnight) |

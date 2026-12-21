@@ -330,7 +330,22 @@ impl Shared {
         if snap.settings.theme != theme::mode() {
             window::set_theme_mode(snap.settings.theme);
         }
+        let had_notice = self.snap.borrow().settings.update.is_some();
         *self.snap.borrow_mut() = snap.clone();
+        // The update banner coming or going moves what the picker, Up next
+        // and a context menu hang from: close them rather than leave them
+        // where their anchor was. (The settings menu hangs from the title
+        // bar and stays: its Options toggle can make the banner go.)
+        if had_notice != snap.settings.update.is_some()
+            && self.popup_open().is_some_and(|k| {
+                matches!(
+                    k,
+                    popup::Kind::Picker | popup::Kind::UpNext | popup::Kind::Context
+                )
+            })
+        {
+            self.close_popups(0, false);
+        }
         // Only decoded covers are kept (a miss is asked for again when it
         // is next painted), so nothing needs dropping here.
         let missed = self.cover_missed.replace(false);
@@ -819,11 +834,13 @@ impl Screens {
                 DEMO_SUB.with(|d| d.set(true));
             }
             Demo::Picker => {
-                sh.send(Do::Open(PopupReq::Picker, Anchor::picker(), 0));
+                let top = main.with::<MainWin, _>(|h, _| h.top()).unwrap_or(0.0);
+                sh.send(Do::Open(PopupReq::Picker, Anchor::picker(top), 0));
                 self.hover_popup(2);
             }
             Demo::UpNext => {
-                sh.send(Do::Open(PopupReq::UpNext, Anchor::up_next(), 0));
+                let top = main.with::<MainWin, _>(|h, _| h.top()).unwrap_or(0.0);
+                sh.send(Do::Open(PopupReq::UpNext, Anchor::up_next(top), 0));
                 self.hover_popup(1);
             }
             Demo::ContextMenu(row) => {

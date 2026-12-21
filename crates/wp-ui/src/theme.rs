@@ -346,7 +346,8 @@ fn hc_gradient_role(g: G) -> HcRole {
         | G::LyricsFadeBottom
         | G::Lcd
         | G::Groove
-        | G::SbTrack => HcRole::Window,
+        | G::SbTrack
+        | G::Notice => HcRole::Window,
         G::RowHover | G::MenuHover | G::BtnHover => HcRole::Hot,
         _ => HcRole::Face,
     }

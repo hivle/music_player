@@ -37,10 +37,11 @@ build time.
 - What a build with an address does: a few seconds after start-up, at
   most once a day, off the UI thread, it fetches the file over HTTPS
   (5 s timeouts, user agent `WinPlayer/<version>`, no cookies, nothing
-  else sent) and fails silently. A newer version shows
-  "Version X is available" with a small × in the bottom strip (clicking
-  opens `url` in the browser; × hides that version for good), plus one
-  tray notification if the window is hidden. Settings ▾ → Options →
+  else sent) and fails silently. A newer version shows a one-line banner
+  at the top of the main window, under the title bar: "Version X is
+  available", a Download link (opens `url` in the browser; https only)
+  and a × that hides that version for good; plus one tray notification
+  if the window is hidden. Mini mode shows no banner. Settings ▾ → Options →
   "Check for updates" turns it off. No auto-download, no auto-install.
 - Settings keys: `update.check`, `update.last`, `update.seen`,
   `update.url`, `update.notes`, `update.dismissed`.

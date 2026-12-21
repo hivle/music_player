@@ -157,14 +157,15 @@ impl Anchor {
         }
     }
 
-    /// The picker drop-down: under the picker.
-    pub fn picker() -> Anchor {
-        Anchor::at(Owner::Main, 9.0, 244.0)
+    /// The picker drop-down: under the picker (`top`: the height of the
+    /// update banner, which moves the picker down).
+    pub fn picker(top: f32) -> Anchor {
+        Anchor::at(Owner::Main, 9.0, 244.0 + top)
     }
 
-    /// Up next: under the LCD.
-    pub fn up_next() -> Anchor {
-        Anchor::at(Owner::Main, 81.0, 100.0)
+    /// Up next: under the LCD (`top` as for [`Anchor::picker`]).
+    pub fn up_next(top: f32) -> Anchor {
+        Anchor::at(Owner::Main, 81.0, 100.0 + top)
     }
 }
 

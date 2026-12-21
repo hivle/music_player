@@ -22,6 +22,10 @@ cpal = "0.18"                # audio output off Windows (ALSA, CoreAudio)
 windows = "0.101"            # Win32 / WinRT bindings (features chosen per crate)
 image = { version = "0.25", default-features = false }   # cover decoding off Windows (features chosen in winplayer)
 libc = "0.2"                 # off Windows: local time (localtime_r), worker priority
+fontdb = "0.24"              # off Windows: system font lookup (wp-ui)
+harfrust = "0.16"            # off Windows: text shaping (wp-ui)
+skrifa = "0.50"              # off Windows: glyph outlines and hinting (wp-ui)
+zeno = "0.3"                 # off Windows: shape and glyph rasteriser (wp-ui)
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
