@@ -10,10 +10,7 @@
 use std::any::Any;
 use std::rc::Rc;
 
-use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
-use wp_ui::keys::{
-    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_UP,
-};
+use wp_ui::keys::{VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP};
 
 use wp_ui::geom::Rect;
 use wp_ui::gfx::TextStyle;
@@ -425,13 +422,8 @@ impl List {
     }
 
     fn click_select(&mut self, i: usize) {
-        // SAFETY: plain keyboard state queries.
-        let (ctrl, shift) = unsafe {
-            (
-                GetKeyState(VK_CONTROL as i32) < 0,
-                GetKeyState(VK_SHIFT as i32) < 0,
-            )
-        };
+        let m = wp_ui::window::modifiers();
+        let (ctrl, shift) = (m.ctrl, m.shift);
         let n = self.data.rows.len();
         self.sel.resize(n, false);
         if shift {

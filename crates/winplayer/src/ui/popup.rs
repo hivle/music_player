@@ -10,25 +10,18 @@
 
 use std::rc::Rc;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetParent, GetWindowRect, PostMessageW, SendMessageW, MA_NOACTIVATE, WA_INACTIVE, WM_ACTIVATE,
-    WM_APP, WM_CHAR, WM_CTLCOLOREDIT, WM_KEYDOWN, WM_MOUSEACTIVATE, WM_RBUTTONUP,
-};
 use wp_ui::keys::{VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP};
 
-use wp_ui::edit::NativeEdit;
 use wp_ui::geom::Rect;
 use wp_ui::gfx::TextStyle;
 use wp_ui::icons::{self, Icon};
 use wp_ui::paint::Painter;
 use wp_ui::skin::{self, State};
 use wp_ui::theme::{self, Font, Mode, C, G};
-use wp_ui::window::{Handler, Hit, Key, MouseEvent, Ui};
+use wp_ui::window::{Handler, Hit, Key, MouseEvent, Ui, WidgetId, WinId};
 
 use super::draw::{self, Frame};
+use super::input::{self, Input, InputEvent, InputKind, InputOwner};
 use super::model::*;
 use super::screens::{Do, Owner, Shared, Snap};
 use super::text::{self, tr};
@@ -662,11 +655,6 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
     }
 }
 
-const PROMPT_EDIT: u16 = 1101;
-/// `EM_SETSEL` (Win32 UI Controls).
-const EM_SETSEL: u32 = 0x00B1;
-const WM_PROMPT_KEY: u32 = WM_APP + 0x42;
-
 /// A popup window's handler.
 pub(super) struct PopupWin {
     sh: Rc<Shared>,
@@ -679,7 +667,7 @@ pub(super) struct PopupWin {
     over_x: bool,
     press: Option<(usize, f32)>,
     drag_to: Option<usize>,
-    edit: Option<NativeEdit>,
+    edit: Option<Input>,
     /// Prompt buttons: hovered / pressed (0 = OK, 1 = Cancel).
     btn_hover: Option<usize>,
     done: bool,
@@ -740,15 +728,9 @@ impl PopupWin {
             w - PAD - 8.0 - 6.0,
             PAD + 22.0 + 8.0 + 19.0,
         );
-        self.edit = NativeEdit::create(ui.hwnd(), PROMPT_EDIT, r, ui.dpi(), 12.0);
+        self.edit = Input::create(ui, InputKind::Prompt, r, &p.initial);
         if let Some(ed) = &self.edit {
-            ed.set_text(&p.initial);
-            // SAFETY: our own child EDIT: subclass, focus, select all.
-            unsafe {
-                let _ = SetWindowSubclass(ed.hwnd(), Some(prompt_edit_proc), 2, 0);
-                let _ = SetFocus(Some(ed.hwnd()));
-                SendMessageW(ed.hwnd(), EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-            }
+            ed.focus_select_all();
         }
     }
 
@@ -857,11 +839,7 @@ impl PopupWin {
         }
         let (w, _) = ui.size();
         let (t, _) = self.item_rects().get(i).copied().unwrap_or((0.0, 0.0));
-        let mut wr = RECT::default();
-        // SAFETY: reads our own window's rectangle.
-        unsafe {
-            let _ = GetWindowRect(ui.hwnd(), &mut wr);
-        }
+        let wr = ui.window_rect();
         let s = ui.scale();
         let anchor = super::popup::Anchor {
             screen: Some((
@@ -1292,31 +1270,15 @@ fn x_button(p: &mut Painter, b: Rect, hot: bool) {
     icons::draw(p, Icon::Remove, b.centered(8.0, 8.0), t.c(C::BtnGlyph));
 }
 
-/// The prompt EDIT's subclass: Enter / Esc go to the popup.
-extern "system" fn prompt_edit_proc(
-    hwnd: HWND,
-    msg: u32,
-    wp: WPARAM,
-    lp: LPARAM,
-    _id: usize,
-    _data: usize,
-) -> LRESULT {
-    // SAFETY: forwards to our parent / the default subclass procedure.
-    unsafe {
-        if msg == WM_KEYDOWN && (wp.0 as u16 == VK_RETURN || wp.0 as u16 == VK_ESCAPE) {
-            if let Ok(parent) = GetParent(hwnd) {
-                let _ = PostMessageW(Some(parent), WM_PROMPT_KEY, wp, LPARAM(0));
-            }
-            return LRESULT(0);
+impl InputOwner for PopupWin {
+    fn input(&mut self) -> (&mut Option<Input>, InputKind) {
+        (&mut self.edit, InputKind::Prompt)
+    }
+
+    fn input_event(&mut self, _ui: &mut Ui, e: InputEvent) {
+        if let InputEvent::Key(vk) = e {
+            self.commit(vk == VK_RETURN);
         }
-        if msg == WM_CHAR && matches!(wp.0, 0x0D | 0x1B) {
-            return LRESULT(0);
-        }
-        if msg == WM_CHAR && wp.0 == 0x01 {
-            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-            return LRESULT(0);
-        }
-        DefSubclassProc(hwnd, msg, wp, lp)
     }
 }
 
@@ -1482,75 +1444,57 @@ impl Handler for PopupWin {
         }
     }
 
-    fn message(&mut self, ui: &mut Ui, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
-        let prompt = matches!(self.body, Body::Prompt(_));
-        match msg {
-            WM_MOUSEACTIVATE if !prompt => Some(LRESULT(MA_NOACTIVATE as isize)),
-            WM_ACTIVATE if !prompt => {
-                // A click activated the menu (focus): closing it is up to
-                // the window that takes over, unless that is not ours.
-                let to = HWND(lp.0 as _);
-                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE
-                    && !self.sh.is_popup(to)
-                    && self.sh.owner_hwnd(self.owner) != Some(to)
-                {
-                    self.sh.send(Do::Close(0));
-                }
-                None
+    fn activation(&mut self, _ui: &mut Ui, active: bool, other: Option<WinId>) {
+        if active {
+            return;
+        }
+        if matches!(self.body, Body::Prompt(_)) {
+            // Clicked away: cancel (after this call).
+            if !self.done {
+                self.done = true;
+                self.sh.send(Do::Close(0));
             }
-            WM_ACTIVATE if prompt => {
-                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
-                    // Clicked away: cancel (after this message).
-                    if !self.done {
-                        self.done = true;
-                        self.sh.send(Do::Close(0));
-                    }
-                }
-                None
-            }
-            WM_RBUTTONUP if self.req == PopupReq::Picker => {
-                // Right click on a playlist: its menu (Rename, Delete …).
-                let s = ui.scale();
-                let (x, y) = (
-                    (lp.0 & 0xFFFF) as i16 as f32 / s,
-                    ((lp.0 >> 16) & 0xFFFF) as i16 as f32 / s,
-                );
-                let id = self.index_at(ui, x, y).and_then(|i| match self.entry(i) {
-                    Some(Entry {
-                        act: Act::Cmd(Command::ShowPlaylist(id)),
-                        ..
-                    }) => Some(*id),
-                    _ => None,
-                });
-                if let Some(id) = id {
-                    let mut wr = RECT::default();
-                    // SAFETY: reads our own window's rectangle.
-                    unsafe {
-                        let _ = GetWindowRect(ui.hwnd(), &mut wr);
-                    }
-                    let anchor = Anchor {
-                        screen: Some((
-                            wr.left + (x * s).round() as i32,
-                            wr.top + (y * s).round() as i32,
-                        )),
-                        ..Anchor::at(self.owner, 0.0, 0.0)
-                    };
-                    self.sh
-                        .send(Do::Open(PopupReq::PlaylistMenu(id), anchor, self.level + 1));
-                }
-                Some(LRESULT(0))
-            }
-            WM_PROMPT_KEY => {
-                self.commit(wp.0 as u16 == VK_RETURN);
-                Some(LRESULT(0))
-            }
-            WM_CTLCOLOREDIT => {
-                let theme = ui.theme();
-                self.edit.as_mut()?.ctl_color(wp, lp, &theme)
-            }
-            _ => None,
+        } else if !self.sh.is_popup(other)
+            && (other.is_none() || self.sh.owner_id(self.owner) != other)
+        {
+            // A click activated the menu (focus): closing it is up to
+            // the window that takes over, unless that is not ours.
+            self.sh.send(Do::Close(0));
         }
     }
+
+    fn context_menu(
+        &mut self,
+        ui: &mut Ui,
+        screen: (i32, i32),
+        at: Option<(f32, f32)>,
+        _widget: Option<WidgetId>,
+    ) -> bool {
+        // Right click on a playlist of the picker: its menu (Rename,
+        // Delete …). Nothing anywhere else, and never the system menu.
+        if self.req != PopupReq::Picker {
+            return true;
+        }
+        let Some((x, y)) = at else { return true };
+        let id = self.index_at(ui, x, y).and_then(|i| match self.entry(i) {
+            Some(Entry {
+                act: Act::Cmd(Command::ShowPlaylist(id)),
+                ..
+            }) => Some(*id),
+            _ => None,
+        });
+        if let Some(id) = id {
+            let anchor = Anchor {
+                screen: Some(screen),
+                ..Anchor::at(self.owner, 0.0, 0.0)
+            };
+            self.sh
+                .send(Do::Open(PopupReq::PlaylistMenu(id), anchor, self.level + 1));
+        }
+        true
+    }
+
+    input::native_messages!();
 
     fn key(&mut self, ui: &mut Ui, k: Key) -> bool {
         if matches!(self.body, Body::Prompt(_)) {

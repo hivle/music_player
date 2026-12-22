@@ -14,7 +14,9 @@ use wp_ui::seg7;
 use wp_ui::skin::{self, CapKind};
 use wp_ui::theme::{Font, C, G};
 use wp_ui::widgets::*;
-use wp_ui::window::{Cx, Event, EventKind, Handler, Hit, Key, Ui, Widget, WidgetBase, WidgetId};
+use wp_ui::window::{
+    Cx, Event, EventKind, Handler, Hit, Key, MouseButton, Ui, Widget, WidgetBase, WidgetId, WinId,
+};
 
 use super::draw::{self, Frame};
 use super::main_window::c;
@@ -189,8 +191,7 @@ impl MiniWin {
         ids.volume = Some(ui.add(Slider::new(c(311.0, 23.0, 40.0, 16.0), 0.7, 11.0)));
         // Explorer drops play, as on the main window (the C++ app's mini
         // mode was the main window).
-        // SAFETY: registers our own window for Explorer drops.
-        unsafe { windows::Win32::UI::Shell::DragAcceptFiles(ui.hwnd(), true) };
+        ui.accept_files(true);
         self.built = true;
     }
 
@@ -440,49 +441,28 @@ impl Handler for MiniWin {
         true
     }
 
-    fn message(
-        &mut self,
-        ui: &mut Ui,
-        msg: u32,
-        wp: windows::Win32::Foundation::WPARAM,
-        lp: windows::Win32::Foundation::LPARAM,
-    ) -> Option<windows::Win32::Foundation::LRESULT> {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            WA_INACTIVE, WM_ACTIVATE, WM_DROPFILES, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN,
-            WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
-        };
-        match msg {
-            WM_DROPFILES => {
-                let paths = super::main_window::dropped_paths(wp);
-                if !paths.is_empty() {
-                    self.sh.cmd(Command::OpenPaths(paths));
-                }
-                return Some(windows::Win32::Foundation::LRESULT(0));
-            }
-            WM_NCRBUTTONDOWN => {
-                if self.sh.popup_open().is_some_and(|k| k != Kind::Prompt) {
-                    self.sh.close_popups(0, true);
-                }
-                return Some(windows::Win32::Foundation::LRESULT(0));
-            }
-            WM_RBUTTONUP | WM_NCRBUTTONUP => {
-                super::screens::post_context_menu(ui.hwnd(), lp, msg == WM_NCRBUTTONUP);
-                return Some(windows::Win32::Foundation::LRESULT(0));
-            }
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_NCLBUTTONDOWN => {
-                if self.sh.popup_open().is_some_and(|k| k != Kind::Prompt) {
-                    self.sh.close_popups(0, true);
-                }
-            }
-            WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE => {
-                let to = windows::Win32::Foundation::HWND(lp.0 as _);
-                if !self.sh.is_popup(to) && self.sh.popup_open().is_some_and(|k| k != Kind::Prompt)
-                {
-                    self.sh.close_popups(0, true);
-                }
-            }
-            _ => {}
+    fn button_down(&mut self, _ui: &mut Ui, _button: MouseButton) {
+        self.close_menus();
+    }
+
+    fn activation(&mut self, _ui: &mut Ui, active: bool, other: Option<WinId>) {
+        if !active && !self.sh.is_popup(other) {
+            self.close_menus();
         }
-        None
+    }
+
+    fn files_dropped(&mut self, _ui: &mut Ui, paths: Vec<String>) {
+        self.sh.cmd(Command::OpenPaths(paths));
+    }
+}
+
+impl MiniWin {
+    /// A button went down in the window, or it was deactivated towards a
+    /// window that is not a popup: menus close (not the name prompt, which
+    /// closes itself).
+    fn close_menus(&self) {
+        if self.sh.popup_open().is_some_and(|k| k != Kind::Prompt) {
+            self.sh.close_popups(0, true);
+        }
     }
 }

@@ -26,21 +26,10 @@
 use std::any::Any;
 use std::rc::Rc;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-use windows::Win32::UI::Shell::{
-    DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, SetWindowSubclass, HDROP,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetParent, PostMessageW, SendMessageW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_COMMAND,
-    WM_CTLCOLOREDIT, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN, WM_NCRBUTTONDOWN,
-    WM_NCRBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
-};
 use wp_ui::keys::{
-    VK_BACK, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+    VK_BACK, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 
-use wp_ui::edit::NativeEdit;
 use wp_ui::geom::Rect;
 use wp_ui::gfx::TextStyle;
 use wp_ui::icons::{self, Icon, Transport};
@@ -50,10 +39,12 @@ use wp_ui::skin::{self, CapKind};
 use wp_ui::theme::{self, Font, C, G};
 use wp_ui::widgets::*;
 use wp_ui::window::{
-    self, Cx, Event, EventKind, Handler, Hit, Key, Ui, Widget, WidgetBase, WidgetId,
+    self, Cx, Event, EventKind, Handler, Hit, Key, MouseButton, Ui, Widget, WidgetBase, WidgetId,
+    WinId,
 };
 
 use super::draw::{self, Frame};
+use super::input::{self, Input, InputEvent, InputKind, InputOwner};
 use super::list::{List, ListOut};
 use super::lyrics::{Content, LyricsView};
 use super::metrics;
@@ -67,10 +58,6 @@ pub(super) fn c(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::xywh(x + 1.0, y + 1.0, w, h)
 }
 
-const EDIT_ID: u16 = 1001;
-/// `EM_SETSEL` (Win32 UI Controls).
-const EM_SETSEL: u32 = 0x00B1;
-const WM_EDIT_KEY: u32 = WM_APP + 0x41;
 const TIMER_EDIT: usize = window::USER_TIMER_BASE + 1;
 
 /// [`Banner`]'s events (`EventKind::Custom`).
@@ -381,7 +368,7 @@ pub(super) struct MainWin {
     built: bool,
     ids: Ids,
     snap: Option<Rc<Snap>>,
-    edit: Option<NativeEdit>,
+    edit: Option<Input>,
     /// Seek knob held: the LCD shows this time.
     seek_drag: Option<f64>,
     /// Last whole second shown in the LCD.
@@ -674,8 +661,8 @@ impl MainWin {
         // The update banner: hidden until a newer version is known.
         ids.banner = Some(ui.add(Banner::new()));
 
-        // SAFETY: registers our own window for Explorer drops.
-        unsafe { DragAcceptFiles(ui.hwnd(), true) };
+        // Explorer drops play.
+        ui.accept_files(true);
         self.built = true;
     }
 
@@ -910,7 +897,7 @@ impl MainWin {
                 ui.update::<SearchBox, _>(id, |sb| sb.focused_edit = false);
             } else if let Some(ed) = &self.edit {
                 // `place` below moves it with the search box.
-                if ed.text() != v.search && !text_is_focused(ed.hwnd()) {
+                if ed.text() != v.search && !ed.has_focus() {
                     ed.set_text(&v.search);
                 }
             }
@@ -1297,23 +1284,11 @@ impl MainWin {
                 .get::<SearchBox>(sid)
                 .map(|s| s.edit_rect())
                 .unwrap_or_default();
-            self.edit = NativeEdit::create(ui.hwnd(), EDIT_ID, r, ui.dpi(), 12.0);
-            if let Some(ed) = &self.edit {
-                ed.set_text(&self.snap().view.search);
-                // SAFETY: subclasses our own child EDIT; the procedure only
-                // posts to its parent.
-                unsafe {
-                    let _ = SetWindowSubclass(ed.hwnd(), Some(edit_proc), 1, 0);
-                }
-            }
+            self.edit = Input::create(ui, InputKind::Search, r, &self.snap().view.search);
             ui.update::<SearchBox, _>(sid, |s| s.focused_edit = true);
         }
         if let Some(ed) = &self.edit {
-            // SAFETY: focuses our own child window and selects its text.
-            unsafe {
-                let _ = SetFocus(Some(ed.hwnd()));
-                SendMessageW(ed.hwnd(), EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-            }
+            ed.focus_select_all();
         }
     }
 
@@ -1325,10 +1300,7 @@ impl MainWin {
     }
 
     fn focus_list(&mut self, ui: &mut Ui) {
-        // SAFETY: focuses our own window.
-        unsafe {
-            let _ = SetFocus(Some(ui.hwnd()));
-        }
+        ui.focus_window();
         if let Some(id) = self.ids.list {
             ui.set_focus(Some(id));
         }
@@ -1536,42 +1508,62 @@ impl MainWin {
     }
 }
 
-fn text_is_focused(h: HWND) -> bool {
-    // SAFETY: plain query.
-    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == h }
+impl MainWin {
+    /// A button went down in the window, or it was deactivated towards
+    /// `other`: menus close (not the name prompt, which closes itself).
+    fn close_menus(&self) {
+        if self.sh.popup_open().is_some_and(|k| k != Kind::Prompt) {
+            self.sh.close_popups(0, true);
+        }
+    }
 }
 
-/// The search EDIT's subclass: Esc / Enter / Down / Tab go to the window.
-extern "system" fn edit_proc(
-    hwnd: HWND,
-    msg: u32,
-    wp: WPARAM,
-    lp: LPARAM,
-    _id: usize,
-    _data: usize,
-) -> LRESULT {
-    // SAFETY: forwards to our parent / the default subclass procedure.
-    unsafe {
-        if msg == WM_KEYDOWN {
-            let vk = wp.0 as u16;
-            if vk == VK_ESCAPE || vk == VK_RETURN || vk == VK_DOWN || vk == VK_TAB {
-                if let Ok(parent) = GetParent(hwnd) {
-                    let _ = PostMessageW(Some(parent), WM_EDIT_KEY, WPARAM(vk as usize), LPARAM(0));
+impl InputOwner for MainWin {
+    fn input(&mut self) -> (&mut Option<Input>, InputKind) {
+        (&mut self.edit, InputKind::Search)
+    }
+
+    fn input_event(&mut self, ui: &mut Ui, e: InputEvent) {
+        match e {
+            InputEvent::Key(vk) => {
+                if vk == VK_ESCAPE {
+                    if let Some(ed) = &self.edit {
+                        ed.set_text("");
+                    }
+                    self.sh.cmd(Command::Search(String::new()));
+                    self.drop_edit(ui);
+                    self.focus_list(ui);
+                } else if vk == VK_RETURN {
+                    // Play the first song shown.
+                    let first = self.snap().list.rows.iter().position(|r| !r.is_header());
+                    let id = self.snap().list.id;
+                    if let Some(i) = first {
+                        self.sh.cmd(Command::Play(Rows {
+                            list: id,
+                            rows: vec![i],
+                        }));
+                    }
+                } else {
+                    self.focus_list(ui);
                 }
-                return LRESULT(0);
+            }
+            InputEvent::Changed => {
+                let Some(text) = self.edit.as_ref().map(Input::text) else {
+                    return;
+                };
+                if let Some(id) = self.ids.search {
+                    ui.update::<SearchBox, _>(id, |s| s.text = text.clone());
+                }
+                if text != self.snap().view.search {
+                    self.sh.cmd(Command::Search(text));
+                }
+            }
+            InputEvent::FocusLost => {
+                if self.edit.as_ref().is_some_and(|e| e.text().is_empty()) {
+                    ui.set_timer(TIMER_EDIT, 1);
+                }
             }
         }
-        if msg == WM_CHAR {
-            match wp.0 {
-                0x0D | 0x1B | 0x09 => return LRESULT(0),
-                0x01 => {
-                    SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-                    return LRESULT(0);
-                }
-                _ => {}
-            }
-        }
-        DefSubclassProc(hwnd, msg, wp, lp)
     }
 }
 
@@ -1908,113 +1900,19 @@ impl Handler for MainWin {
         }
     }
 
-    fn message(&mut self, ui: &mut Ui, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
-        match msg {
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_NCLBUTTONDOWN => {
-                if self.sh.popup_open().is_some_and(|k| k != Kind::Prompt) {
-                    self.sh.close_popups(0, true);
-                }
-                None
-            }
-            WM_ACTIVATE => {
-                let to = HWND(lp.0 as _);
-                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE
-                    && !self.sh.is_popup(to)
-                    && self.sh.popup_open().is_some_and(|k| k != Kind::Prompt)
-                {
-                    self.sh.close_popups(0, true);
-                }
-                None
-            }
-            WM_NCRBUTTONDOWN => {
-                // The header is a caption: no system menu, ours on release.
-                if self.sh.popup_open().is_some_and(|k| k != Kind::Prompt) {
-                    self.sh.close_popups(0, true);
-                }
-                Some(LRESULT(0))
-            }
-            WM_RBUTTONUP | WM_NCRBUTTONUP => {
-                super::screens::post_context_menu(ui.hwnd(), lp, msg == WM_NCRBUTTONUP);
-                Some(LRESULT(0))
-            }
-            WM_DROPFILES => {
-                let paths = dropped_paths(wp);
-                if !paths.is_empty() {
-                    self.sh.cmd(Command::OpenPaths(paths));
-                }
-                Some(LRESULT(0))
-            }
-            WM_EDIT_KEY => {
-                let vk = wp.0 as u16;
-                if vk == VK_ESCAPE {
-                    if let Some(ed) = &self.edit {
-                        ed.set_text("");
-                    }
-                    self.sh.cmd(Command::Search(String::new()));
-                    self.drop_edit(ui);
-                    self.focus_list(ui);
-                } else if vk == VK_RETURN {
-                    // Play the first song shown.
-                    let first = self.snap().list.rows.iter().position(|r| !r.is_header());
-                    let id = self.snap().list.id;
-                    if let Some(i) = first {
-                        self.sh.cmd(Command::Play(Rows {
-                            list: id,
-                            rows: vec![i],
-                        }));
-                    }
-                } else {
-                    self.focus_list(ui);
-                }
-                Some(LRESULT(0))
-            }
-            _ => {
-                let theme = ui.theme();
-                let ed = self.edit.as_mut()?;
-                match msg {
-                    WM_CTLCOLOREDIT => ed.ctl_color(wp, lp, &theme),
-                    WM_COMMAND if wp.0 & 0xFFFF == EDIT_ID as usize => {
-                        const EN_CHANGE: usize = 0x0300;
-                        const EN_KILLFOCUS: usize = 0x0200;
-                        let text = ed.text();
-                        let code = wp.0 >> 16;
-                        if code == EN_CHANGE {
-                            if let Some(id) = self.ids.search {
-                                ui.update::<SearchBox, _>(id, |s| s.text = text.clone());
-                            }
-                            if text != self.snap().view.search {
-                                self.sh.cmd(Command::Search(text));
-                            }
-                        } else if code == EN_KILLFOCUS && text.is_empty() {
-                            ui.set_timer(TIMER_EDIT, 1);
-                        }
-                        Some(LRESULT(0))
-                    }
-                    _ => None,
-                }
-            }
-        }
+    fn button_down(&mut self, _ui: &mut Ui, _button: MouseButton) {
+        self.close_menus();
     }
-}
 
-/// The files of an Explorer drop (`WM_DROPFILES`'s `wParam`); releases the
-/// drop. A name that is not valid Unicode is skipped, never opened lossily.
-pub(super) fn dropped_paths(wp: WPARAM) -> Vec<String> {
-    let drop = HDROP(wp.0 as _);
-    let mut paths = Vec::new();
-    // SAFETY: reads the file names of the drop Windows handed us, then
-    // releases it.
-    unsafe {
-        let n = DragQueryFileW(drop, u32::MAX, None);
-        for i in 0..n {
-            let len = DragQueryFileW(drop, i, None) as usize;
-            let mut buf = vec![0u16; len + 1];
-            let got = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
-            if let Ok(p) = String::from_utf16(&buf[..got.min(len)]) {
-                paths.push(p);
-            }
+    fn activation(&mut self, _ui: &mut Ui, active: bool, other: Option<WinId>) {
+        if !active && !self.sh.is_popup(other) {
+            self.close_menus();
         }
-        DragFinish(drop);
     }
-    paths
+
+    fn files_dropped(&mut self, _ui: &mut Ui, paths: Vec<String>) {
+        self.sh.cmd(Command::OpenPaths(paths));
+    }
+
+    input::native_messages!();
 }

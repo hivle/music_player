@@ -6,8 +6,11 @@
 //! Direct2D / DirectWrite on Windows (`paint.rs`, `gfx.rs`), and a
 //! software one elsewhere (`paint_sk.rs`, `gfx_sk.rs`: zeno coverage
 //! masks, HarfRust + skrifa for text) that draws into a BGRA pixel
-//! buffer. Everything else is the same code on every platform, except
-//! the windows themselves ([`window`]), which exist on Windows only so far.
+//! buffer. Everything else is the same code on every platform — also
+//! the logic of a window ([`ui`]: widgets, hover / press / focus,
+//! tooltips, timers) — except the native windows themselves ([`window`]:
+//! `window.rs` on Windows; elsewhere `window_none.rs`, a placeholder
+//! with the portable types and no windows, until the winit backend).
 
 pub mod geom;
 pub mod icons;
@@ -19,7 +22,9 @@ pub mod path;
 pub mod seg7;
 pub mod skin;
 pub mod text_style;
+pub mod textfield;
 pub mod theme;
+pub mod ui;
 pub mod widget;
 pub mod widgets;
 
@@ -39,9 +44,6 @@ pub mod gfx;
 #[path = "paint_sk.rs"]
 pub mod paint;
 
-/// Off Windows there are no windows yet: only the widget base, under the
-/// path the shared widgets import it by.
 #[cfg(not(windows))]
-pub mod window {
-    pub use crate::widget::{Cx, Event, EventKind, Key, TipPlace, Widget, WidgetBase, WidgetId};
-}
+#[path = "window_none.rs"]
+pub mod window;

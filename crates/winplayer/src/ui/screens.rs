@@ -2,41 +2,28 @@
 //! commands to the model and keeps every window in step with it.
 //!
 //! Flow: a window handler turns a click into a [`Do`] and queues it
-//! ([`Shared::send`]); a hidden message-only window (the *pump*) runs the
-//! queue from the message loop, outside every window procedure of the
-//! screens, calls [`ViewModel::command`], re-reads the model into a
+//! ([`Shared::send`]); the *pump* ([`Shared::run`], deferred with
+//! [`wp_ui::window::defer`]) runs the queue from the event loop, outside
+//! every window callback of the screens, calls [`ViewModel::command`],
+//! re-reads the model into a
 //! [`Snap`] and hands it to each window. Painting only uses the snapshot,
 //! so a modal dialog opened by the model (a file dialog) never meets a
 //! borrowed model.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Instant;
-
-use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
-    IsIconic, IsZoomed, PostMessageW, RegisterClassExW, SetWindowLongPtrW, GWLP_USERDATA,
-    HWND_MESSAGE, WINDOWPLACEMENT, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WNDCLASSEXW,
-};
 
 use wp_ui::geom::Rect;
 use wp_ui::theme::{self, Mode};
-use wp_ui::window::{self, Window, WindowOptions};
+use wp_ui::window::{self, WinId, Window, WindowOptions};
 
 use super::main_window::MainWin;
 use super::metrics;
 use super::mini::MiniWin;
 use super::model::*;
 use super::popup::{self, Anchor, PopupReq, PopupWin};
-
-const WM_PUMP: u32 = WM_APP + 0x31;
 
 /// Everything the screens draw, read from the model in one go.
 pub(super) struct Snap {
@@ -106,9 +93,10 @@ pub(super) enum Owner {
 
 /// State shared by the screens' windows and the pump.
 pub(super) struct Shared {
+    /// Itself, for the closures it defers.
+    me: Weak<Shared>,
     model: Rc<RefCell<dyn ViewModel>>,
     queue: RefCell<VecDeque<Do>>,
-    pump: Cell<HWND>,
     posted: Cell<bool>,
     busy: Cell<bool>,
     /// The model changed for a reason the screens did not cause
@@ -142,10 +130,12 @@ impl Shared {
 
     fn post(&self) {
         if !self.posted.replace(true) {
-            // SAFETY: posts to our own message-only window.
-            unsafe {
-                let _ = PostMessageW(Some(self.pump.get()), WM_PUMP, WPARAM(0), LPARAM(0));
-            }
+            let me = self.me.clone();
+            window::defer(move || {
+                if let Some(sh) = me.upgrade() {
+                    sh.run();
+                }
+            });
         }
     }
 
@@ -227,9 +217,9 @@ impl Shared {
         matches!(self.closed.get(), Some((k, t)) if k == kind && t.elapsed().as_millis() < 400)
     }
 
-    /// Whether `h` is one of the open popups.
-    pub fn is_popup(&self, h: HWND) -> bool {
-        !h.is_invalid() && self.popups.borrow().iter().any(|(_, w)| w.hwnd() == h)
+    /// Whether `id` is one of the open popups.
+    pub fn is_popup(&self, id: Option<WinId>) -> bool {
+        id.is_some_and(|id| self.popups.borrow().iter().any(|(_, w)| w.id() == id))
     }
 
     /// Forwards a key to the top popup. True if used.
@@ -252,12 +242,17 @@ impl Shared {
         }
     }
 
-    pub(super) fn owner_hwnd(&self, o: Owner) -> Option<HWND> {
+    /// The window popups of `o` hang from, while it exists.
+    fn owner_win(&self, o: Owner) -> Option<Window> {
         let w = match o {
             Owner::Main => self.main.borrow().clone(),
             Owner::Mini => self.mini.borrow().clone(),
         };
-        w.filter(Window::alive).map(|w| w.hwnd())
+        w.filter(Window::alive)
+    }
+
+    pub(super) fn owner_id(&self, o: Owner) -> Option<WinId> {
+        self.owner_win(o).map(|w| w.id())
     }
 
     // ---- the pump ----
@@ -378,28 +373,19 @@ impl Shared {
     fn open(self: &Rc<Self>, req: PopupReq, anchor: Anchor, level: usize) {
         self.close_popups(level, false);
         let snap = self.snap();
-        let Some(owner) = self.owner_hwnd(anchor.owner) else {
+        let Some(owner) = self.owner_win(anchor.owner) else {
             return;
         };
         let body = popup::build(&req, &snap);
+        let activate = req.kind() == popup::Kind::Prompt;
         let (w, h) = body.size();
         // Screen position: the anchor's client point on the owner, kept
         // inside the work area of its monitor.
-        let scale = window_scale(owner);
+        let scale = owner.scale();
         let (wpx, hpx) = ((w * scale).round() as i32, (h * scale).round() as i32);
         let (mut x, mut y) = match anchor.screen {
             Some(p) => p,
-            None => {
-                let mut pt = POINT {
-                    x: (anchor.x * scale).round() as i32,
-                    y: (anchor.y * scale).round() as i32,
-                };
-                // SAFETY: converts a point of our own window.
-                unsafe {
-                    let _ = ClientToScreen(owner, &mut pt);
-                }
-                (pt.x, pt.y)
-            }
+            None => owner.client_to_screen(anchor.x, anchor.y),
         };
         if anchor.right_aligned {
             x -= wpx;
@@ -407,7 +393,7 @@ impl Shared {
         if anchor.above {
             y -= hpx;
         }
-        if let Some(wa) = work_area(x, y) {
+        if let Some(wa) = window::work_area_at(x, y) {
             if x + wpx > wa.right {
                 x = (wa.right - wpx).max(wa.left);
             }
@@ -421,12 +407,13 @@ impl Shared {
             title: String::new(),
             size: (w, h),
             pos: Some((x, y)),
-            owner: Some(owner),
+            owner: Some(owner.id()),
             topmost: true,
             tool: true,
+            // Menus never take the activation; the name prompt does.
+            no_activate: !activate,
             ..WindowOptions::default()
         };
-        let activate = req.kind() == popup::Kind::Prompt;
         let handler = PopupWin::new(self.clone(), req.clone(), body, anchor.owner, level);
         if let Some(win) = Window::create(opts, handler) {
             win.show(activate);
@@ -442,10 +429,7 @@ impl Shared {
         self.close_popups(0, false);
         let pos = self.mini_pos.get().or_else(|| {
             // Default: the main window's top-left.
-            let main = self.main.borrow().clone()?;
-            let mut r = RECT::default();
-            // SAFETY: reads our own window's rectangle.
-            unsafe { GetWindowRect(main.hwnd(), &mut r).ok()? };
+            let r = self.main.borrow().clone()?.rect()?;
             Some((r.left, r.top))
         });
         let opts = WindowOptions {
@@ -471,9 +455,7 @@ impl Shared {
         self.close_popups(0, false);
         let mini = self.mini.borrow_mut().take();
         if let Some(w) = mini {
-            let mut r = RECT::default();
-            // SAFETY: reads our own window's rectangle.
-            if unsafe { GetWindowRect(w.hwnd(), &mut r) }.is_ok() {
+            if let Some(r) = w.rect() {
                 self.mini_pos.set(Some((r.left, r.top)));
             }
             let main = self.main.borrow().clone();
@@ -482,109 +464,6 @@ impl Shared {
             }
             w.destroy();
         }
-    }
-}
-
-/// `WM_RBUTTONUP` → `WM_CONTEXTMENU`, posted. `DefWindowProc` sends
-/// `WM_CONTEXTMENU` from inside the window procedure, where wp-ui's state
-/// is busy and drops it (its re-entrant path only defers `WM_COMMAND`);
-/// a posted one arrives through the normal path.
-/// `screen`: `lp` is already in screen coordinates (`WM_NCRBUTTONUP`).
-pub(super) fn post_context_menu(hwnd: HWND, lp: LPARAM, screen: bool) {
-    let mut pt = POINT {
-        x: (lp.0 & 0xFFFF) as i16 as i32,
-        y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32,
-    };
-    // SAFETY: converts a point of our own window and posts to it.
-    unsafe {
-        if !screen {
-            let _ = ClientToScreen(hwnd, &mut pt);
-        }
-        let packed = ((pt.y as u32 & 0xFFFF) << 16) | (pt.x as u32 & 0xFFFF);
-        let _ = PostMessageW(
-            Some(hwnd),
-            windows::Win32::UI::WindowsAndMessaging::WM_CONTEXTMENU,
-            WPARAM(hwnd.0 as usize),
-            LPARAM(packed as i32 as isize),
-        );
-    }
-}
-
-fn work_area(x: i32, y: i32) -> Option<RECT> {
-    use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    };
-    let mut mi = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: monitor queries with a correctly sized struct.
-    unsafe {
-        let m = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
-        GetMonitorInfoW(m, &mut mi).as_bool().then_some(mi.rcWork)
-    }
-}
-
-fn window_scale(hwnd: HWND) -> f32 {
-    // SAFETY: plain query on our own window.
-    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
-    if dpi == 0 {
-        1.0
-    } else {
-        dpi as f32 / 96.0
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The pump window
-// ---------------------------------------------------------------------------
-
-extern "system" fn pump_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if msg == WM_PUMP {
-        // SAFETY: GWLP_USERDATA holds a pointer from Rc::into_raw (set in
-        // Screens::new, never released: the pump lives as long as the app).
-        let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Shared;
-        if !p.is_null() {
-            // SAFETY: see above; take a new strong reference for the call.
-            let sh = unsafe {
-                Rc::increment_strong_count(p);
-                Rc::from_raw(p)
-            };
-            sh.run();
-        }
-        return LRESULT(0);
-    }
-    // SAFETY: default processing.
-    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
-}
-
-fn create_pump() -> Option<HWND> {
-    // SAFETY: registers a class and creates a message-only window.
-    unsafe {
-        let inst = GetModuleHandleW(None).ok()?;
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(pump_proc),
-            hInstance: inst.into(),
-            lpszClassName: w!("WinPlayerScreensPump"),
-            ..Default::default()
-        };
-        RegisterClassExW(&wc);
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("WinPlayerScreensPump"),
-            w!(""),
-            WINDOW_STYLE(0),
-            0,
-            0,
-            0,
-            0,
-            Some(HWND_MESSAGE),
-            None,
-            Some(inst.into()),
-            None,
-        )
-        .ok()
     }
 }
 
@@ -646,15 +525,14 @@ impl Screens {
     /// Creates the main window for `model` (and mini mode if the model is
     /// in it). `None` if a window could not be created.
     pub fn new(model: Rc<RefCell<dyn ViewModel>>, opts: StartOptions) -> Option<Screens> {
-        let pump = create_pump()?;
         let snap = Rc::new(Snap::read(&*model.borrow()));
         if snap.settings.theme != theme::mode() {
             window::set_theme_mode(snap.settings.theme);
         }
-        let sh = Rc::new(Shared {
+        let sh = Rc::new_cyclic(|me| Shared {
+            me: me.clone(),
             model,
             queue: RefCell::new(VecDeque::new()),
-            pump: Cell::new(pump),
             posted: Cell::new(false),
             busy: Cell::new(false),
             stale: Cell::new(false),
@@ -668,10 +546,6 @@ impl Screens {
             closed: Cell::new(None),
             mini_pos: Cell::new(None),
         });
-        // SAFETY: stores a strong reference for the pump's lifetime.
-        unsafe {
-            SetWindowLongPtrW(pump, GWLP_USERDATA, Rc::into_raw(sh.clone()) as isize);
-        }
         let w = opts.width.unwrap_or(metrics::MIN_W).max(metrics::MIN_W);
         let h = opts
             .height
@@ -702,46 +576,33 @@ impl Screens {
         self.sh.post();
     }
 
-    /// The main window handle (tray, media keys, dialogs' owner).
-    pub fn main_hwnd(&self) -> HWND {
-        self.sh
-            .main
-            .borrow()
-            .as_ref()
-            .map(Window::hwnd)
-            .unwrap_or_default()
+    /// The main window (tray, media keys, dialogs' owner); `None` once
+    /// it is destroyed.
+    pub fn main_id(&self) -> Option<WinId> {
+        self.sh.owner_id(Owner::Main)
     }
 
-    /// The mini window handle while mini mode is on.
-    pub fn mini_hwnd(&self) -> Option<HWND> {
-        self.sh.owner_hwnd(Owner::Mini)
+    /// The mini window while mini mode is on.
+    pub fn mini_id(&self) -> Option<WinId> {
+        self.sh.owner_id(Owner::Mini)
     }
 
     /// The window the user sees (mini or main): the owner for dialogs.
-    pub fn top_hwnd(&self) -> HWND {
-        self.mini_hwnd().unwrap_or_else(|| self.main_hwnd())
+    pub fn top_id(&self) -> Option<WinId> {
+        self.mini_id().or_else(|| self.main_id())
     }
 
     /// Shows the visible window again (tray click, second instance).
     pub fn show(&self) {
         self.sh.close_popups(0, false);
-        let w = if self.sh.owner_hwnd(Owner::Mini).is_some() {
+        let w = if self.sh.owner_id(Owner::Mini).is_some() {
             self.sh.mini.borrow().clone()
         } else {
             self.sh.main.borrow().clone()
         };
         if let Some(w) = w {
             w.show(true);
-            // SAFETY: brings our own window to the front.
-            unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::{
-                    IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
-                };
-                if IsIconic(w.hwnd()).as_bool() {
-                    let _ = ShowWindow(w.hwnd(), SW_RESTORE);
-                }
-                let _ = SetForegroundWindow(w.hwnd());
-            }
+            w.restore_and_focus();
         }
     }
 
@@ -752,15 +613,7 @@ impl Screens {
             .into_iter()
             .flatten()
         {
-            if w.alive() {
-                // SAFETY: hides our own window.
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                        w.hwnd(),
-                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                    );
-                }
-            }
+            w.hide();
         }
     }
 
@@ -778,16 +631,15 @@ impl Screens {
         [self.sh.main.borrow().clone(), self.sh.mini.borrow().clone()]
             .into_iter()
             .flatten()
-            // SAFETY: plain query on our own window.
-            .any(|w| w.visible() && !unsafe { IsIconic(w.hwnd()) }.as_bool())
+            .any(|w| w.visible() && !w.is_minimized())
     }
 
     /// Main window position (physical px) and size (width, height; DIPs),
     /// to save.
     pub fn placement(&self) -> Option<((i32, i32), (f32, f32))> {
         let main = self.sh.main.borrow().clone()?;
-        let r = normal_rect(main.hwnd())?;
-        let s = window_scale(main.hwnd());
+        let r = main.normal_rect()?;
+        let s = main.scale();
         let dips = |px: i32| (px as f32 / s).round();
         Some((
             (r.left, r.top),
@@ -810,7 +662,8 @@ impl Screens {
     }
 
     /// Puts the screens into a state without a pointer (screenshots).
-    /// Popups open through the pump, so call [`wp_ui::window::run`] after.
+    /// Popups open through the pump, so call [`wp_ui::window::run`] after
+    /// (and see [`Screens::demo_settle`]).
     pub fn demo(&self, d: Demo) {
         let sh = &self.sh;
         let main = sh.main.borrow().clone();
@@ -848,17 +701,11 @@ impl Screens {
                 self.hover_popup(1);
             }
             Demo::FocusList => {
-                main.with::<MainWin, _>(|h, ui| h.demo(ui, Demo::FocusList));
                 // Keyboard cues on, as after a Tab press.
-                // SAFETY: posts to our own window.
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(main.hwnd()),
-                        windows::Win32::UI::WindowsAndMessaging::WM_UPDATEUISTATE,
-                        WPARAM(2 | (1 << 16)),
-                        LPARAM(0),
-                    );
-                }
+                main.with::<MainWin, _>(|h, ui| {
+                    h.demo(ui, Demo::FocusList);
+                    ui.set_show_focus(true);
+                });
             }
             other => {
                 main.with::<MainWin, _>(|h, ui| h.demo(ui, other));
@@ -872,12 +719,14 @@ impl Screens {
         DEMO_HOVER.with(|d| *d.borrow_mut() = Some((sh, item)));
     }
 
-    /// Ties a pending demo hover to the popup once it exists (called by the
-    /// demo after one turn of the message loop).
+    /// Ties a pending demo hover (or submenu) to the popup once it exists.
+    /// The popup opens from the event loop, so call this from a closure
+    /// given to [`wp_ui::window::defer`] after [`Screens::demo`]: deferred
+    /// closures run in order, and the pump that opens the popup was
+    /// deferred first.
     pub fn demo_settle(&self) {
         if DEMO_SUB.with(Cell::get) {
-            // Stays pending until the menu exists (call again after
-            // another turn of the loop).
+            // Stays pending if the menu does not exist.
             let top = self.sh.popups.borrow().last().map(|(_, w)| w.clone());
             let opened = top
                 .and_then(|w| {
@@ -914,39 +763,4 @@ impl Screens {
 thread_local! {
     static DEMO_SUB: Cell<bool> = const { Cell::new(false) };
     static DEMO_HOVER: RefCell<Option<(Rc<Shared>, usize)>> = const { RefCell::new(None) };
-}
-
-/// The window's restored rectangle in screen coordinates, also while it is
-/// minimised or maximised (`GetWindowRect` then gives the icon's or the
-/// maximised rectangle), as the C++ app's `normal_rect`.
-fn normal_rect(h: HWND) -> Option<RECT> {
-    let mut r = RECT::default();
-    // SAFETY: queries on our own window; out-parameters are live locals.
-    unsafe {
-        if !IsIconic(h).as_bool() && !IsZoomed(h).as_bool() {
-            GetWindowRect(h, &mut r).ok()?;
-            return Some(r);
-        }
-        let mut wpl = WINDOWPLACEMENT {
-            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-            ..Default::default()
-        };
-        GetWindowPlacement(h, &mut wpl).ok()?;
-        r = wpl.rcNormalPosition; // workspace coordinates
-        let mut mi = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
-            let (dx, dy) = (
-                mi.rcWork.left - mi.rcMonitor.left,
-                mi.rcWork.top - mi.rcMonitor.top,
-            );
-            r.left += dx;
-            r.right += dx;
-            r.top += dy;
-            r.bottom += dy;
-        }
-    }
-    Some(r)
 }

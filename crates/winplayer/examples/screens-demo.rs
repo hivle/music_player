@@ -88,7 +88,8 @@ mod demo {
             .and_then(|i| args.get(i + 1).cloned())
     }
 
-    /// Runs queued messages (the screens' pump) for a moment.
+    /// Runs queued messages for a moment, so the main window is on screen
+    /// and painted before a popup is opened over it.
     fn settle() {
         use windows::Win32::UI::WindowsAndMessaging::{
             DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
@@ -198,14 +199,12 @@ mod demo {
             "songs" => screens.demo(Demo::ContextMenu(31)),
             _ => {}
         }
-        settle();
-        screens.demo_settle();
-        if screen == "options" {
-            // The submenu opens from the menu, once that exists.
-            settle();
-            screens.demo_settle();
-            settle();
-        }
+        // The popup opens from the event loop (the screens' pump, deferred
+        // by `demo` above); what is deferred here runs right after it:
+        // the pointer goes over its item or, for "options", the submenu
+        // is asked for (and opens one turn later).
+        let s = screens.clone();
+        window::defer(move || s.demo_settle());
         let code = window::run();
         wp_ui::gfx::shutdown();
         std::process::exit(code);

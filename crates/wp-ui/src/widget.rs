@@ -207,6 +207,9 @@ pub trait Widget: Any {
     fn focusable(&self) -> bool {
         false
     }
+    /// The widget got or lost the keyboard focus inside its window
+    /// (`base().focused` is already set).
+    fn focus_changed(&mut self, _cx: &mut Cx, _focused: bool) {}
     /// Tooltip text now (`None` = no tooltip).
     fn tooltip(&self) -> Option<String> {
         let t = &self.base().tooltip;

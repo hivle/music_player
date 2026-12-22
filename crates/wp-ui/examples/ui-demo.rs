@@ -267,8 +267,13 @@ mod app {
                             .get::<SearchBox>(e.id)
                             .map(|s| s.edit_rect())
                             .unwrap_or_default();
-                        self.edit =
-                            wp_ui::edit::NativeEdit::create(ui.hwnd(), 1001, r, ui.dpi(), 12.0);
+                        self.edit = wp_ui::edit::NativeEdit::create(
+                            ui.id().hwnd(),
+                            1001,
+                            r,
+                            ui.dpi(),
+                            12.0,
+                        );
                         ui.update::<SearchBox, _>(e.id, |s| s.focused_edit = true);
                     }
                     if let Some(ed) = &self.edit {

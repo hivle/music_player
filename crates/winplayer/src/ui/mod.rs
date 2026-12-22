@@ -20,6 +20,11 @@ pub mod metrics;
 pub mod model;
 pub mod text;
 
+// Compiled everywhere although only the Windows screens use it so far:
+// its non-Windows half is what the screens will hold there.
+#[cfg_attr(not(windows), allow(dead_code, unused_macros, unused_imports))]
+mod input;
+
 #[cfg(windows)]
 mod draw;
 #[cfg(windows)]

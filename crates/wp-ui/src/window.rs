@@ -1,4 +1,4 @@
-//! Skinned top-level windows and the widget base.
+//! Skinned top-level windows: the Windows backend.
 //!
 //! A [`Window`] is borderless (no native caption or frame) but keeps the DWM
 //! shadow, taskbar animations and the Alt+Space system menu. It renders with
@@ -11,6 +11,12 @@
 //! widget (backgrounds, lists), and receives widget [`Event`]s, keys, the
 //! context-menu request and timers. Widgets never create HWNDs.
 //!
+//! What is the same on every platform — the widget tree, hover / press /
+//! focus, tooltip timing, the handler trait — is [`crate::ui`]; this file
+//! is the `HWND`, the window procedure that feeds it, the drawing target,
+//! the tooltip popup, the message loop and the system theme. `PlatformWin`
+//! (below) is the handful of Win32 calls `Ui` makes.
+//!
 //! Re-entrancy: window state lives in a `RefCell`. Win32 sometimes sends
 //! messages synchronously while a handler runs (`SetWindowPos` → `WM_SIZE`,
 //! `ReleaseCapture` → `WM_CAPTURECHANGED`); those are answered from plain
@@ -19,7 +25,10 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::Mutex;
 
 use windows::core::{w, Interface, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -30,435 +39,102 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::geom::Rect;
 use crate::gfx::{self, TextStyle};
 use crate::layout::{self, TipAnchor, TipShown};
 use crate::paint::{Canvas, Painter};
-use crate::theme::{self, HighContrast, Mode, Rgba, Theme, C, G};
+use crate::theme::{self, HighContrast, Mode, Rgba, C, G};
+use crate::ui::HitArea;
 
+pub use crate::ui::{
+    trace, Handler, Hit, Modifiers, MouseButton, MouseEvent, PxRect, Resize, Ui, WinId,
+    WindowOptions, USER_TIMER_BASE,
+};
 pub use crate::widget::{Cx, Event, EventKind, Key, TipPlace, Widget, WidgetBase, WidgetId};
 
-// ---------------------------------------------------------------------------
-// Window options and handler
-// ---------------------------------------------------------------------------
-
-/// How the window can be resized by its edges.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Resize {
-    /// Fixed size (only `Ui::set_size`).
-    None,
-    /// Height only (top / bottom edges and the size grip).
-    Vertical,
-    /// Both directions.
-    Both,
-}
-
-/// What a client point is, for `WM_NCHITTEST`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hit {
-    /// Normal client area (widgets).
-    Client,
-    /// Drags the window.
-    Caption,
-    /// Size grip (bottom-right corner).
-    Grip,
-}
-
-/// How to create a window.
-#[derive(Clone, Debug)]
-pub struct WindowOptions {
-    /// Taskbar / Alt+Tab title.
-    pub title: String,
-    /// Size in DIPs (scaled by the DPI of the monitor it lands on).
-    pub size: (f32, f32),
-    /// Screen position in physical pixels; `None` = centred on the primary
-    /// work area.
-    pub pos: Option<(i32, i32)>,
-    /// Owner window (stays above it, minimises with it, no taskbar button).
-    pub owner: Option<HWND>,
-    /// Edge resizing.
-    pub resize: Resize,
-    /// Minimum size in DIPs.
-    pub min_size: (f32, f32),
-    /// Always on top.
-    pub topmost: bool,
-    /// No taskbar button (tool window).
-    pub tool: bool,
-    /// Post `WM_QUIT` when this window is destroyed.
-    pub quit_on_close: bool,
-}
-
-impl Default for WindowOptions {
-    fn default() -> Self {
-        WindowOptions {
-            title: String::new(),
-            size: (320.0, 240.0),
-            pos: None,
-            owner: None,
-            resize: Resize::None,
-            min_size: (80.0, 24.0),
-            topmost: false,
-            tool: false,
-            quit_on_close: false,
-        }
-    }
-}
-
-/// The app side of a window. Every method has a default.
-pub trait Handler: Any {
-    /// Client size changed (create, resize, DPI change): place widgets.
-    fn layout(&mut self, _ui: &mut Ui, _w: f32, _h: f32) {}
-    /// Paints what lies under the widgets (backgrounds, lists).
-    fn paint(&mut self, _ui: &Ui, _p: &mut Painter) {}
-    /// Paints over the widgets (window border, popups drawn in-window).
-    fn paint_over(&mut self, _ui: &Ui, _p: &mut Painter) {}
-    /// A widget event.
-    fn event(&mut self, _ui: &mut Ui, _e: Event) {}
-    /// Hit test of a client point not decided by a widget; `None` = default
-    /// (caption).
-    fn hit_test(&mut self, _ui: &Ui, _x: f32, _y: f32) -> Option<Hit> {
-        None
-    }
-    /// A key nobody else used. Return true if handled.
-    fn key(&mut self, _ui: &mut Ui, _key: Key) -> bool {
-        false
-    }
-    /// Right click or the menu key. `screen` = where to show a menu (px);
-    /// `at` = client DIPs (`None` from the keyboard); `widget` under it.
-    /// Return true if handled (else the system menu shows).
-    fn context_menu(
-        &mut self,
-        _ui: &mut Ui,
-        _screen: (i32, i32),
-        _at: Option<(f32, f32)>,
-        _widget: Option<WidgetId>,
-    ) -> bool {
-        false
-    }
-    /// Mouse events on areas that are not widgets (lists the handler paints
-    /// itself). `kind`: down / up / move / double / leave; return true to
-    /// capture the mouse until the button is released.
-    fn mouse(&mut self, _ui: &mut Ui, _m: MouseEvent) -> bool {
-        false
-    }
-    /// Wheel over a non-widget area. Return true if used.
-    fn wheel(&mut self, _ui: &mut Ui, _x: f32, _y: f32, _notches: f32) -> bool {
-        false
-    }
-    /// Animation tick (when requested with [`Ui::start_animation`]).
-    fn tick(&mut self, _ui: &mut Ui, _dt: f32) {}
-    /// A timer set with [`Ui::set_timer`] fired.
-    fn timer(&mut self, _ui: &mut Ui, _id: usize) {}
-    /// The visible theme changed (already repainting).
-    fn theme_changed(&mut self, _ui: &mut Ui) {}
-    /// The user asked to close (Alt+F4, taskbar). Return true to destroy.
-    fn close(&mut self, _ui: &mut Ui) -> bool {
-        true
-    }
-    /// The window is being destroyed.
-    fn destroyed(&mut self, _ui: &mut Ui) {}
-    /// Raw message hook, called first for every message. `Some` = handled.
-    fn message(&mut self, _ui: &mut Ui, _msg: u32, _wp: WPARAM, _lp: LPARAM) -> Option<LRESULT> {
-        None
-    }
-}
-
-/// A mouse event on a non-widget area.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MouseEvent {
-    /// Left button down.
-    Down(f32, f32),
-    /// Left button double click.
-    Double(f32, f32),
-    /// Left button up.
-    Up(f32, f32),
-    /// Moved (hover, or drag while captured).
-    Move(f32, f32),
-    /// Left the window.
-    Leave,
-}
-
-// ---------------------------------------------------------------------------
-// Ui: window state visible to handlers
-// ---------------------------------------------------------------------------
-
-const TIMER_ANIM: usize = 1;
-const TIMER_TIP: usize = 2;
-const TIMER_PROBE: usize = 3;
-/// First timer id available to [`Ui::set_timer`].
-pub const USER_TIMER_BASE: usize = 100;
-
-/// The window state a [`Handler`] works with: widgets, size, DPI,
-/// invalidation, timers.
-pub struct Ui {
-    hwnd: HWND,
-    dpi: u32,
-    size: (f32, f32),
-    widgets: Vec<Box<dyn Widget>>,
-    hover: Option<WidgetId>,
-    pressed: Option<WidgetId>,
-    focus: Option<WidgetId>,
-    handler_capture: bool,
-    tracking_leave: bool,
-    show_focus: bool,
-    active: bool,
-    events: Vec<Event>,
-    tip_widget: Option<WidgetId>,
-    tip_visible: bool,
-    anim_requested: bool,
-    /// Period the handler asked for ([`Ui::tick_after`]); 0 = frame rate.
-    anim_ms: u32,
-    timer_on: bool,
-    /// Period of the running animation timer.
-    timer_ms: u32,
-    probe_on: bool,
-    last_tick: i64,
-    theme: Theme,
-}
-
-impl Ui {
-    fn new() -> Ui {
-        Ui {
-            hwnd: HWND::default(),
-            dpi: 96,
-            size: (0.0, 0.0),
-            widgets: Vec::new(),
-            hover: None,
-            pressed: None,
-            focus: None,
-            handler_capture: false,
-            tracking_leave: false,
-            show_focus: false,
-            active: false,
-            events: Vec::new(),
-            tip_widget: None,
-            tip_visible: false,
-            anim_requested: false,
-            anim_ms: 0,
-            timer_on: false,
-            timer_ms: 0,
-            probe_on: false,
-            last_tick: 0,
-            theme: theme::current(),
-        }
-    }
-
+impl WinId {
     /// The window handle.
-    pub fn hwnd(&self) -> HWND {
-        self.hwnd
+    pub fn hwnd(self) -> HWND {
+        HWND(self.raw() as usize as *mut _)
     }
 
-    /// Current DPI.
-    pub fn dpi(&self) -> u32 {
-        self.dpi
+    /// The id of a window handle.
+    pub fn from_hwnd(h: HWND) -> WinId {
+        WinId::from_raw(h.0 as usize as u64)
     }
+}
 
-    /// Pixels per DIP.
-    pub fn scale(&self) -> f32 {
-        self.dpi as f32 / 96.0
-    }
-
-    /// DIPs → whole pixels.
-    pub fn to_px(&self, dips: f32) -> i32 {
-        layout::to_px(dips, self.dpi)
-    }
-
-    /// Client size in DIPs.
-    pub fn size(&self) -> (f32, f32) {
-        self.size
-    }
-
-    /// The theme the window draws with.
-    pub fn theme(&self) -> Theme {
-        self.theme
-    }
-
-    /// Whether this is the active (foreground) window.
-    pub fn active(&self) -> bool {
-        self.active
-    }
-
-    /// Adds a widget; returns its id.
-    pub fn add<W: Widget>(&mut self, mut w: W) -> WidgetId {
-        let id = WidgetId(self.widgets.len() as u32);
-        w.base_mut().id = Some(id);
-        let b = w.paint_bounds();
-        self.widgets.push(Box::new(w));
-        self.invalidate_rect(b);
-        self.update_animation();
-        id
-    }
-
-    /// The widget, downcast to its type.
-    pub fn get<W: Widget>(&self, id: WidgetId) -> Option<&W> {
-        self.widgets.get(id.0 as usize)?.as_any().downcast_ref()
-    }
-
-    /// Changes a widget and repaints it (old and new bounds).
-    pub fn update<W: Widget, R>(&mut self, id: WidgetId, f: impl FnOnce(&mut W) -> R) -> Option<R> {
-        let w = self.widgets.get_mut(id.0 as usize)?;
-        let before = w.paint_bounds();
-        let was = (w.base().visible, w.base().enabled);
-        let r = f(w.as_any_mut().downcast_mut()?);
-        let after = w.paint_bounds();
-        let (visible, enabled) = (w.base().visible, w.base().enabled);
-        // Always asked, so the widget's record of what it showed stays true.
-        let changed = w.changed_area();
-        let dirty = layout::dirty_area(before, after, was == (visible, enabled), changed);
-        self.invalidate_rect(dirty);
-        if !visible || !enabled {
-            if self.hover == Some(id) {
-                self.set_hover(None);
-            }
-            if self.pressed == Some(id) {
-                self.cancel_press();
-            }
-        }
-        self.update_animation();
-        Some(r)
-    }
-
-    /// Like [`Ui::update`] but repaints nothing: for a change whose
-    /// visible area the caller knows to be smaller than the widget (call
-    /// [`Ui::invalidate_rect`] with it). The widget's rectangle, visibility
-    /// and enabled state must not change.
-    pub fn update_quiet<W: Widget, R>(
-        &mut self,
-        id: WidgetId,
-        f: impl FnOnce(&mut W) -> R,
-    ) -> Option<R> {
-        let w = self.widgets.get_mut(id.0 as usize)?;
-        let r = f(w.as_any_mut().downcast_mut()?);
-        self.update_animation();
-        Some(r)
-    }
-
-    /// Where a widget is.
-    pub fn rect(&self, id: WidgetId) -> Option<Rect> {
-        self.widgets.get(id.0 as usize).map(|w| w.base().rect)
-    }
-
-    /// Moves a widget.
-    pub fn set_rect(&mut self, id: WidgetId, r: Rect) {
-        if let Some(w) = self.widgets.get_mut(id.0 as usize) {
-            let before = w.paint_bounds();
-            w.base_mut().rect = r;
-            let after = w.paint_bounds();
-            self.invalidate_rect(before.union(&after));
+impl From<RECT> for PxRect {
+    fn from(r: RECT) -> PxRect {
+        PxRect {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
         }
     }
+}
 
-    /// Shows or hides a widget.
-    pub fn set_visible(&mut self, id: WidgetId, v: bool) {
-        if let Some(w) = self.widgets.get_mut(id.0 as usize) {
-            if w.base().visible != v {
-                w.base_mut().visible = v;
-                let b = w.paint_bounds();
-                self.invalidate_rect(b);
-                if !v && self.hover == Some(id) {
-                    self.set_hover(None);
-                }
-                self.update_animation();
-            }
-        }
+// ---------------------------------------------------------------------------
+// PlatformWin: the native calls of `Ui` (see the table in ui.rs)
+// ---------------------------------------------------------------------------
+
+/// The native window a [`Ui`] talks to: its `HWND`.
+#[derive(Clone, Copy)]
+pub(crate) struct PlatformWin(HWND);
+
+// SAFETY (every method): plain Win32 calls on our own window (or, for the
+// null handle, calls that fail harmlessly); out-pointers are live locals.
+impl PlatformWin {
+    pub(crate) fn null() -> PlatformWin {
+        PlatformWin(HWND::default())
     }
 
-    /// Enables or disables a widget.
-    pub fn set_enabled(&mut self, id: WidgetId, e: bool) {
-        if let Some(w) = self.widgets.get_mut(id.0 as usize) {
-            if w.base().enabled != e {
-                w.base_mut().enabled = e;
-                let b = w.paint_bounds();
-                self.invalidate_rect(b);
-                if !e && self.hover == Some(id) {
-                    self.set_hover(None);
-                }
-            }
-        }
+    pub(crate) fn is_null(&self) -> bool {
+        self.0.is_invalid()
     }
 
-    /// The top-most visible widget at a point.
-    pub fn widget_at(&self, x: f32, y: f32) -> Option<WidgetId> {
-        self.widgets
-            .iter()
-            .rposition(|w| w.base().visible && w.hit_test(x, y))
-            .map(|i| WidgetId(i as u32))
+    pub(crate) fn id(&self) -> WinId {
+        WinId::from_hwnd(self.0)
     }
 
-    /// The widget under the pointer.
-    pub fn hovered(&self) -> Option<WidgetId> {
-        self.hover
-    }
-
-    /// Repaints the whole window.
-    pub fn invalidate(&self) {
-        // SAFETY: plain call on our own window.
+    pub(crate) fn invalidate(&self, r: Option<PxRect>) {
+        let pr = r.map(|r| RECT {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        });
         unsafe {
-            let _ = InvalidateRect(Some(self.hwnd), None, false);
+            let _ = InvalidateRect(Some(self.0), pr.as_ref().map(|r| r as *const RECT), false);
         }
     }
 
-    /// Repaints part of the window (DIPs).
-    pub fn invalidate_rect(&self, r: Rect) {
-        if r.is_empty() || self.hwnd.is_invalid() {
-            return;
-        }
-        let s = self.scale();
-        let [left, top, right, bottom] = layout::px_rect(r, s);
-        let pr = RECT {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        // SAFETY: plain call on our own window with a local rect.
-        unsafe {
-            let _ = InvalidateRect(Some(self.hwnd), Some(&pr), false);
-        }
-    }
-
-    /// Resizes the window (DIPs); works for fixed-size windows too.
-    pub fn set_size(&mut self, w: f32, h: f32) {
-        let (pw, ph) = (self.to_px(w), self.to_px(h));
-        with_internal_size(self.hwnd, || {
-            // SAFETY: plain call on our own window.
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    None,
-                    0,
-                    0,
-                    pw,
-                    ph,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
+    pub(crate) fn set_size(&self, w: i32, h: i32) {
+        with_internal_size(self.0, || unsafe {
+            let _ = SetWindowPos(
+                self.0,
+                None,
+                0,
+                0,
+                w,
+                h,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         });
     }
 
-    /// The window rectangle in screen pixels.
-    pub fn window_rect(&self) -> RECT {
-        let mut r = RECT::default();
-        // SAFETY: out-pointer to a local.
-        unsafe {
-            let _ = GetWindowRect(self.hwnd, &mut r);
-        }
-        r
-    }
-
-    /// Moves the window (screen pixels).
-    pub fn move_to(&self, x: i32, y: i32) {
-        // SAFETY: plain call on our own window.
+    pub(crate) fn move_to(&self, x: i32, y: i32) {
         unsafe {
             let _ = SetWindowPos(
-                self.hwnd,
+                self.0,
                 None,
                 x,
                 y,
@@ -469,48 +145,78 @@ impl Ui {
         }
     }
 
-    /// Shows the window.
-    pub fn show(&self, activate: bool) {
-        // SAFETY: plain call on our own window.
+    /// The window rectangle, or `None` once the window is gone.
+    fn try_rect(&self) -> Option<PxRect> {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(self.0, &mut r).ok()? };
+        Some(r.into())
+    }
+
+    pub(crate) fn rect(&self) -> PxRect {
+        self.try_rect().unwrap_or_default()
+    }
+
+    pub(crate) fn client_origin(&self) -> (i32, i32) {
+        let mut pt = POINT::default();
         unsafe {
-            let _ = ShowWindow(
-                self.hwnd,
-                if activate { SW_SHOW } else { SW_SHOWNOACTIVATE },
-            );
+            let _ = ClientToScreen(self.0, &mut pt);
+        }
+        (pt.x, pt.y)
+    }
+
+    pub(crate) fn client_size(&self) -> (i32, i32) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.0, &mut rc);
+        }
+        (rc.right, rc.bottom)
+    }
+
+    pub(crate) fn cursor_pos(&self) -> (i32, i32) {
+        let mut pt = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+        }
+        (pt.x, pt.y)
+    }
+
+    pub(crate) fn show(&self, activate: bool) {
+        unsafe {
+            let _ = ShowWindow(self.0, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
         }
     }
 
-    /// Hides the window.
-    pub fn hide(&self) {
-        // SAFETY: plain call on our own window.
+    pub(crate) fn hide(&self) {
         unsafe {
-            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            let _ = ShowWindow(self.0, SW_HIDE);
         }
     }
 
-    /// Minimises the window.
-    pub fn minimize(&self) {
-        // SAFETY: plain call on our own window.
+    pub(crate) fn minimize(&self) {
         unsafe {
-            let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+            let _ = ShowWindow(self.0, SW_MINIMIZE);
         }
     }
 
-    /// Asks the window to close (as Alt+F4 would). Posted, so it is safe
-    /// from inside a handler.
-    pub fn close(&self) {
-        // SAFETY: posts to our own window.
+    pub(crate) fn restore_and_focus(&self) {
         unsafe {
-            let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            if IsIconic(self.0).as_bool() {
+                let _ = ShowWindow(self.0, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(self.0);
         }
     }
 
-    /// Always on top on / off.
-    pub fn set_topmost(&self, on: bool) {
-        // SAFETY: plain call on our own window.
+    pub(crate) fn request_close(&self) {
+        unsafe {
+            let _ = PostMessageW(Some(self.0), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    pub(crate) fn set_topmost(&self, on: bool) {
         unsafe {
             let _ = SetWindowPos(
-                self.hwnd,
+                self.0,
                 Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }),
                 0,
                 0,
@@ -521,424 +227,278 @@ impl Ui {
         }
     }
 
-    /// Starts a one-shot or repeating app timer: [`Handler::timer`] gets
-    /// `id` (≥ [`USER_TIMER_BASE`]).
-    pub fn set_timer(&self, id: usize, ms: u32) {
-        set_coalescable_timer(self.hwnd, id.max(USER_TIMER_BASE), ms, 10);
-    }
-
-    /// Stops an app timer.
-    pub fn kill_timer(&self, id: usize) {
-        // SAFETY: plain call on our own window.
+    pub(crate) fn focus(&self) {
         unsafe {
-            let _ = KillTimer(Some(self.hwnd), id.max(USER_TIMER_BASE));
+            let _ = SetFocus(Some(self.0));
         }
     }
 
-    /// Requests animation ticks ([`Handler::tick`]) until
-    /// [`Ui::stop_animation`].
-    pub fn start_animation(&mut self) {
-        self.anim_requested = true;
-        self.anim_ms = 0;
-        self.update_animation();
+    pub(crate) fn is_visible(&self) -> bool {
+        unsafe { IsWindowVisible(self.0).as_bool() }
     }
 
-    /// Requests one [`Handler::tick`] in about `ms` milliseconds (10..=1000)
-    /// instead of at the frame rate: for content that changes at known
-    /// times (a clock), so an idle-looking window wakes only when something
-    /// will change. Ticks repeat at that period until the next call to
-    /// `tick_after`, [`Ui::start_animation`] or [`Ui::stop_animation`]; like
-    /// animation ticks they pause while the window is hidden, minimised or
-    /// cloaked. A widget that wants ticks gets the frame rate.
-    pub fn tick_after(&mut self, ms: u32) {
-        self.anim_requested = true;
-        self.anim_ms = ms.clamp(10, 1000);
-        self.update_animation();
+    pub(crate) fn is_minimized(&self) -> bool {
+        unsafe { IsIconic(self.0).as_bool() }
     }
 
-    /// Stops requested ticks (widgets may still ask for their own).
-    pub fn stop_animation(&mut self) {
-        self.anim_requested = false;
-        self.update_animation();
+    fn is_maximized(&self) -> bool {
+        unsafe { IsZoomed(self.0).as_bool() }
     }
 
-    /// Visible, not minimised and not DWM-cloaked (another virtual desktop).
-    pub fn is_really_visible(&self) -> bool {
-        // SAFETY: queries on our own window; out-pointer to a local.
-        unsafe {
-            if !IsWindowVisible(self.hwnd).as_bool() || IsIconic(self.hwnd).as_bool() {
-                return false;
-            }
-            let mut cloaked = 0u32;
-            let ok = DwmGetWindowAttribute(
-                self.hwnd,
+    /// DWM-cloaked: on another virtual desktop.
+    pub(crate) fn is_cloaked(&self) -> bool {
+        let mut cloaked = 0u32;
+        let ok = unsafe {
+            DwmGetWindowAttribute(
+                self.0,
                 DWMWA_CLOAKED,
                 (&mut cloaked as *mut u32).cast(),
                 std::mem::size_of::<u32>() as u32,
-            );
-            !(ok.is_ok() && cloaked != 0)
-        }
-    }
-
-    /// Gives a widget keyboard focus.
-    pub fn set_focus(&mut self, id: Option<WidgetId>) {
-        if self.focus == id {
-            return;
-        }
-        for fid in [self.focus, id].into_iter().flatten() {
-            if let Some(w) = self.widgets.get_mut(fid.0 as usize) {
-                w.base_mut().focused = Some(fid) == id;
-                let b = w.paint_bounds();
-                self.invalidate_rect(b);
-            }
-        }
-        self.focus = id;
-    }
-
-    fn update_animation(&mut self) {
-        if self.hwnd.is_invalid() {
-            return;
-        }
-        let widget_ticks = self
-            .widgets
-            .iter()
-            .any(|w| w.base().visible && w.wants_tick());
-        let want = self.anim_requested || widget_ticks;
-        let vis = want && self.is_really_visible();
-        let ms = if self.anim_ms == 0 || widget_ticks {
-            33
-        } else {
-            self.anim_ms
+            )
         };
-        if vis && (!self.timer_on || ms != self.timer_ms) {
-            // SetTimer on a running id restarts its countdown.
-            set_coalescable_timer(self.hwnd, TIMER_ANIM, ms, (ms / 8).clamp(10, 32));
-            if !self.timer_on {
-                self.last_tick = perf_counter();
-            }
-            self.timer_ms = ms;
-        }
-        if !vis && self.timer_on {
-            // SAFETY: plain call on our own window.
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_ANIM);
-            }
-        }
-        self.timer_on = vis;
-        // Cloaked windows get no message when uncloaked: probe slowly instead.
-        // SAFETY: queries on our own window.
-        let probe = want
-            && !vis
-            && unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() };
-        if probe != self.probe_on {
-            if probe {
-                set_coalescable_timer(self.hwnd, TIMER_PROBE, 1000, 500);
-            } else {
-                // SAFETY: plain call on our own window.
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd), TIMER_PROBE);
-                }
-            }
-            self.probe_on = probe;
-        }
+        ok.is_ok() && cloaked != 0
     }
 
-    /// Returns whether the visible tooltip was placed again.
-    fn with_widget(&mut self, id: WidgetId, f: impl FnOnce(&mut dyn Widget, &mut Cx)) -> bool {
-        let Some(w) = self.widgets.get_mut(id.0 as usize) else {
-            return false;
+    /// Also while minimised or maximised (`GetWindowRect` then gives the
+    /// icon's or the maximised rectangle), as the C++ app's `normal_rect`.
+    pub(crate) fn normal_rect(&self) -> Option<PxRect> {
+        if !self.is_minimized() && !self.is_maximized() {
+            return self.try_rect();
+        }
+        let mut wpl = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
         };
-        let before = w.paint_bounds();
-        let mut cx = Cx {
-            id,
-            events: &mut self.events,
-            dirty: false,
-            tip_dirty: false,
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
         };
-        f(w.as_mut(), &mut cx);
-        let (dirty, tip_dirty) = (cx.dirty, cx.tip_dirty);
-        if dirty {
-            let after = self.widgets[id.0 as usize].paint_bounds();
-            self.invalidate_rect(before.union(&after));
-        }
-        if tip_dirty && self.tip_widget == Some(id) {
-            if self.tip_visible {
-                self.tip_show();
-                return true;
-            } else {
-                // The text appeared (e.g. a caption segment became hovered).
-                let ms = if self.widgets[id.0 as usize].tip_place() == TipPlace::AboveWidget {
-                    120
-                } else {
-                    400
-                };
-                set_coalescable_timer(self.hwnd, TIMER_TIP, ms, 20);
-            }
-        }
-        false
-    }
-
-    fn set_hover(&mut self, id: Option<WidgetId>) {
-        if id == self.hover {
-            return;
-        }
-        if let Some(old) = self.hover {
-            if let Some(w) = self.widgets.get_mut(old.0 as usize) {
-                w.base_mut().hovered = false;
-            }
-            self.with_widget(old, |w, cx| {
-                w.mouse_leave(cx);
-                cx.invalidate();
-            });
-        }
-        self.hover = id;
-        if let Some(new) = id {
-            if let Some(w) = self.widgets.get_mut(new.0 as usize) {
-                w.base_mut().hovered = true;
-                let b = w.paint_bounds();
-                self.invalidate_rect(b);
-            }
-        }
-        self.tip_hover_changed();
-    }
-
-    fn cancel_press(&mut self) {
-        let Some(id) = self.pressed.take() else {
-            return;
-        };
-        if let Some(w) = self.widgets.get_mut(id.0 as usize) {
-            w.base_mut().pressed = false;
-        }
-        self.with_widget(id, |w, cx| {
-            w.capture_lost(cx);
-            cx.invalidate();
-        });
-        release_capture_of(self.hwnd);
-    }
-
-    fn mouse_move(&mut self, x: f32, y: f32) {
-        if let Some(id) = self.pressed {
-            let inside = self.widgets[id.0 as usize].hit_test(x, y);
-            if self.widgets[id.0 as usize].base().hovered != inside {
-                self.widgets[id.0 as usize].base_mut().hovered = inside;
-                let b = self.widgets[id.0 as usize].paint_bounds();
-                self.invalidate_rect(b);
-            }
-            self.with_widget(id, |w, cx| w.mouse_move(cx, x, y));
-            return;
-        }
-        let hit = self
-            .widget_at(x, y)
-            .filter(|id| self.widgets[id.0 as usize].base().enabled);
-        self.set_hover(hit);
-        if let Some(id) = hit {
-            let placed = self.with_widget(id, |w, cx| w.mouse_move(cx, x, y));
-            if !placed
-                && self.tip_visible
-                && self.tip_widget == Some(id)
-                && self.widgets[id.0 as usize].tip_place() == TipPlace::AboveWidget
-            {
-                self.tip_show();
-            }
-        }
-    }
-
-    fn mouse_down(&mut self, x: f32, y: f32, dbl: bool) -> bool {
-        let Some(id) = self.widget_at(x, y) else {
-            return false;
-        };
-        if !self.widgets[id.0 as usize].base().enabled {
-            return true;
-        }
-        if self.pressed.is_some() {
-            self.cancel_press();
-        }
-        self.set_hover(Some(id));
-        if self.widgets[id.0 as usize].tip_place() != TipPlace::AboveWidget {
-            self.tip_hide();
-        }
-        self.pressed = Some(id);
-        self.widgets[id.0 as usize].base_mut().pressed = true;
-        // SAFETY: plain call on our own window.
-        unsafe { SetCapture(self.hwnd) };
-        self.with_widget(id, |w, cx| {
-            if dbl {
-                w.double_click(cx, x, y);
-            } else {
-                w.mouse_down(cx, x, y);
-            }
-            cx.invalidate();
-        });
-        true
-    }
-
-    fn mouse_up(&mut self, x: f32, y: f32) -> bool {
-        let Some(id) = self.pressed.take() else {
-            return false;
-        };
-        self.widgets[id.0 as usize].base_mut().pressed = false;
-        let inside = self.widgets[id.0 as usize].hit_test(x, y);
-        release_capture_of(self.hwnd);
-        self.with_widget(id, |w, cx| {
-            w.mouse_up(cx, x, y, inside);
-            cx.invalidate();
-        });
-        let mut pt = POINT::default();
-        // SAFETY: out-pointers to locals; calls on our own window.
-        let inside_client = unsafe {
-            let _ = GetCursorPos(&mut pt);
-            let _ = ScreenToClient(self.hwnd, &mut pt);
-            let mut rc = RECT::default();
-            let _ = GetClientRect(self.hwnd, &mut rc);
-            pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom
-        };
-        if inside_client {
-            let s = self.scale();
-            self.mouse_move(pt.x as f32 / s, pt.y as f32 / s);
-        } else {
-            self.set_hover(None);
-        }
-        true
-    }
-
-    fn focus_next(&mut self, back: bool) -> bool {
-        let n = self.widgets.len();
-        if n == 0 {
-            return false;
-        }
-        let start = self
-            .focus
-            .map_or(if back { 0 } else { n - 1 }, |f| f.0 as usize);
-        for step in 1..=n {
-            let i = if back {
-                (start + n - step % n) % n
-            } else {
-                (start + step) % n
-            };
-            let w = &self.widgets[i];
-            if w.base().visible && w.base().enabled && w.focusable() {
-                self.set_focus(Some(WidgetId(i as u32)));
-                return true;
-            }
-        }
-        false
-    }
-
-    fn set_show_focus(&mut self, on: bool) {
-        if self.show_focus == on {
-            return;
-        }
-        self.show_focus = on;
-        for w in &mut self.widgets {
-            w.base_mut().show_focus = on;
-        }
-        if let Some(f) = self.focus {
-            let b = self.widgets[f.0 as usize].paint_bounds();
-            self.invalidate_rect(b);
-        }
-    }
-
-    // ---- tooltips ----
-
-    fn tip_hover_changed(&mut self) {
-        // SAFETY: plain call on our own window.
         unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
-        }
-        if self.tip_widget == self.hover {
-            return;
-        }
-        self.tip_hide();
-        self.tip_widget = self.hover;
-        let Some(id) = self.hover else { return };
-        // Started even when the widget has no text yet: it may get one on
-        // the first mouse move (tip_show skips an empty tooltip).
-        let w = &self.widgets[id.0 as usize];
-        if w.tip_place() == TipPlace::AboveWidget {
-            set_coalescable_timer(self.hwnd, TIMER_TIP, 120, 10);
-        } else {
-            set_coalescable_timer(self.hwnd, TIMER_TIP, 400, 20);
+            GetWindowPlacement(self.0, &mut wpl).ok()?;
+            let mut r = wpl.rcNormalPosition; // workspace coordinates
+            if GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+                let (dx, dy) = (
+                    mi.rcWork.left - mi.rcMonitor.left,
+                    mi.rcWork.top - mi.rcMonitor.top,
+                );
+                r.left += dx;
+                r.right += dx;
+                r.top += dy;
+                r.bottom += dy;
+            }
+            Some(r.into())
         }
     }
 
-    fn tip_show(&mut self) {
-        let Some(id) = self.tip_widget else { return };
-        let w = &self.widgets[id.0 as usize];
-        let Some(text) = w.tooltip() else {
-            self.tip_hide();
-            return;
+    pub(crate) fn work_area(&self) -> Option<PxRect> {
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
         };
-        let place = w.tip_place();
-        let widget_top = w.base().rect.t;
-        let mut pt = POINT::default();
-        // SAFETY: out-pointer to a local.
         unsafe {
-            let _ = GetCursorPos(&mut pt);
+            let m = MonitorFromWindow(self.0, MONITOR_DEFAULTTONEAREST);
+            GetMonitorInfoW(m, &mut mi)
+                .as_bool()
+                .then(|| mi.rcWork.into())
         }
-        let s = self.scale();
-        let anchor = match place {
-            TipPlace::Pointer => TipAnchor::Below {
-                x: pt.x + self.to_px(12.0),
-                y: pt.y + self.to_px(20.0),
-            },
-            TipPlace::AboveWidget => {
-                let mut top = POINT {
-                    x: 0,
-                    y: (widget_top * s).floor() as i32,
-                };
-                // SAFETY: converts a local point for our own window.
-                unsafe {
-                    let _ = ClientToScreen(self.hwnd, &mut top);
-                }
-                TipAnchor::Above {
-                    cx: pt.x,
-                    bottom: top.y - self.to_px(3.0),
-                }
-            }
-        };
-        tooltip::show(self.hwnd, &text, anchor, self.dpi);
-        self.tip_visible = true;
     }
 
-    fn tip_hide(&mut self) {
-        if !self.hwnd.is_invalid() {
-            // SAFETY: plain call on our own window.
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
+    pub(crate) fn set_timer(&self, id: usize, ms: u32, tolerance_ms: u32) {
+        set_coalescable_timer(self.0, id, ms, tolerance_ms);
+    }
+
+    pub(crate) fn kill_timer(&self, id: usize) {
+        unsafe {
+            let _ = KillTimer(Some(self.0), id);
+        }
+    }
+
+    pub(crate) fn capture(&self) {
+        unsafe { SetCapture(self.0) };
+    }
+
+    /// Only releases a capture this window holds.
+    pub(crate) fn release_capture(&self) {
+        unsafe {
+            if GetCapture() == self.0 {
+                let _ = ReleaseCapture();
             }
         }
-        if self.tip_visible {
-            tooltip::hide(self.hwnd);
-            self.tip_visible = false;
-        }
     }
 
-    /// Re-reads the hovered widget's tooltip now (e.g. its text changed).
-    pub fn refresh_tooltip(&mut self) {
-        if self.tip_visible {
-            self.tip_show();
-        }
+    pub(crate) fn has_capture(&self) -> bool {
+        unsafe { GetCapture() == self.0 }
     }
 
-    fn take_events(&mut self) -> Vec<Event> {
-        std::mem::take(&mut self.events)
+    pub(crate) fn tip_show(&self, text: &str, anchor: TipAnchor, dpi: u32) {
+        tooltip::show(self.0, text, anchor, dpi);
+    }
+
+    pub(crate) fn tip_hide(&self) {
+        tooltip::hide(self.0);
+    }
+
+    pub(crate) fn accept_files(&self, on: bool) {
+        unsafe { DragAcceptFiles(self.0, on) };
     }
 }
 
-fn perf_counter() -> i64 {
-    let mut v = 0i64;
-    // SAFETY: out-pointer to a local.
-    unsafe {
-        let _ = QueryPerformanceCounter(&mut v);
+/// The modifier keys held down now.
+pub fn modifiers() -> Modifiers {
+    // SAFETY: plain keyboard-state queries.
+    let down = |vk: VIRTUAL_KEY| unsafe { GetKeyState(vk.0 as i32) } < 0;
+    Modifiers {
+        ctrl: down(VK_CONTROL),
+        shift: down(VK_SHIFT),
+        alt: down(VK_MENU),
     }
-    v
 }
 
-fn release_capture_of(hwnd: HWND) {
-    // SAFETY: plain calls; only releases a capture this window holds.
+/// The work area (screen pixels, without the taskbar) of the monitor
+/// nearest to a screen point.
+pub fn work_area_at(x: i32, y: i32) -> Option<PxRect> {
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: monitor queries with a correctly sized struct.
     unsafe {
-        if GetCapture() == hwnd {
-            let _ = ReleaseCapture();
+        let m = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(m, &mut mi)
+            .as_bool()
+            .then(|| mi.rcWork.into())
+    }
+}
+
+/// Whether a screen point is on a monitor (a saved window position may
+/// be on one that is gone).
+pub fn on_screen(x: i32, y: i32) -> bool {
+    // SAFETY: plain query.
+    let m = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) };
+    !m.is_invalid()
+}
+
+// ---------------------------------------------------------------------------
+// Running something from the message loop: defer (this thread), post (any)
+// ---------------------------------------------------------------------------
+
+const WM_DEFERRED: u32 = WM_APP + 0x31;
+const WM_POSTED: u32 = WM_APP + 0x32;
+
+type Deferred = Box<dyn FnOnce()>;
+type Posted = Box<dyn FnOnce() + Send>;
+
+thread_local! {
+    /// This thread's hidden message-only window.
+    static WAKE: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+    static DEFERRED: RefCell<VecDeque<Deferred>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// The UI thread's message-only window, for [`post`] (0 before [`init`]).
+static POST_TO: AtomicIsize = AtomicIsize::new(0);
+static POSTED: Mutex<VecDeque<Posted>> = Mutex::new(VecDeque::new());
+
+extern "system" fn wake_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // One closure per message, so they run in the order they were queued,
+    // between whatever else was posted meanwhile. Nothing is borrowed
+    // while a closure runs: it may queue more.
+    match msg {
+        WM_DEFERRED => {
+            let f = DEFERRED.with(|q| q.borrow_mut().pop_front());
+            if let Some(f) = f {
+                f();
+            }
+            LRESULT(0)
+        }
+        WM_POSTED => {
+            let f = POSTED.lock().ok().and_then(|mut q| q.pop_front());
+            if let Some(f) = f {
+                f();
+            }
+            LRESULT(0)
+        }
+        // SAFETY: default processing.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+fn wake_window() -> Option<HWND> {
+    let h = WAKE.with(Cell::get);
+    if !h.is_invalid() {
+        return Some(h);
+    }
+    // SAFETY: registers a class and creates a message-only window.
+    let h = unsafe {
+        let inst = GetModuleHandleW(None).ok()?;
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wake_proc),
+            hInstance: inst.into(),
+            lpszClassName: w!("WinPlayerUiWake"),
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("WinPlayerUiWake"),
+            w!(""),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(inst.into()),
+            None,
+        )
+        .ok()?
+    };
+    WAKE.with(|w| w.set(h));
+    Some(h)
+}
+
+/// Runs `f` on this thread from the message loop, soon: outside every
+/// window procedure of ours, so it may use any window ([`Window::with`]).
+/// Closures run in the order they were deferred. (A modal loop — a file
+/// dialog, a window being dragged — runs them too.) Dropped without
+/// running if the hidden window that carries them cannot be created.
+pub fn defer(f: impl FnOnce() + 'static) {
+    let Some(h) = wake_window() else { return };
+    DEFERRED.with(|q| q.borrow_mut().push_back(Box::new(f)));
+    // SAFETY: posts to our own message-only window.
+    unsafe {
+        let _ = PostMessageW(Some(h), WM_DEFERRED, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Runs `f` on the UI thread (the one that called [`init`]) from its
+/// message loop; callable from any thread, never blocks on the UI thread.
+/// Closures run in the order they were posted. Before [`init`] they wait
+/// for it.
+pub fn post(f: impl FnOnce() + Send + 'static) {
+    if let Ok(mut q) = POSTED.lock() {
+        q.push_back(Box::new(f));
+    }
+    let h = POST_TO.load(Ordering::Acquire);
+    if h != 0 {
+        // SAFETY: posting to a window from another thread is allowed; if
+        // the window is gone the call fails and the closure is never run.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_POSTED, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// [`init`]'s part of [`post`]: this thread receives; run what waited.
+fn init_post() {
+    let Some(h) = wake_window() else { return };
+    POST_TO.store(h.0 as isize, Ordering::Release);
+    let waiting = POSTED.lock().map_or(0, |q| q.len());
+    for _ in 0..waiting {
+        // SAFETY: posts to our own message-only window.
+        unsafe {
+            let _ = PostMessageW(Some(h), WM_POSTED, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -1053,6 +613,7 @@ pub fn init() {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
+    init_post();
     refresh_system_theme();
 }
 
@@ -1189,6 +750,8 @@ struct Gfx {
 struct State {
     ui: Ui,
     gfx: Gfx,
+    /// `TrackMouseEvent` is armed (a `WM_MOUSELEAVE` will come).
+    tracking_leave: bool,
     handler: Box<dyn Handler>,
 }
 
@@ -1204,6 +767,7 @@ struct Shared {
     base_width: Cell<f32>,
     internal_size: Cell<bool>,
     quit_on_close: bool,
+    no_activate: bool,
     pending_layout: Cell<bool>,
     pending_capture: Cell<bool>,
     pending_paint: Cell<bool>,
@@ -1295,6 +859,7 @@ impl Window {
             base_width: Cell::new(opts.size.0),
             internal_size: Cell::new(true),
             quit_on_close: opts.quit_on_close,
+            no_activate: opts.no_activate,
             pending_layout: Cell::new(false),
             pending_capture: Cell::new(false),
             pending_paint: Cell::new(false),
@@ -1306,6 +871,7 @@ impl Window {
                     canvas: Canvas::default(),
                     full_paint: true,
                 },
+                tracking_leave: false,
                 handler: Box::new(handler),
             }),
         });
@@ -1335,7 +901,7 @@ impl Window {
                 0,
                 opts.size.0 as i32,
                 opts.size.1 as i32,
-                opts.owner,
+                opts.owner.map(WinId::hwnd),
                 None,
                 Some(inst.into()),
                 Some(raw.cast()),
@@ -1411,6 +977,63 @@ impl Window {
         self.shared.hwnd.get()
     }
 
+    fn plat(&self) -> PlatformWin {
+        PlatformWin(self.shared.hwnd.get())
+    }
+
+    /// The window's id (an owner for popups and dialogs).
+    pub fn id(&self) -> WinId {
+        WinId::from_hwnd(self.shared.hwnd.get())
+    }
+
+    /// Pixels per DIP on the monitor the window is on.
+    pub fn scale(&self) -> f32 {
+        self.shared.dpi.get() as f32 / 96.0
+    }
+
+    /// The window rectangle in screen pixels (`None` once destroyed).
+    pub fn rect(&self) -> Option<PxRect> {
+        self.plat().try_rect()
+    }
+
+    /// The window's restored rectangle in screen pixels, also while it is
+    /// minimised or maximised.
+    pub fn normal_rect(&self) -> Option<PxRect> {
+        self.plat().normal_rect()
+    }
+
+    /// A client point (DIPs) in screen pixels.
+    pub fn client_to_screen(&self, x: f32, y: f32) -> (i32, i32) {
+        let s = self.scale();
+        let (ox, oy) = self.plat().client_origin();
+        (ox + (x * s).round() as i32, oy + (y * s).round() as i32)
+    }
+
+    /// The work area (screen pixels, without the taskbar) of the monitor
+    /// the window is on.
+    pub fn work_area(&self) -> Option<PxRect> {
+        self.plat().work_area()
+    }
+
+    /// Hides the window.
+    pub fn hide(&self) {
+        if self.alive() {
+            self.plat().hide();
+        }
+    }
+
+    /// Whether the window is minimised.
+    pub fn is_minimized(&self) -> bool {
+        self.alive() && self.plat().is_minimized()
+    }
+
+    /// Restores the window if it is minimised and brings it to the front.
+    pub fn restore_and_focus(&self) {
+        if self.alive() {
+            self.plat().restore_and_focus();
+        }
+    }
+
     /// Whether the window still exists.
     pub fn alive(&self) -> bool {
         !self.shared.hwnd.get().is_invalid()
@@ -1445,7 +1068,7 @@ impl Window {
             let h: &mut dyn Any = st.handler.as_mut() as &mut dyn Any;
             let h = h.downcast_mut::<H>()?;
             let r = f(h, &mut st.ui);
-            dispatch_events(st);
+            st.ui.dispatch_events(st.handler.as_mut());
             r
         };
         flush_pending(&self.shared);
@@ -1511,75 +1134,6 @@ pub fn run() -> i32 {
     msg.wParam.0 as i32
 }
 
-/// Opt-in wake-up trace for efficiency checks: with `WP_TRACE=<file>` every
-/// message the UI thread wakes for, and every frame painted (`PAINT_DONE`,
-/// with its area in device pixels), is recorded in memory with a
-/// millisecond time stamp and written as text when the loop ends. Off
-/// (one bool test per message) otherwise.
-pub mod trace {
-    use std::cell::RefCell;
-    use std::time::Instant;
-
-    /// Pseudo message id of a finished frame; the value is its area (px²).
-    pub const PAINT_DONE: u32 = 0x1_0000;
-
-    struct Trace {
-        path: String,
-        t0: Instant,
-        events: Vec<(u32, u32, u32)>,
-    }
-
-    thread_local! {
-        static T: RefCell<Option<Trace>> = RefCell::new(std::env::var("WP_TRACE").ok().filter(|p| !p.is_empty()).map(|path| Trace {
-            path,
-            t0: Instant::now(),
-            events: Vec::with_capacity(1 << 16),
-        }));
-    }
-
-    /// Whether tracing is on.
-    pub fn on() -> bool {
-        T.with(|t| t.borrow().is_some())
-    }
-
-    /// Records one event (message id, value).
-    pub fn record(msg: u32, value: u32) {
-        T.with(|t| {
-            if let Some(t) = t.borrow_mut().as_mut() {
-                if t.events.len() < 4_000_000 {
-                    let ms = t.t0.elapsed().as_millis() as u32;
-                    t.events.push((ms, msg, value));
-                }
-            }
-        });
-    }
-
-    /// Writes the trace (`ms msg value` per line).
-    pub fn dump() {
-        T.with(|t| {
-            if let Some(t) = t.borrow_mut().take() {
-                let mut out = String::with_capacity(t.events.len() * 16);
-                for (ms, m, v) in &t.events {
-                    out.push_str(&format!("{ms} {m:#x} {v}\n"));
-                }
-                let _ = std::fs::write(&t.path, out);
-            }
-        });
-    }
-}
-
-fn dispatch_events(st: &mut State) {
-    loop {
-        let events = st.ui.take_events();
-        if events.is_empty() {
-            break;
-        }
-        for e in events {
-            st.handler.event(&mut st.ui, e);
-        }
-    }
-}
-
 /// Replays what re-entrant messages could not do while the state was busy.
 fn flush_pending(s: &Rc<Shared>) {
     for _ in 0..4 {
@@ -1606,11 +1160,8 @@ fn flush_pending(s: &Rc<Shared>) {
             }
             resized(st, rc.right as u32, rc.bottom as u32);
         }
-        if s.pending_capture.replace(false) && st.ui.pressed.is_some() {
-            // SAFETY: plain query.
-            if unsafe { GetCapture() } != hwnd {
-                st.ui.cancel_press();
-            }
+        if s.pending_capture.replace(false) {
+            st.ui.check_press_capture();
         }
         if s.pending_theme.replace(false) {
             st.ui.theme = theme::current();
@@ -1620,13 +1171,11 @@ fn flush_pending(s: &Rc<Shared>) {
             st.gfx.full_paint = true;
             st.ui.invalidate();
         }
-        dispatch_events(st);
+        st.ui.dispatch_events(st.handler.as_mut());
     }
 }
 
 fn resized(st: &mut State, wpx: u32, hpx: u32) {
-    let s = st.ui.scale();
-    st.ui.size = (wpx as f32 / s, hpx as f32 / s);
     if let Some(rt) = &st.gfx.rt {
         // SAFETY: resizes our own target.
         if unsafe {
@@ -1642,10 +1191,7 @@ fn resized(st: &mut State, wpx: u32, hpx: u32) {
         }
     }
     st.gfx.full_paint = true;
-    let (w, h) = st.ui.size;
-    st.handler.layout(&mut st.ui, w, h);
-    st.ui.invalidate();
-    st.ui.update_animation();
+    st.ui.resized(st.handler.as_mut(), wpx, hpx);
 }
 
 fn ensure_target(st: &mut State) -> bool {
@@ -1653,7 +1199,7 @@ fn ensure_target(st: &mut State) -> bool {
         return true;
     }
     let Some(f) = gfx::d2d() else { return false };
-    let hwnd = st.ui.hwnd;
+    let hwnd = st.ui.plat.0;
     let mut rc = RECT::default();
     // SAFETY: out-pointer to a local.
     unsafe {
@@ -1692,7 +1238,7 @@ fn ensure_target(st: &mut State) -> bool {
 }
 
 fn on_paint(st: &mut State) {
-    let hwnd = st.ui.hwnd;
+    let hwnd = st.ui.plat.0;
     // Two small changes far apart (the seek knob and a lyric sweep) would
     // otherwise repaint the whole box around both: paint the parts.
     let mut parts = [RECT::default(); MAX_PARTS];
@@ -1770,13 +1316,7 @@ fn on_paint(st: &mut State) {
                 }
                 {
                     let mut p = Painter::new(&base, &mut st.gfx.canvas, theme, *clip);
-                    st.handler.paint(&st.ui, &mut p);
-                    for wdg in &st.ui.widgets {
-                        if wdg.base().visible && wdg.paint_bounds().intersects(clip) {
-                            wdg.paint(&mut p);
-                        }
-                    }
-                    st.handler.paint_over(&st.ui, &mut p);
+                    st.ui.paint_all(st.handler.as_mut(), &mut p, clip);
                 }
                 if !full {
                     // SAFETY: pops the clip pushed above.
@@ -1863,13 +1403,12 @@ fn lparam_xy(lp: LPARAM) -> (i32, i32) {
 }
 
 fn key_from(wp: WPARAM, lp: LPARAM) -> Key {
-    // SAFETY: plain keyboard-state queries.
-    let down = |vk: VIRTUAL_KEY| unsafe { GetKeyState(vk.0 as i32) } < 0;
+    let m = modifiers();
     Key {
         vk: wp.0 as u16,
-        ctrl: down(VK_CONTROL),
-        shift: down(VK_SHIFT),
-        alt: down(VK_MENU),
+        ctrl: m.ctrl,
+        shift: m.shift,
+        alt: m.alt,
         repeat: (lp.0 >> 30) & 1 != 0,
     }
 }
@@ -1963,7 +1502,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             (*raw).hwnd.set(hwnd);
             (*raw).dpi.set(dpi_of(hwnd));
             if let Ok(mut st) = (*raw).state.try_borrow_mut() {
-                st.ui.hwnd = hwnd;
+                st.ui.plat = PlatformWin(hwnd);
                 st.ui.dpi = dpi_of(hwnd);
             }
         }
@@ -1976,7 +1515,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         if let Ok(mut st) = s.state.try_borrow_mut() {
             st.gfx.rt = None;
             st.gfx.canvas.reset();
-            st.ui.hwnd = HWND::default();
+            st.ui.plat = PlatformWin::null();
         }
         s.hwnd.set(HWND::default());
         // SAFETY: clears our slot and drops the reference it held (made by
@@ -2007,9 +1546,54 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     r
 }
 
+/// The files of an Explorer drop (`WM_DROPFILES`'s `wParam`); releases the
+/// drop. A name that is not valid Unicode is skipped, never opened lossily.
+fn dropped_paths(wp: WPARAM) -> Vec<String> {
+    let drop = HDROP(wp.0 as _);
+    let mut paths = Vec::new();
+    // SAFETY: reads the file names of the drop Windows handed us, then
+    // releases it.
+    unsafe {
+        let n = DragQueryFileW(drop, u32::MAX, None);
+        for i in 0..n {
+            let len = DragQueryFileW(drop, i, None) as usize;
+            let mut buf = vec![0u16; len + 1];
+            let got = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
+            if let Ok(p) = String::from_utf16(&buf[..got.min(len)]) {
+                paths.push(p);
+            }
+        }
+        DragFinish(drop);
+    }
+    paths
+}
+
+/// `WM_RBUTTONUP` → `WM_CONTEXTMENU`, posted. `DefWindowProc` would send
+/// `WM_CONTEXTMENU` from inside the window procedure, where the state is
+/// busy and drops it (the re-entrant path only defers `WM_COMMAND`); a
+/// posted one arrives through the normal path.
+/// `screen`: `lp` is already in screen coordinates (`WM_NCRBUTTONUP`).
+fn post_context_menu(hwnd: HWND, lp: LPARAM, screen: bool) {
+    let (x, y) = lparam_xy(lp);
+    let mut pt = POINT { x, y };
+    // SAFETY: converts a point of our own window and posts to it.
+    unsafe {
+        if !screen {
+            let _ = ClientToScreen(hwnd, &mut pt);
+        }
+        let packed = ((pt.y as u32 & 0xFFFF) << 16) | (pt.x as u32 & 0xFFFF);
+        let _ = PostMessageW(
+            Some(hwnd),
+            WM_CONTEXTMENU,
+            WPARAM(hwnd.0 as usize),
+            LPARAM(packed as i32 as isize),
+        );
+    }
+}
+
 fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if let Some(r) = st.handler.message(&mut st.ui, msg, wp, lp) {
-        dispatch_events(st);
+        st.ui.dispatch_events(st.handler.as_mut());
         return r;
     }
     let scale = st.ui.scale();
@@ -2027,70 +1611,28 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 DefWindowProcW(hwnd, msg, wp, LPARAM(-1))
             }
             WM_NCHITTEST => {
-                let (px, py) = lparam_xy(lp);
                 let mut wr = RECT::default();
                 let _ = GetWindowRect(hwnd, &mut wr);
-                let resize = s.resize.get();
-                let mut cp = POINT { x: px, y: py };
-                let _ = ScreenToClient(hwnd, &mut cp);
-                let (x, y) = (cp.x as f32 / scale, cp.y as f32 / scale);
-                let widget = st.ui.widget_at(x, y);
-                if resize != Resize::None && !IsZoomed(hwnd).as_bool() {
-                    let b = st.ui.to_px(5.0).max(4);
-                    // The caption group hangs from the top edge: over a
-                    // widget only a thin top band resizes, so the buttons
-                    // stay clickable right up to the edge.
-                    let bt = if widget.is_some() {
-                        st.ui.to_px(2.0).max(2)
-                    } else {
-                        b
-                    };
-                    let (t, bo) = (py < wr.top + bt, py >= wr.bottom - b);
-                    let (l, r) = (px < wr.left + b, px >= wr.right - b);
-                    if resize == Resize::Both {
-                        let c = st.ui.to_px(12.0).max(8);
-                        let (lc, rc, tc, bc) = (
-                            px < wr.left + c,
-                            px >= wr.right - c,
-                            py < wr.top + c,
-                            py >= wr.bottom - c,
-                        );
-                        if (t && lc) || (l && tc) {
-                            return LRESULT(HTTOPLEFT as isize);
-                        }
-                        if (t && rc) || (r && tc) {
-                            return LRESULT(HTTOPRIGHT as isize);
-                        }
-                        if (bo && lc) || (l && bc) {
-                            return LRESULT(HTBOTTOMLEFT as isize);
-                        }
-                        if (bo && rc) || (r && bc) {
-                            return LRESULT(HTBOTTOMRIGHT as isize);
-                        }
-                        if l {
-                            return LRESULT(HTLEFT as isize);
-                        }
-                        if r {
-                            return LRESULT(HTRIGHT as isize);
-                        }
-                    }
-                    if t {
-                        return LRESULT(HTTOP as isize);
-                    }
-                    if bo {
-                        return LRESULT(HTBOTTOM as isize);
-                    }
-                }
-                if widget.is_some() {
-                    return LRESULT(HTCLIENT as isize);
-                }
-                match st.handler.hit_test(&st.ui, x, y) {
-                    Some(Hit::Client) => LRESULT(HTCLIENT as isize),
-                    Some(Hit::Grip) if resize == Resize::Both => LRESULT(HTBOTTOMRIGHT as isize),
-                    Some(Hit::Grip) if resize == Resize::Vertical => LRESULT(HTBOTTOM as isize),
-                    Some(Hit::Grip) => LRESULT(HTCLIENT as isize),
-                    _ => LRESULT(HTCAPTION as isize),
-                }
+                let zoomed = IsZoomed(hwnd).as_bool();
+                let area = st.ui.hit_area(
+                    st.handler.as_mut(),
+                    s.resize.get(),
+                    zoomed,
+                    lparam_xy(lp),
+                    wr.into(),
+                );
+                LRESULT(match area {
+                    HitArea::Client => HTCLIENT,
+                    HitArea::Caption => HTCAPTION,
+                    HitArea::Left => HTLEFT,
+                    HitArea::Right => HTRIGHT,
+                    HitArea::Top => HTTOP,
+                    HitArea::Bottom => HTBOTTOM,
+                    HitArea::TopLeft => HTTOPLEFT,
+                    HitArea::TopRight => HTTOPRIGHT,
+                    HitArea::BottomLeft => HTBOTTOMLEFT,
+                    HitArea::BottomRight => HTBOTTOMRIGHT,
+                } as isize)
             }
             WM_GETMINMAXINFO => {
                 minmax(s, lp);
@@ -2142,11 +1684,10 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
             WM_SIZE => {
                 if wp.0 == SIZE_MINIMIZED as usize {
-                    st.ui.tip_hide();
-                    st.ui.update_animation();
+                    st.ui.minimized();
                 } else {
-                    let (w, h) = ((lp.0 & 0xFFFF) as u32, ((lp.0 >> 16) & 0xFFFF) as u32);
-                    resized(st, w, h);
+                    let (w, hh) = ((lp.0 & 0xFFFF) as u32, ((lp.0 >> 16) & 0xFFFF) as u32);
+                    resized(st, w, hh);
                 }
                 LRESULT(0)
             }
@@ -2156,77 +1697,63 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
-                if !st.ui.tracking_leave {
+                if !st.tracking_leave {
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
                         hwndTrack: hwnd,
                         dwHoverTime: 0,
                     };
-                    st.ui.tracking_leave = TrackMouseEvent(&mut tme).is_ok();
+                    st.tracking_leave = TrackMouseEvent(&mut tme).is_ok();
                 }
                 let (x, y) = dips(lp);
-                if st.ui.handler_capture {
-                    st.handler.mouse(&mut st.ui, MouseEvent::Move(x, y));
-                } else {
-                    st.ui.mouse_move(x, y);
-                    if st.ui.pressed.is_none() && st.ui.hover.is_none() {
-                        st.handler.mouse(&mut st.ui, MouseEvent::Move(x, y));
-                    } else if st.ui.hover.is_some() {
-                        st.handler.mouse(&mut st.ui, MouseEvent::Leave);
-                    }
-                }
+                st.ui.pointer_moved(st.handler.as_mut(), x, y);
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
-                st.ui.tracking_leave = false;
-                if st.ui.pressed.is_none() && !st.ui.handler_capture {
-                    st.ui.set_hover(None);
-                    st.ui.tip_hide();
-                    st.handler.mouse(&mut st.ui, MouseEvent::Leave);
-                }
+                st.tracking_leave = false;
+                st.ui.pointer_left(st.handler.as_mut());
                 LRESULT(0)
             }
+            WM_MOUSEACTIVATE if s.no_activate => LRESULT(MA_NOACTIVATE as isize),
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                if msg == WM_LBUTTONDOWN {
+                    st.handler.button_down(&mut st.ui, MouseButton::Left);
+                }
                 if GetFocus() != hwnd {
                     let _ = SetFocus(Some(hwnd));
                 }
                 let (x, y) = dips(lp);
-                let dbl = msg == WM_LBUTTONDBLCLK;
-                if !st.ui.mouse_down(x, y, dbl) {
-                    st.ui.tip_hide();
-                    let ev = if dbl {
-                        MouseEvent::Double(x, y)
-                    } else {
-                        MouseEvent::Down(x, y)
-                    };
-                    if st.handler.mouse(&mut st.ui, ev) {
-                        st.ui.handler_capture = true;
-                        SetCapture(hwnd);
-                    }
-                }
+                st.ui
+                    .left_down(st.handler.as_mut(), x, y, msg == WM_LBUTTONDBLCLK);
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
                 let (x, y) = dips(lp);
-                if st.ui.handler_capture {
-                    st.ui.handler_capture = false;
-                    release_capture_of(hwnd);
-                    st.handler.mouse(&mut st.ui, MouseEvent::Up(x, y));
-                } else if !st.ui.mouse_up(x, y) {
-                    st.handler.mouse(&mut st.ui, MouseEvent::Up(x, y));
-                }
+                st.ui.left_up(st.handler.as_mut(), x, y);
+                LRESULT(0)
+            }
+            WM_NCLBUTTONDOWN => {
+                st.handler.button_down(&mut st.ui, MouseButton::Left);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_RBUTTONDOWN => {
+                st.handler.button_down(&mut st.ui, MouseButton::Right);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_NCRBUTTONDOWN => {
+                // The caption is ours: no system menu from the default
+                // handling; the handler's context menu comes on release.
+                st.handler.button_down(&mut st.ui, MouseButton::Right);
+                LRESULT(0)
+            }
+            WM_RBUTTONUP | WM_NCRBUTTONUP => {
+                post_context_menu(hwnd, lp, msg == WM_NCRBUTTONUP);
                 LRESULT(0)
             }
             WM_CAPTURECHANGED => {
                 if HWND(lp.0 as *mut _) != hwnd {
-                    if st.ui.pressed.is_some() {
-                        st.ui.cancel_press();
-                    }
-                    if st.ui.handler_capture {
-                        st.ui.handler_capture = false;
-                        st.handler.mouse(&mut st.ui, MouseEvent::Leave);
-                    }
+                    st.ui.capture_lost(st.handler.as_mut());
                 }
                 LRESULT(0)
             }
@@ -2236,68 +1763,25 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 let _ = ScreenToClient(hwnd, &mut pt);
                 let (x, y) = (pt.x as f32 / scale, pt.y as f32 / scale);
                 let notches = ((wp.0 >> 16) & 0xFFFF) as i16 as f32 / WHEEL_DELTA as f32;
-                let mut used = false;
-                if let Some(id) = st.ui.widget_at(x, y) {
-                    if st.ui.widgets[id.0 as usize].base().enabled {
-                        st.ui.with_widget(id, |w, cx| used = w.wheel(cx, notches));
-                    }
-                }
-                if !used {
-                    used = st.handler.wheel(&mut st.ui, x, y, notches);
-                }
-                if used {
+                if st.ui.wheel(st.handler.as_mut(), x, y, notches) {
                     LRESULT(0)
                 } else {
                     DefWindowProcW(hwnd, msg, wp, lp)
                 }
             }
             WM_TIMER => {
-                match wp.0 {
-                    TIMER_ANIM => {
-                        let now = perf_counter();
-                        let mut freq = 0i64;
-                        let _ = QueryPerformanceFrequency(&mut freq);
-                        let dt = if freq > 0 {
-                            ((now - st.ui.last_tick) as f64 / freq as f64) as f32
-                        } else {
-                            0.033
-                        };
-                        st.ui.last_tick = now;
-                        let dt = dt.clamp(0.0, 0.1);
-                        if st.ui.is_really_visible() {
-                            if st.ui.anim_requested {
-                                st.handler.tick(&mut st.ui, dt);
-                            }
-                            for i in 0..st.ui.widgets.len() {
-                                let w = &st.ui.widgets[i];
-                                if w.base().visible && w.wants_tick() {
-                                    st.ui
-                                        .with_widget(WidgetId(i as u32), |w, cx| w.tick(cx, dt));
-                                }
-                            }
-                        }
-                        st.ui.update_animation();
-                    }
-                    TIMER_TIP => {
-                        let _ = KillTimer(Some(hwnd), TIMER_TIP);
-                        let ok = st.ui.hover.is_some()
-                            && st.ui.tip_widget == st.ui.hover
-                            && (st.ui.pressed.is_none()
-                                || st.ui.hover.is_some_and(|h| {
-                                    st.ui.widgets[h.0 as usize].tip_place() == TipPlace::AboveWidget
-                                }));
-                        if ok {
-                            st.ui.tip_show();
-                        }
-                    }
-                    TIMER_PROBE => st.ui.update_animation(),
-                    id if id >= USER_TIMER_BASE => st.handler.timer(&mut st.ui, id),
-                    _ => {}
-                }
+                st.ui.timer_fired(st.handler.as_mut(), wp.0);
                 LRESULT(0)
             }
             WM_ACTIVATE => {
-                st.ui.active = (wp.0 & 0xFFFF) as u32 != WA_INACTIVE;
+                let active = (wp.0 & 0xFFFF) as u32 != WA_INACTIVE;
+                let other = HWND(lp.0 as *mut _);
+                st.handler.activation(
+                    &mut st.ui,
+                    active,
+                    (!other.is_invalid()).then(|| WinId::from_hwnd(other)),
+                );
+                st.ui.active = active;
                 st.ui.update_animation();
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
@@ -2357,23 +1841,7 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
-                let key = key_from(wp, lp);
-                let mut used = false;
-                if key.vk == VK_TAB.0 && !key.ctrl && !key.alt {
-                    st.ui.set_show_focus(true);
-                    used = st.ui.focus_next(key.shift);
-                }
-                if !used {
-                    if let Some(f) = st.ui.focus {
-                        if st.ui.widgets[f.0 as usize].base().enabled {
-                            st.ui.with_widget(f, |w, cx| used = w.key(cx, key));
-                        }
-                    }
-                }
-                if !used {
-                    used = st.handler.key(&mut st.ui, key);
-                }
-                if used {
+                if st.ui.key_down(st.handler.as_mut(), key_from(wp, lp)) {
                     LRESULT(0)
                 } else {
                     DefWindowProcW(hwnd, msg, wp, lp)
@@ -2394,27 +1862,19 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_CONTEXTMENU => {
-                let (mut px, mut py) = lparam_xy(lp);
-                let mut at = None;
-                let mut widget = None;
-                if lp.0 == -1 {
-                    let mut wr = RECT::default();
-                    let _ = GetWindowRect(hwnd, &mut wr);
-                    px = wr.left + st.ui.to_px(8.0);
-                    py = wr.top + st.ui.to_px(24.0);
-                } else {
-                    let mut c = POINT { x: px, y: py };
-                    let _ = ScreenToClient(hwnd, &mut c);
-                    let (x, y) = (c.x as f32 / scale, c.y as f32 / scale);
-                    at = Some((x, y));
-                    widget = st.ui.widget_at(x, y);
-                }
-                st.ui.tip_hide();
-                if st.handler.context_menu(&mut st.ui, (px, py), at, widget) {
+                let screen = (lp.0 != -1).then(|| lparam_xy(lp));
+                if st.ui.context_menu_at(st.handler.as_mut(), screen) {
                     LRESULT(0)
                 } else {
                     DefWindowProcW(hwnd, msg, wp, lp)
                 }
+            }
+            WM_DROPFILES => {
+                let paths = dropped_paths(wp);
+                if !paths.is_empty() {
+                    st.handler.files_dropped(&mut st.ui, paths);
+                }
+                LRESULT(0)
             }
             WM_CLOSE => {
                 if st.handler.close(&mut st.ui) {
@@ -2423,12 +1883,7 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 LRESULT(0)
             }
             WM_DESTROY => {
-                st.ui.tip_hide();
-                let _ = KillTimer(Some(hwnd), TIMER_ANIM);
-                let _ = KillTimer(Some(hwnd), TIMER_PROBE);
-                st.ui.timer_on = false;
-                st.ui.probe_on = false;
-                st.handler.destroyed(&mut st.ui);
+                st.ui.destroying(st.handler.as_mut());
                 if s.quit_on_close {
                     PostQuitMessage(0);
                 }
@@ -2437,7 +1892,7 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     };
-    dispatch_events(st);
+    st.ui.dispatch_events(st.handler.as_mut());
     r
 }
 
@@ -2708,3 +2163,7 @@ mod tooltip {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "window_tests.rs"]
+mod tests;

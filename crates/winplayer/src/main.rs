@@ -35,8 +35,7 @@ mod win {
     use std::collections::HashSet;
     use std::rc::{Rc, Weak};
 
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         PostMessageW, WM_APP, WM_APPCOMMAND, WM_DPICHANGED, WM_NCDESTROY, WM_QUERYENDSESSION,
@@ -86,7 +85,10 @@ mod win {
         }
 
         fn owner(&self) -> HWND {
-            self.screens().map(|s| s.top_hwnd()).unwrap_or_default()
+            self.screens()
+                .and_then(|s| s.top_id())
+                .map(|id| id.hwnd())
+                .unwrap_or_default()
         }
 
         /// Subclasses a mini window that appeared (a window was shown or
@@ -100,8 +102,8 @@ mod win {
         fn update_visibility(&self) {
             self.visibility_posted.set(false);
             let Some(s) = self.screens() else { return };
-            if let Some(m) = s.mini_hwnd() {
-                subclass(self, m);
+            if let Some(m) = s.mini_id() {
+                subclass(self, m.hwnd());
             }
         }
 
@@ -237,19 +239,7 @@ mod win {
         let st = a.settings();
         let pos = (st.has(KEY_X) && st.has(KEY_Y))
             .then(|| (st.get_int(KEY_X, 0), st.get_int(KEY_Y, 0)))
-            .filter(|&(x, y)| {
-                // SAFETY: plain query.
-                let m = unsafe {
-                    MonitorFromPoint(
-                        POINT {
-                            x: x + 60,
-                            y: y + 10,
-                        },
-                        MONITOR_DEFAULTTONULL,
-                    )
-                };
-                !m.is_invalid()
-            });
+            .filter(|&(x, y)| window::on_screen(x + 60, y + 10));
         let saved = |key| st.has(key).then(|| st.get_double(key, 0.0));
         let width = Some(metrics::start_width(saved(KEY_W)));
         let height = metrics::start_height(saved(KEY_H));
@@ -331,10 +321,10 @@ mod win {
             return 1;
         };
         *c.screens.borrow_mut() = Some(screens.clone());
-        let main_hwnd = screens.main_hwnd();
+        let main_hwnd = screens.main_id().map(|id| id.hwnd()).unwrap_or_default();
         subclass(&c, main_hwnd);
-        if let Some(m) = screens.mini_hwnd() {
-            subclass(&c, m);
+        if let Some(m) = screens.mini_id() {
+            subclass(&c, m.hwnd());
         }
 
         // App events → the screens (UI thread, no App borrow held).
