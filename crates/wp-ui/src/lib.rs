@@ -9,8 +9,8 @@
 //! buffer. Everything else is the same code on every platform — also
 //! the logic of a window ([`ui`]: widgets, hover / press / focus,
 //! tooltips, timers) — except the native windows themselves ([`window`]:
-//! `window.rs` on Windows; elsewhere `window_none.rs`, a placeholder
-//! with the portable types and no windows, until the winit backend).
+//! `window.rs` on Windows; elsewhere `window_winit.rs`, on winit and
+//! softbuffer, with the X11 requests winit lacks in `window_x11.rs`).
 
 pub mod geom;
 pub mod icons;
@@ -45,5 +45,5 @@ pub mod gfx;
 pub mod paint;
 
 #[cfg(not(windows))]
-#[path = "window_none.rs"]
+#[path = "window_winit.rs"]
 pub mod window;

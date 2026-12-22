@@ -1,0 +1,2379 @@
+//! Skinned top-level windows off Windows: winit for windows and input,
+//! softbuffer to put pixels on them, the software painter
+//! ([`crate::paint`]) to make those pixels. The same names and behaviour
+//! as `window.rs`, the Windows backend, so the app is written once.
+//!
+//! On Linux this is X11 (also under XWayland): menus are placed at a point
+//! of the screen and never take the keyboard, which Wayland has no way to
+//! ask for. The X11 requests winit has no call for are in `window_x11.rs`;
+//! `window_other.rs` stands in for it on macOS.
+//!
+//! # The loop
+//!
+//! winit calls [`App`] for every event. An event goes to its window's
+//! [`Ui`] and handler right away. When the queue is empty
+//! (`about_to_wait`) come, in this order: closures from [`defer`], timers
+//! that are due, dropped files as one list, the input method's place, and
+//! last the repaints, so any number of changes make one frame. Then the
+//! loop sleeps until the next event or the next timer; with no timer set
+//! it sleeps until an event. [`post`] wakes it from other threads.
+//!
+//! winit makes windows only from its loop, but the app makes its first
+//! one before [`run`]. The loop object is therefore made by [`init`] and
+//! creates windows itself until it runs; while it runs, the reference it
+//! passes to every callback does ([`with_loop`]).
+//!
+//! # Re-entrancy
+//!
+//! As on Windows, a window's state is in a `RefCell` that is borrowed
+//! while its handler runs. Nothing native calls back into a handler here,
+//! but handlers reach windows (their own through `Ui`, others through
+//! [`Window`]) whose state is busy: those requests only set plain cells,
+//! which `flush_pending` turns into calls when the state is free.
+//!
+//! # What X11 does by itself
+//!
+//! While a button is held, the pointer's events go to the window it was
+//! pressed in: that is the mouse capture, so `capture` only keeps the
+//! book. Moves outside the window without a capture are dropped, as
+//! Windows never sends them. Moving and resizing by the caption and edges
+//! is the window manager's work where one runs (it starts with the first
+//! motion, not with the press, so a plain click cannot leave it holding
+//! the window) and done here where none does.
+
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::num::NonZeroU32;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{
+    ElementState, Ime, KeyEvent, MouseButton as WinitButton, MouseScrollDelta, StartCause,
+    WindowEvent,
+};
+use winit::event_loop::{
+    ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, EventLoopProxy, OwnedDisplayHandle,
+};
+use winit::keyboard::{Key as WinitKey, KeyCode, KeyLocation, NamedKey, PhysicalKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
+use winit::window::{
+    CursorIcon, Icon, ResizeDirection, Window as WinitWindow, WindowAttributes, WindowId as WinitId,
+};
+
+use crate::geom::Rect;
+use crate::gfx::{self, TextStyle};
+use crate::keys::{
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT,
+    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+};
+use crate::layout::{self, TipAnchor, TipShown};
+use crate::paint::{Canvas, Painter, Surface};
+use crate::theme::{self, HighContrast, Mode, Theme, C, G};
+use crate::ui::HitArea;
+
+pub use crate::ui::{
+    trace, Handler, Hit, Modifiers, MouseButton, MouseEvent, PxRect, Resize, Ui, WinId,
+    WindowOptions, USER_TIMER_BASE,
+};
+pub use crate::widget::{Cx, Event, EventKind, Key, TipPlace, Widget, WidgetBase, WidgetId};
+
+#[cfg(target_os = "macos")]
+#[path = "window_other.rs"]
+mod native;
+#[cfg(not(target_os = "macos"))]
+#[path = "window_x11.rs"]
+mod native;
+
+/// Two presses this close in time and place are a double click (the
+/// Windows defaults).
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+const DOUBLE_CLICK_PX: f64 = 2.0;
+
+/// The shortest timer period, as on Windows.
+const MIN_TIMER_MS: u32 = 10;
+
+/// The menu key and F-keys (no constants in [`crate::keys`]).
+const VK_MENU: u16 = 0x12;
+const VK_APPS: u16 = 0x5D;
+const VK_F1: u16 = 0x70;
+
+/// Message numbers in the wake-up trace, as Windows has them.
+const TRACE_TIMER: u32 = 0x113;
+/// Pseudo message: the loop woke up.
+const TRACE_WAKE: u32 = 0x1_0001;
+
+// ---------------------------------------------------------------------------
+// PlatformWin: the native calls of `Ui` (see the table in ui.rs)
+// ---------------------------------------------------------------------------
+
+/// The native window a [`Ui`] talks to: winit's id of it (on X11 the
+/// window's XID; 0 = none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlatformWin(u64);
+
+impl PlatformWin {
+    pub(crate) fn null() -> PlatformWin {
+        PlatformWin(0)
+    }
+
+    pub(crate) fn is_null(&self) -> bool {
+        self.0 == 0
+    }
+
+    pub(crate) fn id(&self) -> WinId {
+        WinId::from_raw(self.0)
+    }
+
+    fn shared(&self) -> Option<Rc<Shared>> {
+        find(self.0)
+    }
+
+    /// Runs `f` with the window, if it still exists.
+    fn on<R>(&self, f: impl FnOnce(&Rc<Shared>, &Rc<WinitWindow>) -> R) -> Option<R> {
+        let s = self.shared()?;
+        let w = s.win()?;
+        Some(f(&s, &w))
+    }
+
+    pub(crate) fn invalidate(&self, r: Option<PxRect>) {
+        if let Some(s) = self.shared() {
+            s.dirty.borrow_mut().add(r);
+        }
+    }
+
+    pub(crate) fn set_size(&self, w: i32, h: i32) {
+        self.on(|s, win| {
+            let (w, h) = s.allowed_size(w, h);
+            let _ = win.request_inner_size(PhysicalSize::new(w as u32, h as u32));
+            // Nobody can refuse this: it has the size now. A window
+            // manager may, so its windows wait for the event.
+            if s.opts.no_activate || !s.shown.get() || !native::has_wm() {
+                s.now_sized((w, h));
+                flush_pending(s);
+            }
+        });
+    }
+
+    pub(crate) fn move_to(&self, x: i32, y: i32) {
+        self.on(|_, win| native::place(win, (x, y), None));
+    }
+
+    pub(crate) fn rect(&self) -> PxRect {
+        self.on(|s, _| {
+            let ((l, t), (w, h)) = (s.origin(), s.size.get());
+            px(l, t, w, h)
+        })
+        .unwrap_or_default()
+    }
+
+    pub(crate) fn client_origin(&self) -> (i32, i32) {
+        self.shared().map_or((0, 0), |s| s.origin())
+    }
+
+    pub(crate) fn client_size(&self) -> (i32, i32) {
+        self.shared().map_or((0, 0), |s| s.size.get())
+    }
+
+    pub(crate) fn cursor_pos(&self) -> (i32, i32) {
+        if self.is_null() {
+            return (0, 0);
+        }
+        native::cursor().unwrap_or_default()
+    }
+
+    pub(crate) fn show(&self, activate: bool) {
+        self.on(|s, win| {
+            let activate = activate && !s.opts.no_activate;
+            if s.shown.get() {
+                if activate {
+                    native::activate(win);
+                }
+                return;
+            }
+            native::before_show(win, &s.opts, s.topmost.get(), activate);
+            win.set_visible(true);
+            s.on_screen.set(None);
+            s.shown.set(true);
+            s.want_focus.set(activate);
+            s.pending_shown.set(true);
+            flush_pending(s);
+        });
+    }
+
+    pub(crate) fn hide(&self) {
+        self.on(|s, win| {
+            if !s.shown.replace(false) {
+                return;
+            }
+            win.set_visible(false);
+            native::after_hide(win);
+            s.on_screen.set(None);
+            s.gone_from_screen();
+            s.pending_shown.set(true);
+            flush_pending(s);
+        });
+    }
+
+    pub(crate) fn minimize(&self) {
+        self.on(|s, win| {
+            native::minimize(win);
+            s.on_screen.set(None);
+        });
+    }
+
+    pub(crate) fn restore_and_focus(&self) {
+        self.on(|s, win| {
+            if s.shown.get() {
+                native::activate(win);
+            }
+        });
+    }
+
+    pub(crate) fn request_close(&self) {
+        let id = self.0;
+        defer(move || {
+            if let Some(s) = find(id) {
+                close(&s);
+            }
+        });
+    }
+
+    pub(crate) fn set_topmost(&self, on: bool) {
+        self.on(|s, win| {
+            // A hidden window gets it when it is shown.
+            if s.topmost.replace(on) != on && s.shown.get() {
+                native::set_topmost(win, on);
+            }
+        });
+    }
+
+    /// There are no child controls to take the focus from; the own-drawn
+    /// text field gives it up through `Ui::set_focus`.
+    pub(crate) fn focus(&self) {}
+
+    pub(crate) fn is_visible(&self) -> bool {
+        self.shared().is_some_and(|s| s.shown.get())
+    }
+
+    pub(crate) fn is_minimized(&self) -> bool {
+        self.shared().is_some_and(|s| s.on_screen().minimized)
+    }
+
+    /// Shown, but not on the screen: on another desktop, or not mapped by
+    /// the window manager yet.
+    pub(crate) fn is_cloaked(&self) -> bool {
+        self.shared()
+            .is_some_and(|s| s.shown.get() && !s.on_screen().viewable)
+    }
+
+    pub(crate) fn normal_rect(&self) -> Option<PxRect> {
+        self.on(|s, win| {
+            if native::maximized(win) {
+                s.normal.get().unwrap_or_else(|| self.rect())
+            } else {
+                self.rect()
+            }
+        })
+    }
+
+    pub(crate) fn work_area(&self) -> Option<PxRect> {
+        let r = self.on(|_, _| self.rect())?;
+        // The monitor it covers most, else the one nearest to it.
+        let mons = native::monitors();
+        let best = mons.iter().max_by_key(|m| area(&intersect(m, &r)))?;
+        if area(&intersect(best, &r)) > 0 {
+            Some(native::work_area(*best))
+        } else {
+            work_area_at(r.left, r.top)
+        }
+    }
+
+    /// Restarts the timer if it runs. Never fires early; the tolerance
+    /// lets it wait for another timer that is due soon after.
+    pub(crate) fn set_timer(&self, id: usize, ms: u32, tolerance_ms: u32) {
+        let Some(s) = self.shared() else { return };
+        let period = Duration::from_millis(ms.max(MIN_TIMER_MS) as u64);
+        let t = Timer {
+            id,
+            due: Instant::now() + period,
+            period,
+            tolerance: Duration::from_millis(tolerance_ms as u64),
+        };
+        let mut timers = s.timers.borrow_mut();
+        match timers.iter_mut().find(|t| t.id == id) {
+            Some(old) => *old = t,
+            None => timers.push(t),
+        }
+    }
+
+    pub(crate) fn kill_timer(&self, id: usize) {
+        if let Some(s) = self.shared() {
+            s.timers.borrow_mut().retain(|t| t.id != id);
+        }
+    }
+
+    pub(crate) fn capture(&self) {
+        let before = CAPTURE.with(|c| c.replace(self.0));
+        if before != self.0 {
+            if let Some(o) = find(before) {
+                o.pending_capture.set(true);
+                flush_pending(&o);
+            }
+        }
+    }
+
+    /// Only releases a capture this window holds.
+    pub(crate) fn release_capture(&self) {
+        if self.has_capture() {
+            CAPTURE.with(|c| c.set(0));
+        }
+    }
+
+    pub(crate) fn has_capture(&self) -> bool {
+        !self.is_null() && CAPTURE.with(Cell::get) == self.0
+    }
+
+    pub(crate) fn tip_show(&self, text: &str, anchor: TipAnchor, dpi: u32) {
+        if !self.is_null() {
+            tooltip::show(self.0, text, anchor, dpi);
+        }
+    }
+
+    pub(crate) fn tip_hide(&self) {
+        tooltip::hide(self.0);
+    }
+
+    pub(crate) fn accept_files(&self, on: bool) {
+        self.on(|s, win| {
+            if s.accept.replace(on) != on {
+                native::accept_files(win, on);
+            }
+        });
+    }
+}
+
+/// The modifier keys held down now (as of the event being handled).
+pub fn modifiers() -> Modifiers {
+    MODS.with(Cell::get)
+}
+
+/// The work area (screen pixels, without panels) of the monitor nearest
+/// to a screen point.
+pub fn work_area_at(x: i32, y: i32) -> Option<PxRect> {
+    let far = |m: &PxRect| {
+        let dx = (m.left - x).max(x - (m.right - 1)).max(0) as i64;
+        let dy = (m.top - y).max(y - (m.bottom - 1)).max(0) as i64;
+        dx * dx + dy * dy
+    };
+    let m = native::monitors().into_iter().min_by_key(far)?;
+    Some(native::work_area(m))
+}
+
+/// Whether a screen point is on a monitor (a saved window position may
+/// be on one that is gone).
+pub fn on_screen(x: i32, y: i32) -> bool {
+    native::monitors().iter().any(|m| m.contains(x, y))
+}
+
+// ---------------------------------------------------------------------------
+// Running something from the loop: defer (this thread), post (any)
+// ---------------------------------------------------------------------------
+
+type Deferred = Box<dyn FnOnce()>;
+type Posted = Box<dyn FnOnce() + Send>;
+
+/// What [`post`] hands to the UI thread.
+struct PostBox {
+    queue: VecDeque<Posted>,
+    /// Wakes the loop; `None` before [`init`].
+    proxy: Option<EventLoopProxy<()>>,
+    /// A wake-up is on its way: more closures need no other.
+    woken: bool,
+}
+
+impl PostBox {
+    fn wake(&mut self) {
+        if self.queue.is_empty() || self.woken {
+            return;
+        }
+        if let Some(p) = &self.proxy {
+            self.woken = p.send_event(()).is_ok();
+        }
+    }
+}
+
+static POSTED: Mutex<PostBox> = Mutex::new(PostBox {
+    queue: VecDeque::new(),
+    proxy: None,
+    woken: false,
+});
+
+/// Runs `f` on this thread from the loop, soon: outside every handler, so
+/// it may use any window ([`Window::with`]). Closures run in the order
+/// they were deferred.
+pub fn defer(f: impl FnOnce() + 'static) {
+    DEFERRED.with(|q| q.borrow_mut().push_back(Box::new(f)));
+}
+
+/// Runs `f` on the UI thread (the one that called [`init`]) from its
+/// loop; callable from any thread, never blocks on the UI thread.
+/// Closures run in the order they were posted. Before [`init`] they wait
+/// for it.
+pub fn post(f: impl FnOnce() + Send + 'static) {
+    if let Ok(mut b) = POSTED.lock() {
+        b.queue.push_back(Box::new(f));
+        b.wake();
+    }
+}
+
+/// Runs what was posted up to now.
+fn run_posted() {
+    let waiting = POSTED.lock().map_or(0, |mut b| {
+        b.woken = false;
+        b.queue.len()
+    });
+    for _ in 0..waiting {
+        let f = POSTED.lock().ok().and_then(|mut b| b.queue.pop_front());
+        if let Some(f) = f {
+            f();
+        }
+    }
+}
+
+/// Runs what was deferred up to now. What that defers waits for the next
+/// round, after the events that came meanwhile.
+fn run_deferred() {
+    let waiting = DEFERRED.with(|q| q.borrow().len());
+    for _ in 0..waiting {
+        let f = DEFERRED.with(|q| q.borrow_mut().pop_front());
+        if let Some(f) = f {
+            f();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Process setup, theme from the system
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    static WINDOWS: RefCell<Vec<Rc<Shared>>> = const { RefCell::new(Vec::new()) };
+    /// The loop while it is not running.
+    static LOOP: RefCell<Option<EventLoop<()>>> = const { RefCell::new(None) };
+    /// The loop while a callback of it runs (else null): see [`Entered`].
+    static ACTIVE: Cell<*const ActiveEventLoop> = const { Cell::new(std::ptr::null()) };
+    static DISPLAY: RefCell<Option<softbuffer::Context<OwnedDisplayHandle>>> =
+        const { RefCell::new(None) };
+    static DEFERRED: RefCell<VecDeque<Deferred>> = const { RefCell::new(VecDeque::new()) };
+    static QUIT: Cell<Option<i32>> = const { Cell::new(None) };
+    static MODS: Cell<Modifiers> = const { Cell::new(Modifiers { ctrl: false, shift: false, alt: false }) };
+    /// The window that has the mouse capture (0 = none).
+    static CAPTURE: Cell<u64> = const { Cell::new(0) };
+    /// The window whose deactivation named another one of ours, until
+    /// that one's activation names it.
+    static LEFT_FOR: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+    static SYSTEM_DARK: Cell<bool> = const { Cell::new(false) };
+    static APP_ICON: RefCell<Option<Icon>> = const { RefCell::new(None) };
+    static CLIPBOARD: RefCell<Option<arboard::Clipboard>> = const { RefCell::new(None) };
+}
+
+/// Call once at start-up on the UI thread: connects to the display and
+/// makes this thread the one [`post`] runs closures on. Without a display
+/// it says so on standard error; [`Window::create`] then returns `None`.
+pub fn init() {
+    if LOOP.with(|l| l.borrow().is_some()) {
+        return;
+    }
+    let mut b = EventLoop::<()>::with_user_event();
+    #[cfg(not(target_os = "macos"))]
+    {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        b.with_x11();
+        #[cfg(test)]
+        b.with_any_thread(true);
+    }
+    // winit loads the X libraries when it is needed, and panics (with a
+    // message naming it) if one is missing, such as libxkbcommon-x11.
+    let el = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| b.build())) {
+        Ok(Ok(el)) => el,
+        Ok(Err(e)) => {
+            eprintln!("cannot open a display: {e}");
+            return;
+        }
+        Err(_) => return,
+    };
+    // Raw input of the whole screen would wake the loop on every pointer
+    // move anywhere.
+    el.listen_device_events(DeviceEvents::Never);
+    let display = softbuffer::Context::new(el.owned_display_handle());
+    match display {
+        Ok(d) => DISPLAY.with(|c| *c.borrow_mut() = Some(d)),
+        Err(e) => eprintln!("cannot draw on this display: {e}"),
+    }
+    if let Ok(mut b) = POSTED.lock() {
+        b.proxy = Some(el.create_proxy());
+        b.woken = false;
+        b.wake();
+    }
+    LOOP.with(|l| *l.borrow_mut() = Some(el));
+    refresh_system_theme();
+}
+
+/// Whether the system asks apps for dark mode: what
+/// [`set_system_dark`] said last (light before that).
+pub fn system_prefers_dark() -> bool {
+    SYSTEM_DARK.with(Cell::get)
+}
+
+/// Tells the windows the desktop's light / dark preference: at start-up
+/// and whenever it changes. Linux desktops publish it on D-Bus, which this
+/// crate does not speak, so the app passes it on (on this thread).
+pub fn set_system_dark(dark: bool) {
+    SYSTEM_DARK.with(|d| d.set(dark));
+    refresh_system_theme();
+}
+
+/// High Contrast system colours: only Windows has them.
+pub fn system_high_contrast() -> Option<HighContrast> {
+    None
+}
+
+/// Applies the system's preference again; if the visible theme changed,
+/// repaints every window. Returns whether it changed.
+pub fn refresh_system_theme() -> bool {
+    let changed = theme::set_system(system_prefers_dark(), system_high_contrast());
+    if changed {
+        apply_theme();
+    }
+    changed
+}
+
+/// Sets the theme mode (Light / Dark / Follow the system) and repaints
+/// every window if the visible theme changed.
+pub fn set_theme_mode(mode: Mode) {
+    if theme::set_mode(mode) {
+        apply_theme();
+    }
+}
+
+/// The skin button: flips Light ↔ Dark (leaving Follow the system),
+/// repaints. Returns the stored mode.
+pub fn flip_theme() -> Mode {
+    let m = theme::flip();
+    apply_theme();
+    m
+}
+
+/// Applies the current theme to every window: repaint,
+/// [`Handler::theme_changed`].
+pub fn apply_theme() {
+    for s in windows() {
+        s.pending_theme.set(true);
+        s.dirty.borrow_mut().add(None);
+        flush_pending(&s);
+    }
+    tooltip::theme_changed();
+}
+
+/// The icon of windows created from now on (taskbar, Alt+Tab): `w × h`
+/// pixels, R G B A straight alpha. On Windows it comes from the exe's
+/// resources instead. False if the size and the data do not match.
+pub fn set_app_icon(rgba: Vec<u8>, w: u32, h: u32) -> bool {
+    let icon = Icon::from_rgba(rgba, w, h).ok();
+    let ok = icon.is_some();
+    APP_ICON.with(|i| *i.borrow_mut() = icon);
+    ok
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard
+// ---------------------------------------------------------------------------
+
+/// The desktop's clipboard, for
+/// [`TextField::set_clipboard`](crate::textfield::TextField::set_clipboard).
+///
+/// On X11 the program that copied has to answer everybody who pastes, for
+/// as long as it runs, so this needs a window and a thread of its own;
+/// arboard is both (text only here), on the X11 library winit already
+/// brings. It starts at the first copy or paste, and sleeps otherwise.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClipboard;
+
+impl SystemClipboard {
+    fn on<R>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<R, arboard::Error>) -> Option<R> {
+        CLIPBOARD.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.is_none() {
+                *c = arboard::Clipboard::new().ok();
+            }
+            f(c.as_mut()?).ok()
+        })
+    }
+}
+
+impl crate::textfield::Clipboard for SystemClipboard {
+    fn get_text(&mut self) -> Option<String> {
+        SystemClipboard::on(arboard::Clipboard::get_text)
+    }
+
+    fn set_text(&mut self, text: &str) {
+        SystemClipboard::on(|c| c.set_text(text));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rectangles, timers, dirty areas: no window needed
+// ---------------------------------------------------------------------------
+
+fn px(l: i32, t: i32, w: i32, h: i32) -> PxRect {
+    PxRect {
+        left: l,
+        top: t,
+        right: l + w,
+        bottom: t + h,
+    }
+}
+
+fn intersect(a: &PxRect, b: &PxRect) -> PxRect {
+    PxRect {
+        left: a.left.max(b.left),
+        top: a.top.max(b.top),
+        right: a.right.min(b.right),
+        bottom: a.bottom.min(b.bottom),
+    }
+}
+
+fn union(a: &PxRect, b: &PxRect) -> PxRect {
+    PxRect {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    }
+}
+
+/// Pixels in it (0 if it is inside out).
+fn area(r: &PxRect) -> i64 {
+    r.width().max(0) as i64 * r.height().max(0) as i64
+}
+
+/// The largest part of `monitor` inside one of `rects` (x, y, w, h each);
+/// all of it if none touches it.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn best_work_area(monitor: PxRect, rects: &[u32]) -> PxRect {
+    rects
+        .chunks_exact(4)
+        .map(|r| {
+            let r = [r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32];
+            intersect(&monitor, &px(r[0], r[1], r[2], r[3]))
+        })
+        .filter(|r| r.width() > 0 && r.height() > 0)
+        .max_by_key(area)
+        .unwrap_or(monitor)
+}
+
+/// A `w × h` box with round corners of diameter `d`, as rows of pixels.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn round_rows(w: i32, h: i32, d: i32) -> Vec<PxRect> {
+    let r = (d / 2).min(w / 2).min(h / 2).max(0);
+    let mut out = Vec::with_capacity(2 * r as usize + 1);
+    for y in 0..r {
+        // How far the circle is from the edge at the middle of this row.
+        let dy = r as f32 - (y as f32 + 0.5);
+        let inset = (r as f32 - ((r * r) as f32 - dy * dy).sqrt()).round() as i32;
+        out.push(px(inset, y, w - 2 * inset, 1));
+        out.push(px(inset, h - 1 - y, w - 2 * inset, 1));
+    }
+    out.push(px(0, r, w, h - 2 * r));
+    out
+}
+
+/// Which edges a hit area moves: (left, top, right, bottom).
+fn edges(a: HitArea) -> (bool, bool, bool, bool) {
+    match a {
+        HitArea::Client | HitArea::Caption => (false, false, false, false),
+        HitArea::Left => (true, false, false, false),
+        HitArea::Right => (false, false, true, false),
+        HitArea::Top => (false, true, false, false),
+        HitArea::Bottom => (false, false, false, true),
+        HitArea::TopLeft => (true, true, false, false),
+        HitArea::TopRight => (false, true, true, false),
+        HitArea::BottomLeft => (true, false, false, true),
+        HitArea::BottomRight => (false, false, true, true),
+    }
+}
+
+/// winit's name for a resize area (`None`: it moves the window).
+fn resize_direction(a: HitArea) -> Option<ResizeDirection> {
+    Some(match a {
+        HitArea::Client | HitArea::Caption => return None,
+        HitArea::Left => ResizeDirection::West,
+        HitArea::Right => ResizeDirection::East,
+        HitArea::Top => ResizeDirection::North,
+        HitArea::Bottom => ResizeDirection::South,
+        HitArea::TopLeft => ResizeDirection::NorthWest,
+        HitArea::TopRight => ResizeDirection::NorthEast,
+        HitArea::BottomLeft => ResizeDirection::SouthWest,
+        HitArea::BottomRight => ResizeDirection::SouthEast,
+    })
+}
+
+/// Where a window dragged by `a` for `(dx, dy)` pixels goes. The edge
+/// opposite to the dragged one stays where it was, also at the minimum.
+fn dragged(a: HitArea, r: PxRect, (dx, dy): (i32, i32), min: (i32, i32)) -> PxRect {
+    if a == HitArea::Caption {
+        return px(r.left + dx, r.top + dy, r.width(), r.height());
+    }
+    let (l, t, rt, b) = edges(a);
+    let mut n = r;
+    if l {
+        n.left = (r.left + dx).min(r.right - min.0);
+    }
+    if t {
+        n.top = (r.top + dy).min(r.bottom - min.1);
+    }
+    if rt {
+        n.right = (r.right + dx).max(r.left + min.0);
+    }
+    if b {
+        n.bottom = (r.bottom + dy).max(r.top + min.1);
+    }
+    n
+}
+
+/// Most separately painted parts of one frame.
+const MAX_PARTS: usize = 4;
+
+/// What has to be repainted (client px).
+#[derive(Default)]
+struct Dirty {
+    all: bool,
+    parts: Vec<PxRect>,
+}
+
+impl Dirty {
+    /// Adds a part, or everything.
+    fn add(&mut self, r: Option<PxRect>) {
+        let Some(r) = r else {
+            self.all = true;
+            self.parts.clear();
+            return;
+        };
+        if self.all || area(&r) == 0 || self.parts.iter().any(|p| union(p, &r) == *p) {
+            return;
+        }
+        self.parts.retain(|p| union(p, &r) != r);
+        if self.parts.len() < MAX_PARTS {
+            self.parts.push(r);
+            return;
+        }
+        // Full: grow the part that grows least.
+        let grown = |p: &PxRect| area(&union(p, &r)) - area(p);
+        if let Some(p) = self.parts.iter_mut().min_by_key(|p| grown(p)) {
+            *p = union(p, &r);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.all && self.parts.is_empty()
+    }
+
+    /// Empties it into the rectangles to paint in a `w × h` client area:
+    /// the parts, if painting them one by one saves at least half of the
+    /// box around them, else that box (`None` = everything).
+    fn take(&mut self, w: i32, h: i32) -> Option<Vec<PxRect>> {
+        let full = px(0, 0, w, h);
+        if std::mem::take(&mut self.all) {
+            self.parts.clear();
+            return None;
+        }
+        let mut parts = std::mem::take(&mut self.parts);
+        for p in &mut parts {
+            *p = intersect(p, &full);
+        }
+        parts.retain(|p| p.width() > 0 && p.height() > 0);
+        let bounds = parts.iter().copied().reduce(|a, b| union(&a, &b));
+        if bounds == Some(full) && parts.len() == 1 {
+            return None;
+        }
+        if let Some(b) = bounds {
+            if parts.iter().map(area).sum::<i64>() * 2 > area(&b) {
+                parts = vec![b];
+            }
+        }
+        Some(parts)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Timer {
+    id: usize,
+    due: Instant,
+    period: Duration,
+    /// How much later it may fire.
+    tolerance: Duration,
+}
+
+impl Timer {
+    /// Sets the next time after it fired at `now`; missed ones are
+    /// skipped, not made up for.
+    fn again(&mut self, now: Instant) {
+        self.due += self.period;
+        if self.due <= now {
+            self.due = now + self.period;
+        }
+    }
+}
+
+/// When to wake for these timers: at the last one that is due before any
+/// of them would be later than it may be. One wake-up then serves all of
+/// them, and a timer on its own fires on time.
+fn next_wake(timers: impl Iterator<Item = Timer> + Clone) -> Option<Instant> {
+    let limit = timers.clone().map(|t| t.due + t.tolerance).min()?;
+    timers.map(|t| t.due).filter(|d| *d <= limit).max()
+}
+
+/// Counts presses: whether one is the second of a double click. The third
+/// starts again, as on Windows (a text field makes its own triple click
+/// of a double click and a press).
+#[derive(Clone, Copy, Debug, Default)]
+struct Clicks {
+    last: Option<(Instant, u64, f64, f64)>,
+}
+
+impl Clicks {
+    fn press(&mut self, now: Instant, win: u64, (x, y): (f64, f64)) -> bool {
+        let double = self.last.take().is_some_and(|(at, w, lx, ly)| {
+            w == win
+                && now.duration_since(at) <= DOUBLE_CLICK
+                && (x - lx).abs() <= DOUBLE_CLICK_PX
+                && (y - ly).abs() <= DOUBLE_CLICK_PX
+        });
+        if !double {
+            self.last = Some((now, win, x, y));
+        }
+        double
+    }
+}
+
+thread_local! {
+    static CLICKS: RefCell<Clicks> = const { RefCell::new(Clicks { last: None }) };
+}
+
+/// The Windows virtual-key code of a key (0 = it has none here).
+///
+/// `logical` is what the key means with the modifiers, `plain` without.
+/// Letters go by the character on the key, so Ctrl+A is where the layout
+/// has its A; on a layout without Latin letters, and for everything else
+/// that types, the place on the keyboard decides.
+fn vk_of(logical: &WinitKey, plain: &WinitKey, physical: PhysicalKey, at: KeyLocation) -> u16 {
+    use NamedKey as N;
+    let pad = at == KeyLocation::Numpad;
+    if let WinitKey::Named(n) = logical {
+        let vk = match n {
+            N::Backspace => VK_BACK,
+            N::Tab => VK_TAB,
+            N::Enter => VK_RETURN,
+            N::Shift => VK_SHIFT,
+            N::Control => VK_CONTROL,
+            N::Alt => VK_MENU,
+            N::Escape => VK_ESCAPE,
+            N::Space => VK_SPACE,
+            N::PageUp => VK_PRIOR,
+            N::PageDown => VK_NEXT,
+            N::End => VK_END,
+            N::Home => VK_HOME,
+            N::ArrowLeft => VK_LEFT,
+            N::ArrowUp => VK_UP,
+            N::ArrowRight => VK_RIGHT,
+            N::ArrowDown => VK_DOWN,
+            N::Insert => 0x2D,
+            N::Delete => VK_DELETE,
+            N::ContextMenu => VK_APPS,
+            N::Pause => 0x13,
+            N::CapsLock => 0x14,
+            N::NumLock => 0x90,
+            N::ScrollLock => 0x91,
+            N::BrowserBack => 0xA6,
+            N::BrowserForward => 0xA7,
+            N::AudioVolumeMute => 0xAD,
+            N::AudioVolumeDown => 0xAE,
+            N::AudioVolumeUp => 0xAF,
+            N::MediaTrackNext => 0xB0,
+            N::MediaTrackPrevious => 0xB1,
+            N::MediaStop => 0xB2,
+            N::MediaPlayPause => 0xB3,
+            N::F1 => VK_F1,
+            N::F2 => VK_F1 + 1,
+            N::F3 => VK_F1 + 2,
+            N::F4 => VK_F1 + 3,
+            N::F5 => VK_F1 + 4,
+            N::F6 => VK_F1 + 5,
+            N::F7 => VK_F1 + 6,
+            N::F8 => VK_F1 + 7,
+            N::F9 => VK_F1 + 8,
+            N::F10 => VK_F1 + 9,
+            N::F11 => VK_F1 + 10,
+            N::F12 => VK_F1 + 11,
+            _ => 0,
+        };
+        if vk != 0 {
+            return vk;
+        }
+    }
+    if !pad {
+        for k in [plain, logical] {
+            if let WinitKey::Character(s) = k {
+                if let [c] = s.as_bytes() {
+                    if c.is_ascii_alphanumeric() {
+                        return c.to_ascii_uppercase() as u16;
+                    }
+                }
+            }
+        }
+    }
+    let PhysicalKey::Code(code) = physical else {
+        return 0;
+    };
+    use KeyCode as K;
+    let letter = |c: u8| c as u16;
+    match code {
+        K::KeyA => letter(b'A'),
+        K::KeyB => letter(b'B'),
+        K::KeyC => letter(b'C'),
+        K::KeyD => letter(b'D'),
+        K::KeyE => letter(b'E'),
+        K::KeyF => letter(b'F'),
+        K::KeyG => letter(b'G'),
+        K::KeyH => letter(b'H'),
+        K::KeyI => letter(b'I'),
+        K::KeyJ => letter(b'J'),
+        K::KeyK => letter(b'K'),
+        K::KeyL => letter(b'L'),
+        K::KeyM => letter(b'M'),
+        K::KeyN => letter(b'N'),
+        K::KeyO => letter(b'O'),
+        K::KeyP => letter(b'P'),
+        K::KeyQ => letter(b'Q'),
+        K::KeyR => letter(b'R'),
+        K::KeyS => letter(b'S'),
+        K::KeyT => letter(b'T'),
+        K::KeyU => letter(b'U'),
+        K::KeyV => letter(b'V'),
+        K::KeyW => letter(b'W'),
+        K::KeyX => letter(b'X'),
+        K::KeyY => letter(b'Y'),
+        K::KeyZ => letter(b'Z'),
+        K::Digit0 => letter(b'0'),
+        K::Digit1 => letter(b'1'),
+        K::Digit2 => letter(b'2'),
+        K::Digit3 => letter(b'3'),
+        K::Digit4 => letter(b'4'),
+        K::Digit5 => letter(b'5'),
+        K::Digit6 => letter(b'6'),
+        K::Digit7 => letter(b'7'),
+        K::Digit8 => letter(b'8'),
+        K::Digit9 => letter(b'9'),
+        K::Numpad0 => 0x60,
+        K::Numpad1 => 0x61,
+        K::Numpad2 => 0x62,
+        K::Numpad3 => 0x63,
+        K::Numpad4 => 0x64,
+        K::Numpad5 => 0x65,
+        K::Numpad6 => 0x66,
+        K::Numpad7 => 0x67,
+        K::Numpad8 => 0x68,
+        K::Numpad9 => 0x69,
+        K::NumpadMultiply => 0x6A,
+        K::NumpadAdd => 0x6B,
+        K::NumpadSubtract => 0x6D,
+        K::NumpadDecimal => 0x6E,
+        K::NumpadDivide => 0x6F,
+        K::Semicolon => 0xBA,
+        K::Equal => 0xBB,
+        K::Comma => 0xBC,
+        K::Minus => 0xBD,
+        K::Period => 0xBE,
+        K::Slash => 0xBF,
+        K::Backquote => 0xC0,
+        K::BracketLeft => 0xDB,
+        K::Backslash => 0xDC,
+        K::BracketRight => 0xDD,
+        K::Quote => 0xDE,
+        K::IntlBackslash => 0xE2,
+        _ => 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pixels on a window
+// ---------------------------------------------------------------------------
+
+/// A window's picture: the persistent [`Surface`] frames are painted on
+/// and the buffer it is copied to for the display.
+struct Target {
+    out: softbuffer::Surface<OwnedDisplayHandle, Rc<WinitWindow>>,
+    surf: Surface,
+    canvas: Canvas,
+}
+
+impl Target {
+    fn new(win: &Rc<WinitWindow>) -> Option<Target> {
+        let out = DISPLAY.with(|d| {
+            softbuffer::Surface::new(d.borrow().as_ref()?, win.clone())
+                .map_err(|e| eprintln!("cannot draw on the window: {e}"))
+                .ok()
+        })?;
+        Some(Target {
+            out,
+            surf: Surface::default(),
+            canvas: Canvas::default(),
+        })
+    }
+
+    /// Paints `parts` (`None` = everything) and shows them; `exposed` =
+    /// the display lost the rest too. Returns the painted area (px²).
+    fn frame(
+        &mut self,
+        (w, h): (i32, i32),
+        scale: f32,
+        theme: Theme,
+        parts: Option<Vec<PxRect>>,
+        exposed: bool,
+        mut draw: impl FnMut(&mut Painter, &Rect),
+    ) -> i64 {
+        let (Some(nw), Some(nh)) = (NonZeroU32::new(w as u32), NonZeroU32::new(h as u32)) else {
+            return 0;
+        };
+        let full = px(0, 0, w, h);
+        let mut parts = parts.unwrap_or_else(|| vec![full]);
+        let same = (self.surf.width(), self.surf.height()) == (nw.get(), nh.get());
+        if !same || self.surf.scale() != scale {
+            if self.surf.scale() != scale {
+                self.canvas.reset();
+            }
+            self.surf.resize(nw.get(), nh.get(), scale);
+            parts = vec![full];
+        }
+        if self.out.resize(nw, nh).is_err() {
+            return 0;
+        }
+        if !parts.is_empty() {
+            self.canvas.begin_frame();
+        }
+        let dips = |v: i32| v as f32 / scale;
+        for r in &parts {
+            let clip = Rect::new(dips(r.left), dips(r.top), dips(r.right), dips(r.bottom));
+            let mut p = Painter::new(&mut self.surf, &mut self.canvas, theme, clip);
+            p.fill_rect(clip, theme.c(C::ListBg));
+            draw(&mut p, &clip);
+        }
+        let Ok(mut buf) = self.out.buffer_mut() else {
+            return 0;
+        };
+        // The buffer keeps what was shown last (age 1); a new one is empty.
+        let all = [full];
+        let copy: &[PxRect] = if buf.age() == 1 { &parts } else { &all };
+        let row = w as usize;
+        for r in copy {
+            for y in r.top as usize..r.bottom as usize {
+                let (a, b) = (y * row + r.left as usize, y * row + r.right as usize);
+                let from = self.surf.data()[a * 4..b * 4].chunks_exact(4);
+                for (d, s) in buf[a..b].iter_mut().zip(from) {
+                    *d = u32::from_le_bytes([s[0], s[1], s[2], 0]);
+                }
+            }
+        }
+        let show: &[PxRect] = if exposed { &all } else { copy };
+        let damage: Vec<softbuffer::Rect> = show
+            .iter()
+            .filter_map(|r| {
+                Some(softbuffer::Rect {
+                    x: r.left as u32,
+                    y: r.top as u32,
+                    width: NonZeroU32::new(r.width() as u32)?,
+                    height: NonZeroU32::new(r.height() as u32)?,
+                })
+            })
+            .collect();
+        if !damage.is_empty() {
+            let _ = buf.present_with_damage(&damage);
+        }
+        parts.iter().map(area).sum()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------
+
+struct State {
+    ui: Ui,
+    target: Option<Target>,
+    handler: Box<dyn Handler>,
+}
+
+/// A move or resize done here, for want of a window manager.
+#[derive(Clone, Copy)]
+struct Drag {
+    area: HitArea,
+    /// The pointer and the window when it began.
+    from: (i32, i32),
+    rect: PxRect,
+}
+
+/// Whether the window can be seen.
+#[derive(Clone, Copy)]
+struct OnScreen {
+    minimized: bool,
+    /// Mapped: not minimised, not on another desktop.
+    viewable: bool,
+}
+
+/// Everything of a window that can be read and set while its state is
+/// borrowed.
+struct Shared {
+    /// 0 once destroyed.
+    id: Cell<u64>,
+    win: RefCell<Option<Rc<WinitWindow>>>,
+    opts: WindowOptions,
+    dpi: Cell<u32>,
+    /// The client area, which is the window (px).
+    size: Cell<(i32, i32)>,
+    /// Shown by the app ([`Window::show`]), minimised or not.
+    shown: Cell<bool>,
+    topmost: Cell<bool>,
+    zoomed: Cell<bool>,
+    /// The rectangle when it last was not maximised.
+    normal: Cell<Option<PxRect>>,
+    /// Answers for the window's position during a hit test, where only
+    /// the difference to the pointer counts: saves asking the server on
+    /// every pointer move.
+    origin_stub: Cell<Option<(i32, i32)>>,
+    /// What the server said during this callback ([`Shared::on_screen`]).
+    on_screen: Cell<Option<OnScreen>>,
+    /// Focus it once it is on the screen.
+    want_focus: Cell<bool>,
+    dirty: RefCell<Dirty>,
+    /// The display lost the picture.
+    exposed: Cell<bool>,
+    timers: RefCell<Vec<Timer>>,
+    accept: Cell<bool>,
+    files: RefCell<Vec<String>>,
+    /// The pointer (client px) as last heard.
+    pointer: Cell<(f64, f64)>,
+    /// The handler was last told of the pointer inside the client area.
+    inside: Cell<bool>,
+    icon: Cell<CursorIcon>,
+    /// The left button went down on the caption or an edge, with the
+    /// pointer there on the screen; a drag begins with the next motion.
+    pressed_frame: Cell<Option<(HitArea, (i32, i32))>>,
+    drag: Cell<Option<Drag>>,
+    /// Where the input method was told to be (`None` = off).
+    ime: Cell<Option<PxRect>>,
+    pending_layout: Cell<bool>,
+    pending_capture: Cell<bool>,
+    pending_theme: Cell<bool>,
+    pending_shown: Cell<bool>,
+    pending_destroy: Cell<bool>,
+    state: RefCell<State>,
+}
+
+fn windows() -> Vec<Rc<Shared>> {
+    WINDOWS.with(|w| w.borrow().clone())
+}
+
+fn find(id: u64) -> Option<Rc<Shared>> {
+    if id == 0 {
+        return None;
+    }
+    WINDOWS.with(|w| w.borrow().iter().find(|s| s.id.get() == id).cloned())
+}
+
+impl Shared {
+    fn win(&self) -> Option<Rc<WinitWindow>> {
+        self.win.borrow().clone()
+    }
+
+    /// Asks the server at most once per callback: an animation wants to
+    /// know several times per frame.
+    fn on_screen(&self) -> OnScreen {
+        if let Some(o) = self.on_screen.get() {
+            return o;
+        }
+        let o = self.win().map_or(
+            OnScreen {
+                minimized: false,
+                viewable: false,
+            },
+            |w| OnScreen {
+                minimized: native::minimized(&w),
+                viewable: native::viewable(&w),
+            },
+        );
+        self.on_screen.set(Some(o));
+        o
+    }
+
+    fn origin(&self) -> (i32, i32) {
+        self.origin_stub.get().unwrap_or_else(|| {
+            self.win()
+                .and_then(|w| native::origin(&w))
+                .unwrap_or_default()
+        })
+    }
+
+    fn to_px(&self, dips: f32) -> i32 {
+        layout::to_px(dips, self.dpi.get())
+    }
+
+    fn min_px(&self) -> (i32, i32) {
+        let (w, h) = self.opts.min_size;
+        let w = if self.opts.resize == Resize::Vertical {
+            self.opts.size.0
+        } else {
+            w
+        };
+        (self.to_px(w).max(1), self.to_px(h).max(1))
+    }
+
+    /// A requested size within what the window allows (as Windows does
+    /// with `WM_GETMINMAXINFO`).
+    fn allowed_size(&self, w: i32, h: i32) -> (i32, i32) {
+        let min = self.min_px();
+        match self.opts.resize {
+            Resize::None => (w.max(1), h.max(1)),
+            Resize::Vertical => (min.0, h.max(min.1)),
+            Resize::Both => (w.max(min.0), h.max(min.1)),
+        }
+    }
+
+    /// Tells the window manager the smallest and largest size.
+    fn set_limits(&self, win: &WinitWindow) {
+        if self.opts.resize == Resize::None {
+            return;
+        }
+        let (w, h) = self.min_px();
+        win.set_min_inner_size(Some(PhysicalSize::new(w as u32, h as u32)));
+        if self.opts.resize == Resize::Vertical {
+            win.set_max_inner_size(Some(PhysicalSize::new(w as u32, i16::MAX as u32)));
+        }
+    }
+
+    /// The window has this size now.
+    fn now_sized(&self, size: (i32, i32)) {
+        if self.size.replace(size) != size {
+            self.pending_layout.set(true);
+        }
+    }
+
+    /// Remembers the rectangle, unless the window is maximised (or fills
+    /// the work area: the window manager may say so only afterwards).
+    fn note_place(&self, win: &WinitWindow) {
+        if self.opts.resize != Resize::Both {
+            return;
+        }
+        let plat = PlatformWin(self.id.get());
+        let r = plat.rect();
+        let zoomed = native::maximized(win);
+        self.zoomed.set(zoomed);
+        let fills = plat
+            .work_area()
+            .is_some_and(|a| r.width() >= a.width() && r.height() >= a.height());
+        if !zoomed && !fills {
+            self.normal.set(Some(r));
+        }
+    }
+
+    /// Hidden or destroyed: whatever the mouse was doing is over.
+    fn gone_from_screen(&self) {
+        self.pressed_frame.set(None);
+        self.drag.set(None);
+        self.inside.set(false);
+        if CAPTURE.with(Cell::get) == self.id.get() {
+            CAPTURE.with(|c| c.set(0));
+            self.pending_capture.set(true);
+        }
+        // With no window manager nobody gives the focus back.
+        let had = self.state.try_borrow().map_or(true, |st| st.ui.active);
+        if had && !native::has_wm() {
+            if let Some(o) = self.opts.owner.and_then(|o| find(o.raw())) {
+                if let Some(w) = o.win().filter(|_| o.shown.get()) {
+                    native::activate(&w);
+                }
+            }
+        }
+    }
+}
+
+/// Runs `f` on the window's state, delivers the events that makes, and
+/// does what was asked of the window meanwhile. Nothing if it is busy.
+fn dispatch(s: &Rc<Shared>, f: impl FnOnce(&mut Ui, &mut dyn Handler)) {
+    if s.id.get() == 0 {
+        return;
+    }
+    if let Ok(mut st) = s.state.try_borrow_mut() {
+        let st = &mut *st;
+        f(&mut st.ui, st.handler.as_mut());
+        st.ui.dispatch_events(st.handler.as_mut());
+    }
+    flush_pending(s);
+}
+
+/// Does what could not be done while the state was busy.
+fn flush_pending(s: &Rc<Shared>) {
+    for _ in 0..4 {
+        let any = s.pending_layout.get()
+            || s.pending_capture.get()
+            || s.pending_theme.get()
+            || s.pending_shown.get();
+        if !any || s.id.get() == 0 {
+            break;
+        }
+        let Ok(mut st) = s.state.try_borrow_mut() else {
+            return;
+        };
+        let st = &mut *st;
+        let h = st.handler.as_mut();
+        if s.pending_layout.replace(false) {
+            let (w, hh) = s.size.get();
+            st.ui.resized(h, w as u32, hh as u32);
+        }
+        if s.pending_capture.replace(false) && !st.ui.plat.has_capture() {
+            st.ui.capture_lost(h);
+        }
+        if s.pending_theme.replace(false) {
+            st.ui.theme = theme::current();
+            h.theme_changed(&mut st.ui);
+        }
+        if s.pending_shown.replace(false) {
+            if !s.shown.get() {
+                st.ui.tip_hide();
+            }
+            st.ui.update_animation();
+        }
+        st.ui.dispatch_events(h);
+    }
+    if s.pending_destroy.get() {
+        destroy(s);
+    }
+}
+
+/// The user or the app asked the window to close.
+fn close(s: &Rc<Shared>) {
+    let mut yes = false;
+    dispatch(s, |ui, h| yes = h.close(ui));
+    if yes {
+        destroy(s);
+    }
+}
+
+/// Destroys the window (later, if its handler is running): the windows it
+/// owns first, as Windows does.
+fn destroy(s: &Rc<Shared>) {
+    let id = s.id.get();
+    if id == 0 {
+        return;
+    }
+    if s.state.try_borrow_mut().is_err() {
+        s.pending_destroy.set(true);
+        return;
+    }
+    s.pending_destroy.set(false);
+    for o in windows() {
+        if o.opts.owner == Some(WinId::from_raw(id)) {
+            destroy(&o);
+        }
+    }
+    s.gone_from_screen();
+    s.shown.set(false);
+    if let Ok(mut st) = s.state.try_borrow_mut() {
+        let st = &mut *st;
+        st.ui.destroying(st.handler.as_mut());
+        st.ui.dispatch_events(st.handler.as_mut());
+        st.target = None;
+        st.ui.plat = PlatformWin::null();
+    }
+    s.id.set(0);
+    WINDOWS.with(|w| w.borrow_mut().retain(|o| !Rc::ptr_eq(o, s)));
+    s.timers.borrow_mut().clear();
+    // Dropping winit's window destroys the native one.
+    let win = s.win.borrow_mut().take();
+    drop(win);
+    if s.opts.quit_on_close {
+        quit(0);
+    }
+}
+
+/// The loop as it is passed to a callback, for as long as that runs.
+struct Entered {
+    before: *const ActiveEventLoop,
+}
+
+impl Entered {
+    fn new(el: &ActiveEventLoop) -> Entered {
+        for s in windows() {
+            s.on_screen.set(None);
+        }
+        Entered {
+            before: ACTIVE.with(|a| a.replace(el)),
+        }
+    }
+}
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        ACTIVE.with(|a| a.set(self.before));
+    }
+}
+
+/// Creates a native window, whether the loop runs yet or not.
+fn create_native(a: WindowAttributes) -> Option<Rc<WinitWindow>> {
+    let active = ACTIVE.with(Cell::get);
+    let made = if active.is_null() {
+        // `EventLoop::create_window` is deprecated for the sake of
+        // platforms whose windows cannot exist before the loop runs
+        // (mobile ones); on X11 and macOS it is the same call.
+        #[allow(deprecated)]
+        LOOP.with(|l| l.borrow().as_ref().map(|el| el.create_window(a)))?
+    } else {
+        // SAFETY: `active` was made from the reference winit passed to the
+        // callback we are in: `Entered` stores it when a callback begins
+        // and takes it back when that returns, and the cell belongs to
+        // this thread, so the reference is still live here.
+        unsafe { &*active }.create_window(a)
+    };
+    made.map_err(|e| eprintln!("cannot create a window: {e}"))
+        .ok()
+        .map(Rc::new)
+}
+
+/// The monitors as winit tells them, the primary one first (they can only
+/// be asked for through a window here).
+#[cfg(target_os = "macos")]
+fn winit_monitors() -> Vec<PxRect> {
+    let Some(w) = windows().iter().find_map(|s| s.win()) else {
+        return Vec::new();
+    };
+    let primary = w.primary_monitor();
+    let mut m: Vec<_> = w.available_monitors().collect();
+    m.sort_by_key(|m| Some(m) != primary.as_ref());
+    m.iter()
+        .map(|m| {
+            let (p, s) = (m.position(), m.size());
+            px(p.x, p.y, s.width as i32, s.height as i32)
+        })
+        .collect()
+}
+
+fn dpi_of(win: &WinitWindow) -> u32 {
+    (win.scale_factor() * 96.0).round().max(1.0) as u32
+}
+
+/// A skinned top-level window. Cloning gives another handle to the same
+/// window. The window lives until it is destroyed (closed), not until the
+/// handle is dropped.
+#[derive(Clone)]
+pub struct Window {
+    shared: Rc<Shared>,
+}
+
+impl Window {
+    /// Creates a window (hidden; call [`Window::show`]). [`init`] must
+    /// have been called.
+    pub fn create(mut opts: WindowOptions, handler: impl Handler) -> Option<Window> {
+        opts.min_size = (
+            opts.min_size.0.min(opts.size.0),
+            opts.min_size.1.min(opts.size.1),
+        );
+        // The position counts as the user's choice (`USPosition`), so a
+        // window manager keeps it; the real one is set below.
+        let (x, y) = opts.pos.unwrap_or((0, 0));
+        let a = WinitWindow::default_attributes()
+            .with_title(opts.title.clone())
+            .with_decorations(false)
+            .with_visible(false)
+            .with_resizable(opts.resize != Resize::None)
+            .with_window_icon(APP_ICON.with(|i| i.borrow().clone()))
+            .with_inner_size(LogicalSize::new(opts.size.0, opts.size.1))
+            .with_position(PhysicalPosition::new(x, y));
+        let win = create_native(native::attributes(a, &opts))?;
+        let id = u64::from(win.id());
+        let dpi = dpi_of(&win);
+        let mut ui = Ui::new();
+        ui.plat = PlatformWin(id);
+        ui.dpi = dpi;
+        let topmost = opts.topmost;
+        let shared = Rc::new(Shared {
+            id: Cell::new(id),
+            win: RefCell::new(Some(win.clone())),
+            opts,
+            dpi: Cell::new(dpi),
+            size: Cell::new((0, 0)),
+            shown: Cell::new(false),
+            topmost: Cell::new(topmost),
+            zoomed: Cell::new(false),
+            normal: Cell::new(None),
+            origin_stub: Cell::new(None),
+            on_screen: Cell::new(None),
+            want_focus: Cell::new(false),
+            dirty: RefCell::default(),
+            exposed: Cell::new(false),
+            timers: RefCell::default(),
+            accept: Cell::new(false),
+            files: RefCell::default(),
+            pointer: Cell::new((-1.0, -1.0)),
+            inside: Cell::new(false),
+            icon: Cell::new(CursorIcon::Default),
+            pressed_frame: Cell::new(None),
+            drag: Cell::new(None),
+            ime: Cell::new(None),
+            pending_layout: Cell::new(false),
+            pending_capture: Cell::new(false),
+            pending_theme: Cell::new(false),
+            pending_shown: Cell::new(false),
+            pending_destroy: Cell::new(false),
+            state: RefCell::new(State {
+                ui,
+                target: None,
+                handler: Box::new(handler),
+            }),
+        });
+        WINDOWS.with(|w| w.borrow_mut().push(shared.clone()));
+        let s = &shared;
+        native::created(&win, &s.opts);
+        s.set_limits(&win);
+        let size = (s.to_px(s.opts.size.0), s.to_px(s.opts.size.1));
+        let _ = win.request_inner_size(PhysicalSize::new(size.0 as u32, size.1 as u32));
+        if s.opts.pos.is_none() {
+            // Centred on the primary work area.
+            if let Some(m) = native::monitors().first() {
+                let a = native::work_area(*m);
+                let at = (
+                    a.left + (a.width() - size.0) / 2,
+                    a.top + (a.height() - size.1) / 2,
+                );
+                native::place(&win, at, None);
+            }
+        }
+        s.now_sized(size);
+        flush_pending(s);
+        Some(Window { shared })
+    }
+
+    fn plat(&self) -> PlatformWin {
+        PlatformWin(self.shared.id.get())
+    }
+
+    /// The window's id (an owner for popups and dialogs). On X11 its raw
+    /// value is the XID, which portal dialogs take as `x11:<hex>`.
+    pub fn id(&self) -> WinId {
+        self.plat().id()
+    }
+
+    /// Pixels per DIP on the monitor the window is on.
+    pub fn scale(&self) -> f32 {
+        self.shared.dpi.get() as f32 / 96.0
+    }
+
+    /// The window rectangle in screen pixels (`None` once destroyed).
+    pub fn rect(&self) -> Option<PxRect> {
+        self.alive().then(|| self.plat().rect())
+    }
+
+    /// The window's restored rectangle in screen pixels, also while it is
+    /// minimised or maximised.
+    pub fn normal_rect(&self) -> Option<PxRect> {
+        self.plat().normal_rect()
+    }
+
+    /// A client point (DIPs) in screen pixels.
+    pub fn client_to_screen(&self, x: f32, y: f32) -> (i32, i32) {
+        let s = self.scale();
+        let (ox, oy) = self.plat().client_origin();
+        (ox + (x * s).round() as i32, oy + (y * s).round() as i32)
+    }
+
+    /// The work area (screen pixels, without panels) of the monitor the
+    /// window is on.
+    pub fn work_area(&self) -> Option<PxRect> {
+        self.plat().work_area()
+    }
+
+    /// Hides the window.
+    pub fn hide(&self) {
+        self.plat().hide();
+    }
+
+    /// Whether the window is minimised.
+    pub fn is_minimized(&self) -> bool {
+        self.plat().is_minimized()
+    }
+
+    /// Restores the window if it is minimised and brings it to the front.
+    pub fn restore_and_focus(&self) {
+        self.plat().restore_and_focus();
+    }
+
+    /// Whether the window still exists.
+    pub fn alive(&self) -> bool {
+        self.shared.id.get() != 0
+    }
+
+    /// Shows the window.
+    pub fn show(&self, activate: bool) {
+        self.plat().show(activate);
+    }
+
+    /// Whether the window is shown.
+    pub fn visible(&self) -> bool {
+        self.plat().is_visible()
+    }
+
+    /// Runs `f` with the window state and handler (downcast to `H`).
+    /// Returns `None` if the window is busy (called from inside one of its
+    /// own handlers) or `H` is not its handler type.
+    pub fn with<H: Handler, R>(&self, f: impl FnOnce(&mut H, &mut Ui) -> R) -> Option<R> {
+        let r = {
+            let mut st = self.shared.state.try_borrow_mut().ok()?;
+            let st = &mut *st;
+            let h: &mut dyn Any = st.handler.as_mut() as &mut dyn Any;
+            let h = h.downcast_mut::<H>()?;
+            let r = f(h, &mut st.ui);
+            st.ui.dispatch_events(st.handler.as_mut());
+            r
+        };
+        flush_pending(&self.shared);
+        Some(r)
+    }
+
+    /// Destroys the window.
+    pub fn destroy(&self) {
+        destroy(&self.shared);
+    }
+}
+
+/// Ends the loop ([`run`] returns `code`).
+pub fn quit(code: i32) {
+    QUIT.with(|q| q.set(Some(code)));
+}
+
+/// Runs the loop until [`quit`]; returns its exit code (1 if there is no
+/// display to run on).
+pub fn run() -> i32 {
+    let Some(mut el) = LOOP.with(|l| l.borrow_mut().take()) else {
+        return 1;
+    };
+    let ran = el.run_app_on_demand(&mut App);
+    LOOP.with(|l| *l.borrow_mut() = Some(el));
+    // Hands copied text to the desktop's clipboard manager, if one runs.
+    CLIPBOARD.with(|c| c.borrow_mut().take());
+    trace::dump();
+    if let Err(e) = &ran {
+        eprintln!("the display connection failed: {e}");
+    }
+    QUIT.with(Cell::take).unwrap_or(1)
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+/// What winit calls. All state is in the thread's cells.
+struct App;
+
+impl ApplicationHandler<()> for App {
+    fn resumed(&mut self, _el: &ActiveEventLoop) {}
+
+    fn new_events(&mut self, _el: &ActiveEventLoop, _cause: StartCause) {
+        if trace::on() {
+            trace::record(TRACE_WAKE, 0);
+        }
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
+        let _in = Entered::new(el);
+        run_posted();
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WinitId, e: WindowEvent) {
+        let _in = Entered::new(el);
+        let id = u64::from(id);
+        if let Some(s) = find(id) {
+            on_event(&s, e);
+        } else if matches!(e, WindowEvent::RedrawRequested) {
+            tooltip::exposed(id);
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let _in = Entered::new(el);
+        LEFT_FOR.with(|l| l.set(None));
+        run_deferred();
+        fire_timers();
+        for s in windows() {
+            drop_files(&s);
+        }
+        for s in windows() {
+            place_ime(&s);
+        }
+        for s in windows() {
+            paint(&s);
+        }
+        tooltip::paint();
+        if QUIT.with(Cell::get).is_some() {
+            el.exit();
+            return;
+        }
+        let again = DEFERRED.with(|q| !q.borrow().is_empty());
+        el.set_control_flow(if again {
+            ControlFlow::Poll
+        } else {
+            let timers: Vec<Timer> = windows()
+                .iter()
+                .flat_map(|s| s.timers.borrow().clone())
+                .collect();
+            next_wake(timers.iter().copied()).map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
+        });
+    }
+}
+
+fn fire_timers() {
+    let now = Instant::now();
+    for s in windows() {
+        let due: Vec<usize> = (s.timers.borrow().iter())
+            .filter(|t| t.due <= now)
+            .map(|t| t.id)
+            .collect();
+        for id in due {
+            // One before it may have stopped or restarted it.
+            let fires = (s.timers.borrow_mut().iter_mut())
+                .find(|t| t.id == id && t.due <= now)
+                .map(|t| t.again(now))
+                .is_some();
+            if fires {
+                if trace::on() {
+                    trace::record(TRACE_TIMER, id as u32);
+                }
+                dispatch(&s, |ui, h| ui.timer_fired(h, id));
+            }
+        }
+    }
+}
+
+/// winit sends one event per file of a drop, all in one go: here they are
+/// one drop again.
+fn drop_files(s: &Rc<Shared>) {
+    let files = s.files.take();
+    if !files.is_empty() {
+        dispatch(s, |ui, h| h.files_dropped(ui, files));
+    }
+}
+
+/// Turns the input method on while a text field has the focus, and keeps
+/// it told where the text is.
+fn place_ime(s: &Rc<Shared>) {
+    let Some(win) = s.win() else { return };
+    let Ok(st) = s.state.try_borrow() else { return };
+    let scale = st.ui.scale();
+    let want = (st.ui.active.then(|| st.ui.ime_area()).flatten()).map(|r| {
+        let [left, top, right, bottom] = layout::px_rect(r, scale);
+        PxRect {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    });
+    drop(st);
+    let had = s.ime.replace(want);
+    if had.is_some() != want.is_some() {
+        win.set_ime_allowed(want.is_some());
+    }
+    if let Some(r) = want.filter(|_| want != had) {
+        // X input methods open their list below the point they are given
+        // and know no area: give them the bottom of the text, not to
+        // cover it.
+        let top = if cfg!(target_os = "macos") {
+            r.top
+        } else {
+            r.bottom
+        };
+        win.set_ime_cursor_area(
+            PhysicalPosition::new(r.left, top),
+            PhysicalSize::new(r.width() as u32, r.height() as u32),
+        );
+    }
+}
+
+/// Repaints what changed.
+fn paint(s: &Rc<Shared>) {
+    if !s.shown.get() || (!s.exposed.get() && s.dirty.borrow().is_empty()) {
+        return;
+    }
+    let Some(win) = s.win() else { return };
+    // Not on the screen (yet): the display asks when it is.
+    if !s.on_screen().viewable {
+        return;
+    }
+    let Ok(mut st) = s.state.try_borrow_mut() else {
+        return;
+    };
+    let st = &mut *st;
+    if st.target.is_none() {
+        st.target = Target::new(&win);
+        s.dirty.borrow_mut().add(None);
+    }
+    let Some(target) = &mut st.target else {
+        return;
+    };
+    let (w, h) = s.size.get();
+    let parts = s.dirty.borrow_mut().take(w, h);
+    let exposed = s.exposed.replace(false);
+    st.ui.theme = theme::current();
+    let (ui, handler) = (&st.ui, st.handler.as_mut());
+    let painted = target.frame((w, h), ui.scale(), ui.theme, parts, exposed, |p, clip| {
+        ui.paint_all(handler, p, clip)
+    });
+    if trace::on() && painted > 0 {
+        trace::record(trace::PAINT_DONE, painted as u32);
+    }
+}
+
+fn on_event(s: &Rc<Shared>, e: WindowEvent) {
+    match e {
+        WindowEvent::RedrawRequested => s.exposed.set(true),
+        WindowEvent::Resized(z) => {
+            s.now_sized((z.width as i32, z.height as i32));
+            if let Some(w) = s.win() {
+                s.note_place(&w);
+            }
+            flush_pending(s);
+        }
+        WindowEvent::Moved(_) => {
+            if let Some(w) = s.win() {
+                s.note_place(&w);
+            }
+        }
+        WindowEvent::ScaleFactorChanged {
+            scale_factor,
+            mut inner_size_writer,
+        } => {
+            let dpi = (scale_factor * 96.0).round().max(1.0) as u32;
+            let mut size = s.size.get();
+            s.dpi.set(dpi);
+            dispatch(s, |ui, _| {
+                // Keep the DIP size exact.
+                let (w, h) = ui.size;
+                ui.dpi = dpi;
+                ui.tip_hide();
+                size = (ui.to_px(w), ui.to_px(h));
+            });
+            let _ = inner_size_writer
+                .request_inner_size(PhysicalSize::new(size.0 as u32, size.1 as u32));
+            if let Some(w) = s.win() {
+                s.set_limits(&w);
+            }
+            s.size.set(size);
+            s.pending_layout.set(true);
+            s.dirty.borrow_mut().add(None);
+            flush_pending(s);
+        }
+        WindowEvent::ThemeChanged(t) => set_system_dark(t == winit::window::Theme::Dark),
+        WindowEvent::CloseRequested => close(s),
+        WindowEvent::Focused(on) => focused(s, on),
+        WindowEvent::ModifiersChanged(m) => {
+            let m = m.state();
+            MODS.with(|c| {
+                c.set(Modifiers {
+                    ctrl: m.control_key(),
+                    shift: m.shift_key(),
+                    alt: m.alt_key(),
+                })
+            });
+        }
+        WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } => key(s, &event),
+        WindowEvent::Ime(i) => dispatch(s, |ui, _| {
+            match i {
+                Ime::Preedit(text, cursor) => ui.ime_preedit(&text, cursor),
+                Ime::Commit(text) => ui.ime_commit(&text),
+                Ime::Enabled | Ime::Disabled => ui.ime_preedit("", None),
+            };
+        }),
+        WindowEvent::CursorMoved { position, .. } => {
+            s.pointer.set((position.x, position.y));
+            #[cfg(target_os = "macos")]
+            {
+                let (x, y) = s.origin();
+                native::cursor_seen((x + position.x as i32, y + position.y as i32));
+            }
+            pointer_moved(s);
+        }
+        // Also sent for a motion that leaves the pointer at the same place
+        // in the window, because the window moved with it.
+        WindowEvent::AxisMotion { .. } if s.drag.get().is_some() => drag_on(s),
+        WindowEvent::CursorLeft { .. } => {
+            if s.drag.get().is_none() && !PlatformWin(s.id.get()).has_capture() {
+                s.pointer.set((-1.0, -1.0));
+                pointer_left(s);
+            }
+        }
+        WindowEvent::MouseInput { state, button, .. } => match (button, state) {
+            (WinitButton::Left, ElementState::Pressed) => left_down(s),
+            (WinitButton::Left, ElementState::Released) => left_up(s),
+            (WinitButton::Right, ElementState::Pressed) => {
+                dispatch(s, |ui, h| h.button_down(ui, MouseButton::Right));
+            }
+            (WinitButton::Right, ElementState::Released) if in_client(s) => {
+                let ((ox, oy), (x, y)) = (s.origin(), s.pointer.get());
+                let at = (ox + x.floor() as i32, oy + y.floor() as i32);
+                dispatch(s, |ui, h| {
+                    ui.context_menu_at(h, Some(at));
+                });
+            }
+            _ => {}
+        },
+        WindowEvent::MouseWheel { delta, .. } => {
+            let notches = notches(delta, s.dpi.get() as f32 / 96.0);
+            if notches != 0.0 && in_client(s) {
+                let (x, y) = pointer_dips(s);
+                dispatch(s, |ui, h| {
+                    ui.wheel(h, x, y, notches);
+                });
+            }
+        }
+        WindowEvent::DroppedFile(path) if s.accept.get() => {
+            if let Some(p) = path.to_str() {
+                s.files.borrow_mut().push(p.to_string());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Wheel notches (+1 = away from the user). A touch pad may send parts of
+/// a notch, or pixels: 40 DIPs of those are one.
+fn notches(d: MouseScrollDelta, scale: f32) -> f32 {
+    match d {
+        MouseScrollDelta::LineDelta(_, y) => y,
+        MouseScrollDelta::PixelDelta(p) => p.y as f32 / (40.0 * scale),
+    }
+}
+
+fn focused(s: &Rc<Shared>, on: bool) {
+    // winit also says it when the window appears on the screen.
+    if s.want_focus.get() && s.shown.get() {
+        s.want_focus.set(false);
+        if let Some(w) = s.win().filter(|_| !on) {
+            native::activate(&w);
+        }
+    }
+    let id = s.id.get();
+    let was = s.state.try_borrow().is_ok_and(|st| st.ui.active);
+    let minimized = !on && PlatformWin(id).is_minimized();
+    if on == was {
+        // It appeared, or was minimised or restored without the focus.
+        return dispatch(s, |ui, _| {
+            if minimized {
+                ui.minimized();
+            } else {
+                ui.update_animation();
+            }
+        });
+    }
+    let other = if on {
+        LEFT_FOR
+            .with(Cell::take)
+            .and_then(|(from, to)| (to == id).then_some(from))
+    } else {
+        // The server has moved the focus already.
+        MODS.with(|m| m.set(Modifiers::default()));
+        let to = native::focused().filter(|&w| w != id && find(w).is_some());
+        LEFT_FOR.with(|l| l.set(to.map(|to| (id, to))));
+        if PlatformWin(id).has_capture() {
+            CAPTURE.with(|c| c.set(0));
+            s.pending_capture.set(true);
+        }
+        to
+    };
+    dispatch(s, |ui, h| {
+        ui.active = on;
+        if !on {
+            ui.tip_hide();
+            ui.leave_field();
+        }
+        h.activation(ui, on, other.map(WinId::from_raw));
+        if minimized {
+            ui.minimized();
+        } else {
+            ui.update_animation();
+        }
+    });
+}
+
+fn key(s: &Rc<Shared>, e: &KeyEvent) {
+    let vk = vk_of(
+        &e.logical_key,
+        &e.key_without_modifiers(),
+        e.physical_key,
+        e.location,
+    );
+    if e.state == ElementState::Released {
+        // Windows opens a menu on the release of the menu key.
+        if vk == VK_APPS {
+            dispatch(s, |ui, h| {
+                ui.context_menu_at(h, None);
+            });
+        }
+        return;
+    }
+    let m = modifiers();
+    let k = Key {
+        vk,
+        ctrl: m.ctrl,
+        shift: m.shift,
+        alt: m.alt,
+        repeat: e.repeat,
+    };
+    let mut used = false;
+    if vk != 0 {
+        dispatch(s, |ui, h| {
+            used = ui.key_down(h, k);
+            // A text field's selection may have become a caret, which
+            // blinks (here and below).
+            ui.update_animation();
+        });
+    }
+    if !used && !m.ctrl && vk == VK_F1 + 9 && m.shift {
+        dispatch(s, |ui, h| {
+            ui.context_menu_at(h, None);
+        });
+    } else if !used && m.alt && vk == VK_F1 + 3 {
+        // Alt+F4: here only when no window manager takes it.
+        close(s);
+    }
+    // Like WM_CHAR: after the key, to whatever has the focus by then.
+    // Text with Ctrl or Alt is a shortcut (AltGr is neither of them).
+    if let Some(t) = e.text.as_ref().filter(|_| !m.ctrl && !m.alt) {
+        if t.chars().any(|c| !c.is_control()) {
+            dispatch(s, |ui, _| {
+                ui.text_input(t);
+            });
+        }
+    }
+}
+
+// ---- the pointer ----
+
+fn in_client(s: &Shared) -> bool {
+    let ((x, y), (w, h)) = (s.pointer.get(), s.size.get());
+    x >= 0.0 && y >= 0.0 && x < w as f64 && y < h as f64
+}
+
+/// The pointer in client DIPs.
+fn pointer_dips(s: &Shared) -> (f32, f32) {
+    let ((x, y), scale) = (s.pointer.get(), s.dpi.get() as f32 / 96.0);
+    // Whole pixels, as Windows reports them.
+    (x.floor() as f32 / scale, y.floor() as f32 / scale)
+}
+
+/// What is under the pointer.
+fn hit(s: &Rc<Shared>) -> HitArea {
+    if PlatformWin(s.id.get()).has_capture() {
+        return HitArea::Client;
+    }
+    let (w, h) = s.size.get();
+    let (x, y) = s.pointer.get();
+    let Ok(mut st) = s.state.try_borrow_mut() else {
+        return HitArea::Client;
+    };
+    let st = &mut *st;
+    s.origin_stub.set(Some((0, 0)));
+    let a = st.ui.hit_area(
+        st.handler.as_mut(),
+        s.opts.resize,
+        s.zoomed.get(),
+        (x.floor() as i32, y.floor() as i32),
+        px(0, 0, w, h),
+    );
+    s.origin_stub.set(None);
+    a
+}
+
+fn pointer_moved(s: &Rc<Shared>) {
+    if s.drag.get().is_some() {
+        return drag_on(s);
+    }
+    if let Some((a, from)) = s.pressed_frame.take() {
+        return drag_begin(s, a, from);
+    }
+    if !in_client(s) && !PlatformWin(s.id.get()).has_capture() {
+        return pointer_left(s);
+    }
+    let a = hit(s);
+    let (x, y) = pointer_dips(s);
+    let mut text = false;
+    if a == HitArea::Client {
+        s.inside.set(true);
+        dispatch(s, |ui, h| {
+            ui.pointer_moved(h, x, y);
+            text = ui.over_field(x, y);
+        });
+    } else {
+        pointer_left(s);
+    }
+    let icon = match a {
+        HitArea::Client if text => CursorIcon::Text,
+        HitArea::Client | HitArea::Caption => CursorIcon::Default,
+        HitArea::Left | HitArea::Right => CursorIcon::EwResize,
+        HitArea::Top | HitArea::Bottom => CursorIcon::NsResize,
+        HitArea::TopLeft | HitArea::BottomRight => CursorIcon::NwseResize,
+        HitArea::TopRight | HitArea::BottomLeft => CursorIcon::NeswResize,
+    };
+    if s.icon.replace(icon) != icon {
+        if let Some(w) = s.win() {
+            w.set_cursor(icon);
+        }
+    }
+}
+
+fn pointer_left(s: &Rc<Shared>) {
+    if s.inside.replace(false) {
+        dispatch(s, |ui, h| ui.pointer_left(h));
+    }
+}
+
+fn left_down(s: &Rc<Shared>) {
+    if !s.opts.no_activate
+        && !s.state.try_borrow().is_ok_and(|st| st.ui.active)
+        && !native::has_wm()
+    {
+        if let Some(w) = s.win() {
+            native::activate(&w);
+        }
+    }
+    let a = hit(s);
+    if a != HitArea::Client {
+        let ((ox, oy), (x, y)) = (s.origin(), s.pointer.get());
+        let from = (ox + x.floor() as i32, oy + y.floor() as i32);
+        s.pressed_frame.set(Some((a, from)));
+        return dispatch(s, |ui, h| h.button_down(ui, MouseButton::Left));
+    }
+    let dbl = CLICKS.with(|c| {
+        c.borrow_mut()
+            .press(Instant::now(), s.id.get(), s.pointer.get())
+    });
+    let (x, y) = pointer_dips(s);
+    dispatch(s, |ui, h| {
+        ui.field_press(x, y);
+        // As on Windows, where the second press is a message of its own.
+        if !dbl {
+            h.button_down(ui, MouseButton::Left);
+        }
+        ui.left_down(h, x, y, dbl);
+        ui.update_animation();
+    });
+}
+
+fn left_up(s: &Rc<Shared>) {
+    s.pressed_frame.set(None);
+    if s.drag.get().is_some() {
+        drag_on(s);
+        s.drag.set(None);
+        return;
+    }
+    if in_client(s) || PlatformWin(s.id.get()).has_capture() {
+        let (x, y) = pointer_dips(s);
+        dispatch(s, |ui, h| {
+            ui.left_up(h, x, y);
+            ui.update_animation();
+        });
+        if !in_client(s) {
+            pointer_left(s);
+        }
+    }
+}
+
+/// The caption or an edge is being dragged, from this screen point.
+fn drag_begin(s: &Rc<Shared>, area: HitArea, from: (i32, i32)) {
+    pointer_left(s);
+    dispatch(s, |ui, _| ui.tip_hide());
+    let Some(w) = s.win() else { return };
+    if s.opts.no_activate || !native::drag(&w, area) {
+        let rect = PlatformWin(s.id.get()).rect();
+        s.drag.set(Some(Drag { area, from, rect }));
+        drag_on(s);
+    }
+}
+
+/// Follows the pointer in a drag done here.
+fn drag_on(s: &Rc<Shared>) {
+    let (Some(d), Some(w), Some(at)) = (s.drag.get(), s.win(), native::cursor()) else {
+        return;
+    };
+    let by = (at.0 - d.from.0, at.1 - d.from.1);
+    let r = dragged(d.area, d.rect, by, s.min_px());
+    let size = (r.width(), r.height());
+    let resized = (size != s.size.get()).then_some(size);
+    native::place(&w, (r.left, r.top), resized);
+    if resized.is_some() {
+        s.now_sized(size);
+        flush_pending(s);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tooltip: one drawn popup per thread
+// ---------------------------------------------------------------------------
+
+mod tooltip {
+    use super::*;
+
+    struct Tip {
+        win: Rc<WinitWindow>,
+        owner: u64,
+        text: String,
+        dpi: u32,
+        target: Option<Target>,
+        visible: bool,
+        dirty: bool,
+        exposed: bool,
+        size: (i32, i32),
+        /// Where it was last put and the shape of its window.
+        shown: TipShown,
+    }
+
+    thread_local! {
+        static TIP: RefCell<Option<Tip>> = const { RefCell::new(None) };
+    }
+
+    fn style() -> TextStyle {
+        TextStyle::role(theme::Font::Tooltip).no_ellipsis()
+    }
+
+    fn create() -> Option<Tip> {
+        let a = WinitWindow::default_attributes()
+            .with_decorations(false)
+            .with_visible(false)
+            .with_inner_size(PhysicalSize::new(10u32, 10u32));
+        let win = create_native(native::tip_attributes(a))?;
+        Some(Tip {
+            target: Target::new(&win),
+            win,
+            owner: 0,
+            text: String::new(),
+            dpi: 96,
+            visible: false,
+            dirty: false,
+            exposed: false,
+            size: (0, 0),
+            shown: TipShown::default(),
+        })
+    }
+
+    pub(super) fn show(owner: u64, text: &str, anchor: TipAnchor, dpi: u32) {
+        let (tw, _) = gfx::measure(text, &style());
+        let tb = layout::tip_box(tw, anchor, dpi);
+        TIP.with(|t| {
+            let mut t = t.borrow_mut();
+            if t.is_none() {
+                *t = create();
+            }
+            let Some(t) = t.as_mut() else { return };
+            let changed = t.text != text || t.dpi != dpi || !t.visible;
+            if t.text != text {
+                t.text.clear();
+                t.text.push_str(text);
+            }
+            t.owner = owner;
+            t.dpi = dpi;
+            // (move, reshape): a tip following the pointer is mostly only
+            // moved.
+            let (moved, reshape) = t.shown.place(changed, tb);
+            if !moved {
+                return;
+            }
+            t.dirty |= changed;
+            if reshape && !native::shape_tip(&t.win, tb.w, tb.h, tb.corner) {
+                t.shown.region_failed();
+            }
+            let size = (tb.w, tb.h);
+            let resized = (t.size != size).then_some(size);
+            t.size = size;
+            native::place(&t.win, (tb.x, tb.y), resized);
+            if !t.visible {
+                t.visible = true;
+                t.win.set_visible(true);
+            }
+        });
+    }
+
+    pub(super) fn hide(owner: u64) {
+        TIP.with(|t| {
+            if let Some(t) = t.borrow_mut().as_mut() {
+                if t.visible && t.owner == owner {
+                    t.visible = false;
+                    t.shown.hidden();
+                    t.win.set_visible(false);
+                }
+            }
+        });
+    }
+
+    pub(super) fn theme_changed() {
+        TIP.with(|t| {
+            if let Some(t) = t.borrow_mut().as_mut() {
+                t.dirty = true;
+            }
+        });
+    }
+
+    /// The display lost the window's picture (if `id` is the tooltip's).
+    pub(super) fn exposed(id: u64) {
+        TIP.with(|t| {
+            if let Some(t) = t.borrow_mut().as_mut() {
+                t.exposed |= u64::from(t.win.id()) == id;
+            }
+        });
+    }
+
+    pub(super) fn paint() {
+        TIP.with(|t| {
+            let mut t = t.borrow_mut();
+            let Some(t) = t.as_mut() else { return };
+            if !t.visible || !(t.dirty || t.exposed) || !native::viewable(&t.win) {
+                return;
+            }
+            let Some(target) = &mut t.target else { return };
+            let parts = if t.dirty { None } else { Some(Vec::new()) };
+            let (scale, th) = (t.dpi as f32 / 96.0, theme::current());
+            let text = &t.text;
+            target.frame(t.size, scale, th, parts, t.exposed, |p, r| {
+                let r = *r;
+                p.fill_rect(r, th.c(C::TipBorder));
+                p.fill_round(r, 3.0, th.g(G::Tip));
+                p.stroke_round(r, 3.0, th.c(C::TipBorder));
+                p.text(
+                    text,
+                    Rect::new(r.l + 7.0, r.t, r.r - 6.0, r.b),
+                    &style(),
+                    th.c(C::TipText),
+                );
+            });
+            (t.dirty, t.exposed) = (false, false);
+        });
+    }
+}
+
+#[cfg(test)]
+#[path = "window_winit_tests.rs"]
+mod tests;

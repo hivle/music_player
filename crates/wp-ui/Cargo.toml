@@ -45,6 +45,15 @@ fontdb = { workspace = true }
 harfrust = { workspace = true }
 skrifa = { workspace = true }
 zeno = { workspace = true }
+# The window backend off Windows (window_winit.rs).
+arboard = { workspace = true }
+softbuffer = { workspace = true }
+winit = { workspace = true }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+softbuffer = { workspace = true, features = ["x11", "x11-dlopen"] }
+winit = { workspace = true, features = ["x11"] }
+x11rb = { workspace = true }
 
 [[example]]
 name = "ui-demo"

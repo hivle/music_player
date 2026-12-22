@@ -1702,10 +1702,20 @@ impl Widget for TextField {
         self.base.enabled
     }
 
+    fn focus_changed(&mut self, cx: &mut Cx, focused: bool) {
+        TextField::focus_changed(self, cx, focused);
+    }
+
     fn wants_tick(&self) -> bool {
         // Only a visible caret needs a timer: none while the field is
         // unfocused, disabled or shows a selection.
         self.caret_shown()
+    }
+
+    fn tick_ms(&self) -> u32 {
+        // The caret changes twice a second; a sixth of that is as close
+        // as the eye asks for, after a key press restarts the blink.
+        90
     }
 
     fn tick(&mut self, cx: &mut Cx, dt: f32) {

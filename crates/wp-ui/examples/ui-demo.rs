@@ -3,42 +3,42 @@
 //! hover / press / toggle states, the skin button and theme switching.
 //!
 //!     ui-demo [--theme light|dark|system] [--mini | --parts] [--pos x,y]
-//!             [--sung f] [--sweep | --sweep-to f]
+//!             [--sung f] [--sweep | --sweep-to f] [--both] [--log]
 //!
-//! No player logic: nothing plays. `--parts` shows the sheet of every skin
+//! No player logic: nothing plays. The search box takes text (Ctrl+F
+//! focuses it), a right click opens a small menu, files can be dropped.
+//! `--both` lets the window be resized in width too; `--log` writes what
+//! the window is told (activation, menus, drops, text) to standard
+//! output. `--parts` shows the sheet of every skin
 //! part instead (the scene `ui-shot` renders off Windows). For efficiency checks, `--sweep` runs
 //! the lyric line's karaoke sweep at the frame rate for ever (as a playing
 //! app does), `--sweep-to f` sweeps from 0 to `f` and stops, and `--sung f`
 //! starts with that fraction sung (compare the two in screenshots).
 
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("ui-demo runs on Windows only (cross-build with --target x86_64-pc-windows-gnu)");
-}
-
-#[cfg(windows)]
 fn main() {
     app::main();
 }
 
-#[cfg(windows)]
 #[path = "shared/scene.rs"]
 mod scene;
 
-#[cfg(windows)]
 mod app {
     use std::cell::RefCell;
 
     use wp_ui::geom::Rect;
     use wp_ui::gfx;
     use wp_ui::icons::{Icon, Transport};
+    use wp_ui::keys::VK_ESCAPE;
     use wp_ui::paint::Painter;
     use wp_ui::seg7;
     use wp_ui::skin;
+    #[cfg(not(windows))]
+    use wp_ui::textfield::{FieldEvent, TextField};
     use wp_ui::theme::{self, Mode};
     use wp_ui::widgets::*;
     use wp_ui::window::{
-        self, Event, EventKind, Handler, Hit, Resize, Ui, WidgetId, Window, WindowOptions,
+        self, Event, EventKind, Handler, Hit, MouseButton, MouseEvent, Resize, Ui, WidgetId, WinId,
+        Window, WindowOptions,
     };
 
     use crate::scene::{self, c, MainWidgets, MiniWidgets, DURATION, LYRIC, LYRIC_TR, POSITION};
@@ -80,7 +80,9 @@ mod app {
         muted: bool,
         volume: f32,
         built: bool,
+        #[cfg(windows)]
         edit: Option<wp_ui::edit::NativeEdit>,
+        log: bool,
         /// Fraction sung at start.
         sung: f32,
         /// Karaoke sweep: (steps of 1/200 done, stop after this many).
@@ -89,6 +91,7 @@ mod app {
 
     thread_local! {
         static WINDOWS: RefCell<(Option<Window>, Option<Window>)> = const { RefCell::new((None, None)) };
+        static MENU: RefCell<Option<Window>> = const { RefCell::new(None) };
     }
 
     impl Main {
@@ -109,7 +112,17 @@ mod app {
             ids.lyrics = Some(ui.add(w.lyrics));
             ids.tabs = Some(ui.add(w.tabs));
             ids.picker = Some(ui.add(w.picker));
-            ids.search = Some(ui.add(w.search));
+            #[cfg(windows)]
+            {
+                ids.search = Some(ui.add(w.search));
+            }
+            // Off Windows the field is a widget itself, drawn the same.
+            #[cfg(not(windows))]
+            {
+                let mut f = TextField::search(w.search.base.rect, &w.search.placeholder);
+                f.set_clipboard(Box::new(window::SystemClipboard));
+                ids.search = Some(ui.add(f));
+            }
             ids.list = Some(ui.add(w.list));
             ids.add = Some(ui.add(w.add));
             self.built = true;
@@ -259,6 +272,18 @@ mod app {
                         ui.update::<Lcd, _>(l, |l| l.elapsed = seg7::lcd_time(secs));
                     }
                 }
+                #[cfg(not(windows))]
+                kind if Some(e.id) == ids.search => {
+                    let f = FieldEvent::from_kind(kind);
+                    if self.log {
+                        let text = ui.get::<TextField>(e.id).map(|t| t.text().to_string());
+                        println!("search {f:?} {:?}", text.unwrap_or_default());
+                    }
+                    if f == Some(FieldEvent::Cancel) {
+                        ui.set_focus(None);
+                    }
+                }
+                #[cfg(windows)]
                 EventKind::Clicked if Some(e.id) == ids.search => {
                     // A native EDIT over the field for typing (IME, caret,
                     // clipboard); removed again when it loses focus empty.
@@ -297,12 +322,38 @@ mod app {
 
         fn context_menu(
             &mut self,
-            _ui: &mut Ui,
-            _screen: (i32, i32),
-            _at: Option<(f32, f32)>,
-            _w: Option<WidgetId>,
+            ui: &mut Ui,
+            screen: (i32, i32),
+            at: Option<(f32, f32)>,
+            w: Option<WidgetId>,
         ) -> bool {
-            true // the settings menu popup is the app's (not part of this demo)
+            if self.log {
+                println!("menu {screen:?} {at:?} {w:?}");
+            }
+            open_menu(ui.id(), screen);
+            true
+        }
+
+        fn button_down(&mut self, _ui: &mut Ui, button: MouseButton) {
+            if self.log {
+                println!("button {button:?}");
+            }
+            close_menu();
+        }
+
+        fn activation(&mut self, _ui: &mut Ui, active: bool, other: Option<WinId>) {
+            if self.log {
+                println!("active {active} other {}", other.is_some());
+            }
+            if !active {
+                close_menu();
+            }
+        }
+
+        fn files_dropped(&mut self, _ui: &mut Ui, paths: Vec<String>) {
+            if self.log {
+                println!("dropped {paths:?}");
+            }
         }
 
         fn tick(&mut self, ui: &mut Ui, _dt: f32) {
@@ -329,6 +380,7 @@ mod app {
         fn timer(&mut self, ui: &mut Ui, id: usize) {
             if id == window::USER_TIMER_BASE + 1 {
                 ui.kill_timer(id);
+                #[cfg(windows)]
                 if self.edit.as_ref().is_some_and(|e| e.text().is_empty()) {
                     self.edit = None;
                     if let Some(s) = self.ids.search {
@@ -338,6 +390,7 @@ mod app {
             }
         }
 
+        #[cfg(windows)]
         fn message(
             &mut self,
             ui: &mut Ui,
@@ -370,12 +423,126 @@ mod app {
         }
 
         fn key(&mut self, ui: &mut Ui, key: window::Key) -> bool {
+            if self.log {
+                println!("key {key:?}");
+            }
+            if key.vk == VK_ESCAPE {
+                close_menu();
+                return true;
+            }
+            #[cfg(not(windows))]
+            if key.vk == b'F' as u16 && key.ctrl {
+                ui.set_focus(self.ids.search);
+                return true;
+            }
             if key.vk == b'T' as u16 && key.ctrl {
                 window::flip_theme();
                 self.refresh_caption_tooltips(ui);
                 return true;
             }
             false
+        }
+    }
+
+    // ---- the menu ----
+
+    const MENU_ROWS: [&str; 3] = ["Light / dark", "Minimise", "Nothing"];
+    const MENU_ROW: f32 = 22.0;
+
+    /// A popup as the app's menus are: owned, on top, never active.
+    struct Menu {
+        hot: Option<usize>,
+    }
+
+    impl Menu {
+        fn row(y: f32) -> Option<usize> {
+            let i = ((y - 2.0) / MENU_ROW).floor();
+            (i >= 0.0 && i < MENU_ROWS.len() as f32).then_some(i as usize)
+        }
+    }
+
+    impl Handler for Menu {
+        fn hit_test(&mut self, _ui: &Ui, _x: f32, _y: f32) -> Option<Hit> {
+            Some(Hit::Client)
+        }
+
+        fn paint(&mut self, ui: &Ui, p: &mut Painter) {
+            let t = ui.theme();
+            let (w, _) = ui.size();
+            for (i, name) in MENU_ROWS.iter().enumerate() {
+                let r = Rect::xywh(2.0, 2.0 + i as f32 * MENU_ROW, w - 4.0, MENU_ROW);
+                let hot = self.hot == Some(i);
+                if hot {
+                    p.fill_rect(r, t.g(theme::G::RowSel));
+                }
+                let ink = if hot {
+                    theme::C::RowSelText
+                } else {
+                    theme::C::Text
+                };
+                let text = Rect::new(r.l + 10.0, r.t, r.r, r.b);
+                p.text(name, text, &gfx::TextStyle::new(12.0), t.c(ink));
+            }
+        }
+
+        fn paint_over(&mut self, ui: &Ui, p: &mut Painter) {
+            let (w, h) = ui.size();
+            skin::window_border(p, w, h);
+        }
+
+        fn mouse(&mut self, ui: &mut Ui, m: MouseEvent) -> bool {
+            let hot = match m {
+                MouseEvent::Leave => None,
+                MouseEvent::Move(_, y)
+                | MouseEvent::Down(_, y)
+                | MouseEvent::Double(_, y)
+                | MouseEvent::Up(_, y) => Menu::row(y),
+            };
+            if hot != self.hot {
+                self.hot = hot;
+                ui.invalidate();
+            }
+            if let (MouseEvent::Up(..), Some(i)) = (m, hot) {
+                window::defer(move || {
+                    close_menu();
+                    match i {
+                        0 => {
+                            window::flip_theme();
+                        }
+                        1 => {
+                            let main = WINDOWS.with(|ws| ws.borrow().0.clone());
+                            if let Some(w) = main {
+                                w.with::<Main, _>(|_, ui| ui.minimize());
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+            }
+            false
+        }
+    }
+
+    fn open_menu(owner: WinId, at: (i32, i32)) {
+        close_menu();
+        let opts = WindowOptions {
+            size: (150.0, 4.0 + MENU_ROWS.len() as f32 * MENU_ROW),
+            pos: Some(at),
+            owner: Some(owner),
+            topmost: true,
+            tool: true,
+            no_activate: true,
+            ..WindowOptions::default()
+        };
+        if let Some(w) = Window::create(opts, Menu { hot: None }) {
+            w.show(false);
+            MENU.with(|m| *m.borrow_mut() = Some(w));
+        }
+    }
+
+    fn close_menu() {
+        if let Some(m) = MENU.with(|m| m.borrow_mut().take()) {
+            m.destroy();
         }
     }
 
@@ -529,7 +696,11 @@ mod app {
                 title: "WinPlayer".into(),
                 size: (340.0, 640.0),
                 pos,
-                resize: Resize::Vertical,
+                resize: if args.iter().any(|a| a == "--both") {
+                    Resize::Both
+                } else {
+                    Resize::Vertical
+                },
                 min_size: (340.0, 480.0),
                 quit_on_close: true,
                 ..WindowOptions::default()
@@ -541,13 +712,16 @@ mod app {
                 muted: false,
                 volume: 0.7,
                 built: false,
+                #[cfg(windows)]
                 edit: None,
+                log: args.iter().any(|a| a == "--log"),
                 sung: sung.unwrap_or(0.45),
                 sweep,
             };
             let Some(w) = Window::create(opts, handler) else {
                 return;
             };
+            w.with::<Main, _>(|_, ui| ui.accept_files(true));
             w.show(true);
             if sweep.is_some() {
                 w.with::<Main, _>(|_, ui| ui.start_animation());

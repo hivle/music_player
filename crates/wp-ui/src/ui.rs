@@ -7,9 +7,9 @@
 //!
 //! `Ui` does nothing native itself. It holds a `PlatformWin`: a small
 //! `Copy` handle to the native window, defined by the backend
-//! (`window.rs` on Windows: an `HWND`; `window_none.rs` elsewhere until
-//! the winit backend replaces it) and chosen at compile time, so every
-//! call is a direct call. A backend provides, with exactly these names
+//! (`window.rs` on Windows: an `HWND`; `window_winit.rs` elsewhere: the
+//! winit window's id) and chosen at compile time, so every call is a
+//! direct call. A backend provides, with exactly these names
 //! (all `pub(crate)`, all cheap, none calling back into `Ui`):
 //!
 //! | method | what it does |
@@ -44,15 +44,14 @@
 //! handler, and calls `dispatch_events` after each. It keeps `dpi`,
 //! `size`, `theme` and `active` up to date (they are `pub(crate)`
 //! fields), owns the drawing target, and decides what a re-entrant
-//! native call may do.
+//! native call may do. Where text fields are own-drawn
+//! ([`crate::textfield`]) it also forwards typed text and IME events to
+//! `text_input`, `ime_preedit` and `ime_commit`, and tells `field_press`
+//! about a press before `left_down`.
 //!
 //! Timers: ids below [`USER_TIMER_BASE`] are `Ui`'s own (animation,
 //! tooltip delay, the 1 s probe of a cloaked window); the backend passes
 //! every timer it gets to `timer_fired`.
-
-// Until a backend exists off Windows, nothing there calls the dispatch
-// half of this file.
-#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::any::Any;
 use std::time::Instant;
@@ -61,6 +60,8 @@ use crate::geom::Rect;
 use crate::keys::VK_TAB;
 use crate::layout::{self, TipAnchor};
 use crate::paint::Painter;
+#[cfg(not(windows))]
+use crate::textfield::TextField;
 use crate::theme::{self, Theme};
 use crate::widget::{Cx, Event, Key, TipPlace, Widget, WidgetId};
 use crate::window::PlatformWin;
@@ -732,16 +733,17 @@ impl Ui {
         if self.plat.is_null() {
             return;
         }
-        let widget_ticks = self
-            .widgets
-            .iter()
-            .any(|w| w.base().visible && w.wants_tick());
-        let want = self.anim_requested || widget_ticks;
+        let widget_ms = (self.widgets.iter())
+            .filter(|w| w.base().visible && w.wants_tick())
+            .map(|w| w.tick_ms())
+            .min();
+        let want = self.anim_requested || widget_ms.is_some();
         let vis = want && self.is_really_visible();
-        let ms = if self.anim_ms == 0 || widget_ticks {
-            33
-        } else {
-            self.anim_ms
+        let asked_ms = if self.anim_ms == 0 { 33 } else { self.anim_ms };
+        let ms = match widget_ms {
+            Some(w) if self.anim_requested => w.min(asked_ms.max(33)),
+            Some(w) => w,
+            None => asked_ms,
         };
         if vis && (!self.timer_on || ms != self.timer_ms) {
             // Setting a running timer restarts its countdown.
@@ -1186,6 +1188,7 @@ impl Ui {
 
     /// The capture may have been taken while the window was busy: drop a
     /// widget press that no longer has it.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn check_press_capture(&mut self) {
         if self.pressed.is_some() && !self.plat.has_capture() {
             self.cancel_press();
@@ -1264,6 +1267,86 @@ impl Ui {
             used = h.key(self, key);
         }
         used
+    }
+
+    /// The focused widget, if it is a text field that takes input.
+    #[cfg(not(windows))]
+    fn focused_field(&self) -> Option<WidgetId> {
+        let id = self.focus?;
+        let f = self.get::<TextField>(id)?;
+        (f.base.visible && f.base.enabled).then_some(id)
+    }
+
+    /// Runs `f` on the focused text field. False if there is none.
+    #[cfg(not(windows))]
+    fn with_field(&mut self, f: impl FnOnce(&mut TextField, &mut Cx)) -> bool {
+        let Some(id) = self.focused_field() else {
+            return false;
+        };
+        self.with_widget(id, |w, cx| {
+            if let Some(t) = w.as_any_mut().downcast_mut::<TextField>() {
+                f(t, cx);
+            }
+        });
+        // What it shows decides whether its caret blinks.
+        self.update_animation();
+        true
+    }
+
+    /// Typed characters, for the focused text field (after `key_down`).
+    #[cfg(not(windows))]
+    pub(crate) fn text_input(&mut self, text: &str) -> bool {
+        self.with_field(|t, cx| t.text_input(cx, text))
+    }
+
+    /// The IME's composition changed.
+    #[cfg(not(windows))]
+    pub(crate) fn ime_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) -> bool {
+        self.with_field(|t, cx| t.ime_preedit(cx, text, cursor))
+    }
+
+    /// The IME committed text.
+    #[cfg(not(windows))]
+    pub(crate) fn ime_commit(&mut self, text: &str) -> bool {
+        self.with_field(|t, cx| t.ime_commit(cx, text))
+    }
+
+    /// Where the IME's candidate window belongs (client DIPs); `None`
+    /// while no text field has the focus.
+    #[cfg(not(windows))]
+    pub(crate) fn ime_area(&self) -> Option<Rect> {
+        let id = self.focused_field()?;
+        self.get::<TextField>(id).map(TextField::ime_cursor_area)
+    }
+
+    /// The left button is about to go down in the client area: a press
+    /// on a text field focuses it, a press elsewhere takes the focus from
+    /// one (as from the native EDIT on Windows).
+    #[cfg(not(windows))]
+    pub(crate) fn field_press(&mut self, x: f32, y: f32) {
+        if self.over_field(x, y) {
+            self.set_focus(self.widget_at(x, y));
+        } else {
+            self.leave_field();
+        }
+        self.update_animation();
+    }
+
+    /// Takes the focus from a text field, if one has it.
+    #[cfg(not(windows))]
+    pub(crate) fn leave_field(&mut self) {
+        if self.focused_field().is_some() {
+            self.set_focus(None);
+            self.update_animation();
+        }
+    }
+
+    /// Whether the point is over a text field that takes input.
+    #[cfg(not(windows))]
+    pub(crate) fn over_field(&self, x: f32, y: f32) -> bool {
+        self.widget_at(x, y)
+            .and_then(|id| self.get::<TextField>(id))
+            .is_some_and(|f| f.base.enabled)
     }
 
     /// A context menu was asked for at the screen point (right button

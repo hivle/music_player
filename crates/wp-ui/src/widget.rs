@@ -223,6 +223,11 @@ pub trait Widget: Any {
     fn wants_tick(&self) -> bool {
         false
     }
+    /// How often it wants them, in milliseconds (the window ticks at the
+    /// shortest period any widget asks for): longer for what moves slowly.
+    fn tick_ms(&self) -> u32 {
+        33
+    }
     /// Animation tick (seconds since the last one).
     fn tick(&mut self, _cx: &mut Cx, _dt: f32) {}
     /// For downcasting.
