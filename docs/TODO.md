@@ -21,8 +21,8 @@ always on top over a full-screen app.
 
 ## Update reminder
 
-Built, inert until a neutral address is chosen: set `WP_UPDATE_URL` at
-build time.
+Built. The release builds get their address from the repository secret
+`WP_UPDATE_URL`; a build without one has no update check.
 
 - Requirement (kept): the app must not reveal the author's GitHub account.
   No GitHub URL or user name in the exe, the request, or the UI. The
@@ -30,10 +30,12 @@ build time.
   environment variable when the exe is built
   (`WP_UPDATE_URL=https://… scripts/build-win.sh`). Without it there is no
   update check at all: no request, no menu item, and the exe does not even
-  load `winhttp.dll`. That is how the exe is built today.
-- Still to decide: a neutral place to host the version file and the
-  download (own domain or a neutral host). Then set the variable in the
-  release build (CI) and nowhere in the repository.
+  load `winhttp.dll`.
+- The owner's own site answers at that address. It passes on `version.txt`
+  of the release marked "Latest" (CI writes it from `Cargo.toml`), so the
+  version and the downloads always match. To tell users about a release,
+  raise the version in `Cargo.toml`.
+- The address stays out of the repository.
 - The file at that address is plain text, at most 4 KB:
 
       version=2.1.0

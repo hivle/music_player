@@ -33,17 +33,17 @@ Mini mode:
 - **Mini mode:** a small strip with cover, title and play controls that stays on top. With Options → "Mini mode when I click away", the window turns into the strip whenever you switch to another application; the strip's restore button (or its taskbar button) brings the full window back.
 - **Always on top:** the pin in the title bar, or Options → "Always on top". Pinned windows and the strip make way for full-screen games and videos and come back afterwards. "Stay over borderless full screen" keeps them above full-screen *windows* (not above exclusive full-screen games).
 - **Resume:** reopens with your library, queue and position where you left off.
-- **Offline:** WinPlayer makes no network requests. The one exception is optional and off in the published builds: an exe built with an update address (`WP_UPDATE_URL`, see [docs/TODO.md](docs/TODO.md)) asks that address once a day whether a newer version exists, and shows a small notice if so. It never downloads or installs anything.
+- **Offline:** WinPlayer makes one kind of network request: once a day it asks the download site whether a newer version exists, sending nothing but its own version, and shows a banner in the window if so. It never downloads or installs anything. Options → "Check for updates" turns it off, and an app you build yourself has no update check unless you give it an address (`WP_UPDATE_URL`, see [docs/TODO.md](docs/TODO.md)).
 
 ## Download
 
-Get `WinPlayer.exe` from the newest release on the [Releases page](../../releases) (its tag starts with `rust-build-`). It is a single file with nothing to install. Releases tagged `build-1` to `build-7` are the old C++ version, which is no longer developed; playlists, history and settings carry over from it.
+Get `WinPlayer.exe` from the newest release on the [Releases page](../../releases) (the one marked "Latest"). It is a single file with nothing to install. Releases tagged `build-1` to `build-7` are the old C++ version, which is no longer developed; playlists, history and settings carry over from it.
 
 Windows may show a "Windows protected your PC" warning because the file is not signed; choose **More info**, then **Run anyway**.
 
 ### Linux (preview)
 
-The same releases carry `winplayer-<version>-linux-x86_64.tar.gz`, for 64-bit Ubuntu 22.04 or newer and similar systems. Unpack it, then run `./winplayer`, or `./install.sh` to add it to your menu (no root needed; `./uninstall.sh` removes it). There is also an AppImage: make it executable and run it.
+The same releases carry `WinPlayer-linux-x86_64.tar.gz`, for 64-bit Ubuntu 22.04 or newer and similar systems. Unpack it, then run `./winplayer`, or `./install.sh` to add it to your menu (no root needed; `./uninstall.sh` removes it). There is also an AppImage: make it executable and run it.
 
 It looks and works like the Windows version. `.wma`, `.opus` and `.ac3` files do not play there, and a plain GNOME desktop needs the AppIndicator extension for the tray icon (without it, closing the window can minimise it and keep playing). It has been tested on a virtual display, not yet on real desktops.
 
@@ -51,7 +51,7 @@ It looks and works like the Windows version. `.wma`, `.opus` and `.ac3` files do
 
 ### macOS (preview)
 
-`winplayer-<version>-macos.zip`, for macOS 11 or newer on Apple silicon and Intel. Unpack it and drag WinPlayer into Applications. It is not signed with a paid Apple certificate, so macOS refuses to open it the first time: open **System Settings > Privacy & Security** and click **Open Anyway**.
+`WinPlayer-macos.zip`, for macOS 11 or newer on Apple silicon and Intel. Unpack it and drag WinPlayer into Applications. It is not signed with a paid Apple certificate, so macOS refuses to open it the first time: open **System Settings > Privacy & Security** and click **Open Anyway**.
 
 Closing the window can leave the music playing; the Dock icon or the note in the menu bar brings it back. `.wma`, `.opus` and `.ac3` files do not play. It has been started and tested on GitHub's Mac machines, not yet by a person on their own Mac.
 

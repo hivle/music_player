@@ -1,5 +1,11 @@
 # Builds WinPlayer for Windows, Linux and macOS and publishes them together as
-# one pre-release. Which release is "Latest" is set by hand on GitHub.
+# one release. It becomes the "Latest" one, which the download page and the
+# update check use, only if it has the apps for all three; otherwise it is a
+# pre-release. The update check compares the version in Cargo.toml: raise it
+# when users should be told.
+#
+# The address the apps ask for a newer version is the repository secret
+# WP_UPDATE_URL (docs/TODO.md). Without it they are built with no update check.
 #
 # The jobs run side by side; nothing is published unless the unit tests, the
 # D-Bus test and the Windows build pass. The exe is cross-compiled on Linux
@@ -131,6 +137,8 @@ jobs:
           restore-keys: rust-windows-${{ env.RUST }}-
 
       - name: Build WinPlayer.exe
+        env:
+          WP_UPDATE_URL: ${{ secrets.WP_UPDATE_URL }}
         run: |
           scripts/build-win.sh
           cp target/x86_64-pc-windows-gnu/release/WinPlayer.exe WinPlayer.exe
@@ -191,6 +199,8 @@ jobs:
           restore-keys: rust-linux-package-${{ env.RUST }}-
 
       - name: Build the package
+        env:
+          WP_UPDATE_URL: ${{ secrets.WP_UPDATE_URL }}
         run: scripts/build-linux.sh --appimage --max-glibc 2.35
 
       - name: End-to-end test
@@ -321,6 +331,8 @@ jobs:
 
       - name: Build the app
         timeout-minutes: 40
+        env:
+          WP_UPDATE_URL: ${{ secrets.WP_UPDATE_URL }}
         run: |
           rm -rf target/dist # (from the cache)
           scripts/build-macos.sh
@@ -420,7 +432,7 @@ jobs:
           path: report
 
   publish:
-    name: Publish pre-release
+    name: Publish release
     needs: [tests, dbus, windows, linux-package, macos-app]
     # Only from the main branch: a run started by hand on another one builds
     # and tests, and publishes nothing.
@@ -434,6 +446,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download the builds
         uses: actions/download-artifact@v4
         with:
@@ -448,13 +462,32 @@ jobs:
           name: macos-app
           path: dist
 
+      # Names without the version, so that releases/latest/download/NAME
+      # always works. version.txt is what the update check reads.
+      - name: Name the files
+        id: files
+        env:
+          COMPLETE: ${{ needs.macos-app.outputs.works == 'true' && needs.linux-package.result == 'success' }}
+        run: |
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          [ -n "$version" ]
+          cd dist
+          for f in winplayer-*-macos.zip; do [ ! -e "$f" ] || mv "$f" WinPlayer-macos.zip; done
+          for f in winplayer-*-linux-x86_64.tar.gz; do [ ! -e "$f" ] || mv "$f" WinPlayer-linux-x86_64.tar.gz; done
+          for f in WinPlayer-*-x86_64.AppImage; do [ ! -e "$f" ] || mv "$f" WinPlayer-linux-x86_64.AppImage; done
+          printf 'version=%s\n' "$version" >version.txt
+          ls -l
+          if [ "$COMPLETE" = true ]; then latest=true prerelease=false; else latest=false prerelease=true; fi
+          printf '%s\n' "version=$version" "latest=$latest" "prerelease=$prerelease" >>"$GITHUB_OUTPUT"
+
       - name: Write the release notes
         env:
+          VERSION: ${{ steps.files.outputs.version }}
           MACOS: ${{ needs.macos-app.outputs.works }}
           LINUX: ${{ needs.linux-package.result }}
         run: |
           cat >notes.md <<EOF
-          WinPlayer, built from commit $GITHUB_SHA.
+          WinPlayer $VERSION, built from commit $GITHUB_SHA.
 
           **Windows** (10/11, 64-bit): download **WinPlayer.exe** below and double-click it. No install needed.
 
@@ -473,14 +506,14 @@ jobs:
           EOF
           fi
 
-      - name: Publish pre-release
+      - name: Publish
         uses: softprops/action-gh-release@v2
         with:
           tag_name: rust-build-${{ github.run_number }}
-          name: WinPlayer build ${{ github.run_number }}
+          name: WinPlayer ${{ steps.files.outputs.version }} (build ${{ github.run_number }})
           target_commitish: ${{ github.sha }}
-          prerelease: true
-          make_latest: false
+          prerelease: ${{ steps.files.outputs.prerelease }}
+          make_latest: ${{ steps.files.outputs.latest }}
           fail_on_unmatched_files: true
           files: dist/*
           body_path: notes.md
