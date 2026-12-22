@@ -148,6 +148,9 @@ mod demo {
         if let Some(v) = arg(&args, "--update") {
             fake = fake.with_update(&v);
         }
+        if args.iter().any(|a| a == "--plain-lyrics") {
+            fake = fake.with_plain_lyrics();
+        }
         if args.iter().any(|a| a == "--live") {
             fake.set_frozen(false);
         }

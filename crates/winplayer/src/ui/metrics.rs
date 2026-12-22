@@ -152,9 +152,38 @@ pub fn lyric_line(view_w: f32) -> f32 {
     (view_w - 16.0).clamp(0.0, LYRIC_MAX_W)
 }
 
+/// Lyrics without times: about which of `n` lines is sung `pos` seconds
+/// into a song of `duration` seconds, taking them as evenly spread. 0 while
+/// the length is unknown.
+pub fn plain_line(pos: f64, duration: f64, n: usize) -> usize {
+    if n == 0 || duration.is_nan() || duration <= 0.0 {
+        return 0;
+    }
+    // The cast saturates (and NaN becomes 0).
+    ((pos / duration * n as f64) as usize).min(n - 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_lyrics_follow_the_position() {
+        assert_eq!(plain_line(0.0, 200.0, 50), 0);
+        assert_eq!(plain_line(3.9, 200.0, 50), 0);
+        assert_eq!(plain_line(4.0, 200.0, 50), 1);
+        assert_eq!(plain_line(100.0, 200.0, 50), 25);
+        // The end, and past it.
+        assert_eq!(plain_line(200.0, 200.0, 50), 49);
+        assert_eq!(plain_line(1e9, 200.0, 50), 49);
+        // Nothing to go by.
+        assert_eq!(plain_line(60.0, 0.0, 50), 0);
+        assert_eq!(plain_line(60.0, -1.0, 50), 0);
+        assert_eq!(plain_line(60.0, f64::NAN, 50), 0);
+        assert_eq!(plain_line(f64::NAN, 200.0, 50), 0);
+        assert_eq!(plain_line(-5.0, 200.0, 50), 0);
+        assert_eq!(plain_line(5.0, 200.0, 0), 0);
+    }
 
     #[test]
     fn stretch_is_zero_at_and_below_the_design_width() {

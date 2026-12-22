@@ -464,6 +464,27 @@ impl FakeModel {
         self
     }
 
+    /// The song playing has lyrics without times.
+    pub fn with_plain_lyrics(mut self) -> FakeModel {
+        let one = self.make_lyrics();
+        self.lyrics = Some(Rc::new(Lyrics {
+            source: "embedded".into(),
+            synced: false,
+            lines: one
+                .lines
+                .iter()
+                .cycle()
+                .take(48)
+                .map(|l| LyricLine {
+                    text: l.text.clone(),
+                    ..LyricLine::default()
+                })
+                .collect(),
+            ..Lyrics::default()
+        }));
+        self
+    }
+
     /// Applies a command (as the screens would send it).
     pub fn apply(&mut self, cmd: Command) {
         self.command(cmd);

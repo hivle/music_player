@@ -955,9 +955,9 @@ impl MainWin {
                 (None, Some(n)) => Content::None(n.lrc_name.clone()),
                 (None, None) => Content::None(String::new()),
             };
-            let pos = p.position;
+            let (pos, duration) = (p.position, p.duration);
             ui.update::<LyricsView, _>(id, |lv| {
-                lv.set_content(content);
+                lv.set_content(content, duration);
                 lv.set_position(pos);
             });
         }
@@ -1199,14 +1199,19 @@ impl MainWin {
                 )
                 .into(),
             ),
+            // No way to tell which line is sung: say so rather than stay
+            // on the first one.
+            (Some(_), Some(l)) if !l.synced => LyricLineMode::NoLyrics(
+                tr(
+                    "Lyrics without times: click to read",
+                    "歌词没有时间信息，点击查看",
+                )
+                .into(),
+            ),
             (Some(_), Some(l)) => {
-                let i = if l.synced { l.line_at(pos) } else { None }.unwrap_or(0);
-                let line = &l.lines[i];
-                let sung = if l.synced && l.line_at(pos).is_some() {
-                    l.progress(i, pos)
-                } else {
-                    0.0
-                };
+                let cur = l.line_at(pos);
+                let line = &l.lines[cur.unwrap_or(0)];
+                let sung = cur.map_or(0.0, |i| l.progress(i, pos));
                 LyricLineMode::Lyric {
                     line: line.text.clone(),
                     translation: line.translation.clone(),
@@ -1640,15 +1645,19 @@ impl Handler for MainWin {
         let right = if v.lyrics {
             match (&s.lyrics, &s.now) {
                 (Some(l), Some(n)) => {
-                    let name = std::path::Path::new(&l.source)
-                        .file_name()
-                        .map(|f| f.to_string_lossy().into_owned())
-                        .filter(|f| !f.is_empty())
-                        .unwrap_or_else(|| n.lrc_name.clone());
+                    let name = if l.source == "embedded" {
+                        tr("From the song file", "来自歌曲文件").to_owned()
+                    } else {
+                        std::path::Path::new(&l.source)
+                            .file_name()
+                            .map(|f| f.to_string_lossy().into_owned())
+                            .filter(|f| !f.is_empty())
+                            .unwrap_or_else(|| n.lrc_name.clone())
+                    };
                     if l.synced {
                         format!("{name} · {}", tr("synced", "同步"))
                     } else {
-                        name
+                        format!("{name} · {}", tr("no times", "无时间"))
                     }
                 }
                 _ => tr("No .lrc file", "没有 .lrc 文件").into(),
