@@ -1428,9 +1428,10 @@ mod drawn {
             click(&mut f, x);
             assert_eq!((f.state().caret(), f.state().anchor()), (i, i));
             // A little to either side still lands on it.
-            click(&mut f, x + 1.5);
+            // (Less than half of an "l" in any font.)
+            click(&mut f, x + 1.0);
             assert_eq!(f.state().caret(), i);
-            click(&mut f, x - 1.5);
+            click(&mut f, x - 1.0);
             assert_eq!(f.state().caret(), i);
         }
         // Left of the text (on the icon), and right of it.

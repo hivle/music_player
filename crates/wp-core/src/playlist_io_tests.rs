@@ -497,7 +497,15 @@ fn cue_file_resolution_on_disk() {
     let cue2 = "FILE \"cdimage.WAV\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n";
     let v = parse_cue(cue2, &J(&d, "b.cue"));
     assert_eq!(v.len(), 1);
-    assert!(paths::same_path(&v[0].path, &J(&d, "CDImage.flac"))); // any case on Windows
+    if cfg!(target_os = "macos") {
+        // The disk takes no notice of case there: any spelling opens it.
+        assert_eq!(
+            std::fs::canonicalize(&v[0].path).unwrap(),
+            std::fs::canonicalize(J(&d, "CDImage.flac")).unwrap()
+        );
+    } else {
+        assert!(paths::same_path(&v[0].path, &J(&d, "CDImage.flac"))); // any case on Windows
+    }
 
     // FILE names something else entirely; the audio is named like the sheet.
     // (The C++ test used "Album.ape"; .ape is not a supported format here.)

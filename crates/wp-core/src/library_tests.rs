@@ -1306,7 +1306,9 @@ fn walk_skips_links_to_folders_and_non_unicode_names() {
     std::os::unix::fs::symlink(d.path("m/a/x.mp3"), d.path("m/a/link.mp3")).unwrap();
     std::os::unix::fs::symlink(d.path("m/nowhere.mp3"), d.path("m/a/dangling.mp3")).unwrap();
     let bad = Path::new(&d.path("m/a")).join(OsStr::from_bytes(b"bad\xFF.mp3"));
-    fs::write(bad, base_mp3()).unwrap();
+    let wrote = fs::write(bad, base_mp3());
+    // (A Mac's disk refuses such a name.)
+    assert!(wrote.is_ok() || cfg!(target_os = "macos"));
     let mut lib = Library::new();
     lib.set_folders(vec![d.path("m")]);
     scan_and_apply(&mut lib, None);

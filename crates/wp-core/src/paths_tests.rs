@@ -671,7 +671,9 @@ fn list_files_skips_non_unicode_names() {
     let tmp = TempDir::new("list_bad_name");
     put(&tmp.path("ok.mp3"), b"x");
     let bad = Path::new(&tmp.0).join(std::ffi::OsStr::from_bytes(b"bad\xFF.mp3"));
-    fs::write(bad, b"x").unwrap();
+    let wrote = fs::write(bad, b"x");
+    // (A Mac's disk refuses such a name.)
+    assert!(wrote.is_ok() || cfg!(target_os = "macos"));
     assert_eq!(list_files(&tmp.0, true, |_| true), [tmp.path("ok.mp3")]);
 }
 

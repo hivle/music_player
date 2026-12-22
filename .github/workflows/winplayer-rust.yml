@@ -403,6 +403,13 @@ jobs:
         timeout-minutes: 5
         run: scripts/report-macos.sh collect
 
+      # The artifacts are stored on another host than the logs, one that not
+      # everybody who reads the logs can reach.
+      - name: Small pictures, in the log
+        if: ${{ always() }}
+        timeout-minutes: 2
+        run: scripts/report-macos.sh pictures
+
       - name: Upload the report
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

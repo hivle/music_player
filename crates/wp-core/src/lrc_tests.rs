@@ -154,12 +154,16 @@ fn assert_near(actual: f64, expected: f64, tolerance: f64) {
     );
 }
 
-/// The two paths name the same file (case-insensitively on Windows).
+/// The two paths name the same file (any case on Windows and macOS).
 #[track_caller]
 fn assert_same_file(found: Option<String>, expected: &str) {
     let found = found.unwrap_or_else(|| panic!("no lyrics found, expected {expected}"));
     if cfg!(windows) {
         assert!(paths::same_path(&found, expected), "{found} vs {expected}");
+    } else if cfg!(target_os = "macos") {
+        // The disk takes no notice of case: the first spelling tried is found.
+        let real = |p: &str| std::fs::canonicalize(p).unwrap();
+        assert_eq!(real(&found), real(expected));
     } else {
         assert_eq!(found, expected);
     }
@@ -1315,7 +1319,7 @@ fn sanitized_names() {
     assert_eq!(sanitize_name(""), "");
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[test]
 fn find_lyrics_linux_only_name_rules() {
     let tmp = TempDir::new("find_linux");

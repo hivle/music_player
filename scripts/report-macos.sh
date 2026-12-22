@@ -21,6 +21,8 @@
 #                                      where exceptions and panics come from
 #   scripts/report-macos.sh demos      the screens without a player, all states
 #   scripts/report-macos.sh collect    crash reports, the system's log
+#   scripts/report-macos.sh pictures   small copies of the pictures as base64 on
+#                                      standard output ("PIC name data" lines)
 # Exit code 1 if something looks wrong; report/summary.txt says what.
 #   WP_REPORT=folder   where it all goes (default: report)
 # It uses the data folder and the Music folder of this user, and stops every
@@ -33,7 +35,7 @@ cd "$(dirname "$0")/.." || exit 2
 
 part="${1:-}"
 case "$part" in
-    setup|bundle|direct|settings|debug|lldb|demos|collect) ;;
+    setup|bundle|direct|settings|debug|lldb|demos|collect|pictures) ;;
     *) echo "report: which part? See the head of $0" >&2; exit 2 ;;
 esac
 W="${WP_REPORT_WORK:-/tmp/wp-report}" # (short: a socket goes there)
@@ -473,6 +475,16 @@ for path in sorted(glob.glob(sys.argv[1] + "/*.ips")):
 PY
 }
 
+do_pictures() {
+    local f n
+    # Whole screens of the real app, not the many of the demos.
+    find "$REPORT" -name '*-screen.png' ! -path '*/demos/*' | sort | while IFS= read -r f; do
+        n="$(basename "$(dirname "$f")")-$(basename "$f" -screen.png)"
+        sips -s format jpeg -s formatOptions 60 "$f" --out "$W/pic.jpg" >/dev/null 2>&1 || continue
+        echo "PIC $n $(base64 <"$W/pic.jpg" | tr -d '\n')"
+    done
+}
+
 sweep
 case "$part" in
     setup) do_setup ;;
@@ -483,5 +495,6 @@ case "$part" in
     lldb) do_lldb ;;
     demos) do_demos ;;
     collect) do_collect ;;
+    pictures) do_pictures ;;
 esac
 exit $bad
