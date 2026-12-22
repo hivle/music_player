@@ -47,6 +47,9 @@ const BARS: bars::BarsOf<MiniLcd> = |l| l.bars.as_mut();
 const BARS_N: usize = 14;
 const BARS_ROWS: usize = 4;
 const BARS_H: f32 = 12.0;
+/// Height of the elapsed time's digits, and the gap before them.
+const TIME_H: f32 = 11.0;
+const TIME_GAP: f32 = 6.0;
 
 impl MiniLcd {
     /// The top of the title line and the left and right edge of the text.
@@ -60,16 +63,20 @@ impl MiniLcd {
         self.bars.is_some() && !self.artist.is_empty()
     }
 
-    /// Shows the jumping bars, or the artist.
-    fn show_bars(&mut self, on: bool) {
-        if on == self.bars.is_some() {
-            return;
-        }
+    /// How many bars fit beside the elapsed time of a song this long.
+    fn bars_beside(&self, seconds: u32) -> usize {
+        let (_, l, r) = self.text_box();
+        let time = seg7::width_for_height(&seg7::lcd_time(seconds), TIME_H);
+        wp_bars::fitting(r - time - TIME_GAP - l, BARS_N)
+    }
+
+    /// Shows this many jumping bars, or the artist (0).
+    fn show_bars(&mut self, n: usize) {
         // They stand on the line the digits stand on.
         let (top, l, _) = self.text_box();
-        let bottom = top + 18.0 + 11.0;
-        let place = Rect::new(l, bottom - BARS_H, l + wp_bars::width(BARS_N), bottom);
-        self.bars = on.then(|| Bars::new(place, BARS_N, BARS_ROWS));
+        let bottom = top + 18.0 + TIME_H;
+        let place = Rect::new(l, bottom - BARS_H, l + wp_bars::width(n), bottom);
+        self.bars = (n > 0).then(|| Bars::new(place, n, BARS_ROWS));
     }
 
     fn prog_rect(&self) -> Rect {
@@ -113,11 +120,11 @@ impl Widget for MiniLcd {
             &TextStyle::role(Font::MiniTitle),
             t.c(C::LcdText),
         );
-        let segw = seg7::width_for_height(&self.elapsed, 11.0);
+        let segw = seg7::width_for_height(&self.elapsed, TIME_H);
         if self.bars.is_none() {
             p.text(
                 &self.artist,
-                Rect::new(l, top + 16.0, r - segw - 6.0, top + 31.0),
+                Rect::new(l, top + 16.0, r - segw - TIME_GAP, top + 31.0),
                 &TextStyle::role(Font::MiniArtist),
                 t.c(C::LcdText2),
             );
@@ -126,7 +133,7 @@ impl Widget for MiniLcd {
             p,
             r - segw,
             top + 18.0,
-            11.0,
+            TIME_H,
             &self.elapsed,
             t.c(C::LcdSegOn),
             t.c(C::LcdSegOff),
@@ -341,11 +348,16 @@ impl MiniWin {
     fn show_bars(&self, ui: &mut Ui, s: &Snap, p: &Player) {
         let on = self.bars.wants(s, p);
         let Some(id) = self.ids.lcd else { return };
-        if ui
-            .get::<MiniLcd>(id)
-            .is_some_and(|l| l.bars.is_some() != on)
-        {
-            ui.update::<MiniLcd, _>(id, |l| l.show_bars(on));
+        let Some(lcd) = ui.get::<MiniLcd>(id) else {
+            return;
+        };
+        let n = if on {
+            lcd.bars_beside(p.duration.max(0.0) as u32)
+        } else {
+            0
+        };
+        if lcd.bars.as_ref().map_or(0, Bars::count) != n {
+            ui.update::<MiniLcd, _>(id, |l| l.show_bars(n));
             ui.refresh_tooltip();
         }
     }
@@ -584,5 +596,34 @@ impl MiniWin {
         if self.sh.popup_open().is_some_and(|k| k != Kind::Prompt) {
             self.sh.close_popups(0, true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bars_never_touch_the_time() {
+        let mut lcd = MiniLcd {
+            base: WidgetBase::new(c(63.0, 7.0, 124.0, 48.0)),
+            title: String::new(),
+            artist: String::new(),
+            elapsed: String::new(),
+            progress: 0.0,
+            bars: None,
+        };
+        let (_, _, r) = lcd.text_box();
+        for (seconds, full) in [(0, true), (227, true), (7800, true), (43_800, false)] {
+            let n = lcd.bars_beside(seconds);
+            assert_eq!(n == BARS_N, full, "{seconds}: {n}");
+            lcd.show_bars(n);
+            let bars = lcd.bars.as_ref().map(Bars::rect).expect("on");
+            let time = seg7::width_for_height(&seg7::lcd_time(seconds), TIME_H);
+            assert!(bars.r + TIME_GAP <= r - time, "{seconds}");
+            assert!(n >= 10, "{seconds}: {n}");
+        }
+        lcd.show_bars(0);
+        assert!(lcd.bars.is_none());
     }
 }

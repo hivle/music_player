@@ -24,6 +24,15 @@ const ROW: f32 = 3.0;
 /// Between bars and between blocks, DIPs.
 const GAP: f32 = 1.0;
 
+/// How far below its edge, in blocks, a level must sink before the block
+/// goes out. A level that trembles at the edge would make it flicker.
+const STICK: f32 = 0.2;
+
+/// How many bars there is room for in `w` DIPs, at most `n`.
+pub fn fitting(w: f32, n: usize) -> usize {
+    n.min(((w.max(0.0) + GAP) / PITCH) as usize)
+}
+
 /// Width of `n` bars, DIPs.
 pub fn width(n: usize) -> f32 {
     (n as f32 * PITCH - GAP).max(0.0)
@@ -129,12 +138,15 @@ impl Bars {
     pub fn set(&mut self, levels: &[f32], caps: &[f32], scale: f32) -> Option<Rect> {
         let g = self.grid(scale);
         // (NaN becomes 0.)
-        let blocks = |v: Option<&f32>| {
-            (v.copied().unwrap_or(0.0).clamp(0.0, 1.0) * g.rows as f32).round() as u8
-        };
+        let height = |v: Option<&f32>| v.copied().unwrap_or(0.0).clamp(0.0, 1.0) * g.rows as f32;
         let mut dirty: Option<[i32; 4]> = None;
         for i in 0..self.n {
-            let (lit, cap) = (blocks(levels.get(i)), blocks(caps.get(i)));
+            let (level, was) = (height(levels.get(i)), self.lit[i]);
+            let mut lit = level.round() as u8;
+            if lit < was && level >= f32::from(was) - 0.5 - STICK {
+                lit = was;
+            }
+            let cap = (height(caps.get(i)).round() as u8).max(lit);
             // The blocks that may look different: from the one under the
             // lowest top that moved to the highest.
             let (mut lo, mut hi) = (u8::MAX, 0);
@@ -238,6 +250,10 @@ mod tests {
         assert_eq!(width(11), 43.0);
         assert_eq!(width(14), 55.0);
         assert_eq!(width(0), 0.0);
+        assert_eq!(
+            [54.9, 55.0, 90.0, 2.9, -9.0].map(|w| fitting(w, 14)),
+            [13, 14, 14, 0, 0]
+        );
     }
 
     #[test]
@@ -248,6 +264,17 @@ mod tests {
         assert!(b.set(&[0.5, 0.0, 0.0], &[0.8, 0.0, 0.0], 1.0).is_some());
         assert_eq!((b.lit[0], b.cap[0]), (4, 6));
         assert_eq!(b.set(&[0.52, 0.0, 0.0], &[0.82, 0.0, 0.0], 1.0), None);
+        // A level that trembles at the edge of a block (3.5 of 7) keeps it.
+        assert_eq!(b.set(&[0.49, 0.0, 0.0], &[0.82, 0.0, 0.0], 1.0), None);
+        assert_eq!(b.set(&[0.51, 0.0, 0.0], &[0.82, 0.0, 0.0], 1.0), None);
+        assert!(b.set(&[0.46, 0.0, 0.0], &[0.82, 0.0, 0.0], 1.0).is_some());
+        assert_eq!(b.set(&[0.49, 0.0, 0.0], &[0.82, 0.0, 0.0], 1.0), None);
+        // The cap is never below the bar, and all goes out in the end.
+        b.set(&[0.51, 0.0, 0.0], &[0.51, 0.0, 0.0], 1.0);
+        b.set(&[0.49, 0.0, 0.0], &[0.49, 0.0, 0.0], 1.0);
+        assert_eq!((b.lit[0], b.cap[0]), (4, 4));
+        b.set(&[0.0; 3], &[0.0; 3], 1.0);
+        assert_eq!((b.lit[0], b.cap[0]), (0, 0));
         // Out of range, not a number, too few.
         assert!(b.set(&[9.0, f32::NAN], &[9.0, -1.0], 1.0).is_some());
         assert_eq!((b.lit[0], b.cap[0]), (7, 7));

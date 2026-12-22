@@ -1399,6 +1399,36 @@ fn the_bars_have_a_place_of_their_own_in_the_lcd() {
 }
 
 #[test]
+fn next_stays_readable_beside_the_times_of_a_long_song() {
+    on_gfx_thread(|| {
+        let at = |elapsed: &str, total: &str, w: f32| {
+            let mut l = lcd(total, 0);
+            l.base.rect.r = l.base.rect.l + w;
+            l.elapsed = elapsed.into();
+            l.set_bars(11);
+            let (next, title) = l.next_box();
+            let b = l.bars().expect("on");
+            assert!(next.r < b.rect().l, "{total}: nothing touches");
+            (b.count(), title)
+        };
+        // Below an hour the bars are the same from song to song.
+        assert_eq!(at("12:44", "/ 58:34", 250.0).0, 11);
+        for (elapsed, total) in [("1:01:24", "/ 1:02:33"), ("2:09:59", "/ 2:10:00")] {
+            let (n, title) = at(elapsed, total, 250.0);
+            assert!(
+                (5..11).contains(&n) && title >= 30.0,
+                "{total}: {n} {title}"
+            );
+            // They do not change when the first hour is over.
+            assert_eq!(at("00:03", total, 250.0).0, n);
+            assert_eq!(at(elapsed, total, 330.0).0, 11);
+        }
+        let (n, title) = at("12:01:24", "/ 12:10:00", 250.0);
+        assert!(n >= 5 && title > 15.0, "{n} {title}");
+    });
+}
+
+#[test]
 fn a_step_of_the_bars_repaints_all_that_changed() {
     on_gfx_thread(a_step_of_the_bars_repaints_all_that_changed_on_gfx);
 }
