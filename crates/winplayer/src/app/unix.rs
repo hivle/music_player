@@ -53,7 +53,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -1076,6 +1076,23 @@ impl Sink {
         signals::watch(move |_| remote.send(Msg::Signal))
     }
 
+    /// When the display server goes away (it crashed, or logging out ended
+    /// it before us), Xlib calls `exit`: everything is saved then too. Once
+    /// per process, on the UI thread, after [`attach`](Self::attach).
+    pub fn save_on_exit(&self) {
+        let app = self.inner.app.borrow().clone();
+        // SAFETY: plain query.
+        let thread = unsafe { libc::pthread_self() };
+        let new = Box::into_raw(Box::new((thread, app)));
+        if !ON_EXIT.swap(new, Ordering::SeqCst).is_null() {
+            return; // (Registered. The old one, a few bytes, is leaked.)
+        }
+        // SAFETY: registers a function that lives as long as the process.
+        unsafe {
+            libc::atexit(at_exit);
+        }
+    }
+
     /// Tells the sink how to find out that no window of the app is on
     /// screen (hidden in the tray or minimised): only then are
     /// notifications shown. `f` is called from inside App calls, so it must
@@ -1217,6 +1234,34 @@ impl Sink {
         };
         self.inner.tell(ConfirmKind::Info, owner, text);
     }
+}
+
+/// Whose state [`at_exit`] saves, and the thread it lives on. Never freed.
+static ON_EXIT: AtomicPtr<(libc::pthread_t, Weak<RefCell<App>>)> =
+    AtomicPtr::new(std::ptr::null_mut());
+
+/// Runs inside `exit`. After a proper quit there is no App any more.
+extern "C" fn at_exit() {
+    // SAFETY: null, or from `Box::into_raw` in `save_on_exit` and never
+    // freed. Only the thread id is looked at before that is known to be
+    // this thread, which made the rest and is the only one to use it.
+    let app = unsafe {
+        match ON_EXIT.load(Ordering::SeqCst).as_ref() {
+            Some((thread, app)) if libc::pthread_equal(*thread, libc::pthread_self()) != 0 => {
+                app.upgrade()
+            }
+            _ => None,
+        }
+    };
+    let Some(app) = app else { return };
+    // (The thread's own destructors have run: a panic must not get out.)
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Ok(mut a) = app.try_borrow_mut() {
+            a.save_state();
+        }
+    }));
+    // Not the last owner's job here: threads may be waiting for each other.
+    std::mem::forget(app);
 }
 
 impl Drop for Sink {

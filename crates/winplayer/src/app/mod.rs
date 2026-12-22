@@ -478,7 +478,7 @@ impl App {
 
         let mut library = Library::new();
         let folders = if settings.has(keys::FOLDERS) {
-            playlists::split_bar(settings.get_or(keys::FOLDERS, ""))
+            playlists::split_folders(settings.get_or(keys::FOLDERS, ""))
         } else {
             cfg.default_music_folder
                 .iter()
@@ -1363,7 +1363,7 @@ impl App {
     }
 
     fn save_folders(&mut self) {
-        let joined = self.library.folders().join("|");
+        let joined = playlists::join_folders(self.library.folders());
         self.settings.set(keys::FOLDERS, &joined);
         let _ = self.settings.save();
     }

@@ -590,6 +590,40 @@ fn a_termination_signal_saves_and_quits() {
     )));
 }
 
+/// Xlib ends the process when the display server goes away. (In a process of
+/// its own: this test again, told where its data is.)
+#[test]
+fn an_exit_from_inside_a_library_saves() {
+    const DATA: &str = "WP_TEST_EXIT_DATA";
+    if let Ok(data) = std::env::var(DATA) {
+        let f = fixture(&data, None);
+        f.start(&[]);
+        let m = paths::join(paths::parent(&data), "Music");
+        f.sink.with_app(|a| a.open_paths(&alpha(&m))).unwrap();
+        f.sink.save_on_exit();
+        // SAFETY: what Xlib does.
+        unsafe { libc::exit(1) }
+    }
+    let tmp = TempDir::new("usink_exit");
+    songs(&tmp);
+    let data = tmp.path("data");
+    let me = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(me)
+        .args([
+            "--exact",
+            "app::unix::tests::an_exit_from_inside_a_library_saves",
+        ])
+        .env(DATA, &data)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let ini = std::fs::read_to_string(paths::join(&data, "settings.ini")).unwrap();
+    assert!(ini.contains("session.index=0"), "{ini}");
+    let queue = paths::join(&data, crate::app::QUEUE_FILE_NAME);
+    let queue = std::fs::read_to_string(queue).unwrap();
+    assert!(queue.contains("02 Noon.wav"), "{queue}");
+}
+
 #[test]
 fn quit_reaches_the_subscribers_once_and_ends_the_loop() {
     let tmp = TempDir::new("usink_quit");

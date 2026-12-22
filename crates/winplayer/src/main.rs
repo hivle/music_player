@@ -458,6 +458,7 @@ mod linux {
         };
         let app = Rc::new(RefCell::new(App::new(cfg, sink.host())));
         sink.attach(&app);
+        sink.save_on_exit();
 
         let Some(windows) = Windows::create(&sink, &app) else {
             eprintln!("WinPlayer: could not create the main window");

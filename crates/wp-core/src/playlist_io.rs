@@ -504,6 +504,12 @@ fn resolve_entry_path(raw: &str, base_dir: &str) -> Option<String> {
         if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
             return Some(p.replace('\\', "/"));
         }
+        // Nor can a share (\\server\share\a.mp3). Exactly as written: with
+        // '/' it would be a folder of this system, and lost for Windows
+        // when the list is saved.
+        if b.starts_with(b"\\\\") {
+            return Some(p.into_owned());
+        }
     }
     #[cfg(windows)]
     {
