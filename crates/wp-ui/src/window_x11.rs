@@ -4,7 +4,7 @@
 //! shapes, moving a window, and who has the keyboard.
 //!
 //! It has a connection of its own (and a second one with a thread for the
-//! presses that close menus, [`watch_presses`]), in safe Rust (no pointers shared with
+//! presses that close menus and the window in front, [`Listener`]), in safe Rust (no pointers shared with
 //! winit's Xlib): it only asks and requests, and receives no events, so it
 //! never wakes the loop. Requests on it are followed by a round trip where
 //! what winit does next depends on them, because the server keeps the
@@ -24,16 +24,17 @@ use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ClientMessageEvent, ClipOrdering, ConfigureWindowAux, ConnectionExt as _,
-    EventMask, InputFocus, MapState, PropMode, Rectangle, StackMode, UnmapNotifyEvent,
-    UNMAP_NOTIFY_EVENT,
+    Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ClipOrdering,
+    ConfigureWindowAux, ConnectionExt as _, EventMask, InputFocus, KeyButMask, MapState, PropMode,
+    Rectangle, StackMode, UnmapNotifyEvent, UNMAP_NOTIFY_EVENT,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::CURRENT_TIME;
 
-use crate::ui::{HitArea, Modifiers, PxRect, WindowOptions};
+use super::{FrontKind, FrontWindow};
+use crate::ui::{HitArea, Modifiers, PxRect, WinId, WindowOptions};
 use crate::widget::Key;
 
 x11rb::atom_manager! {
@@ -42,19 +43,26 @@ x11rb::atom_manager! {
         WM_STATE,
         WM_CHANGE_STATE,
         XdndAware,
+        UTF8_STRING,
         _GTK_WORKAREAS_D0,
         _NET_ACTIVE_WINDOW,
         _NET_CURRENT_DESKTOP,
+        _NET_RESTACK_WINDOW,
         _NET_SUPPORTED,
         _NET_SUPPORTING_WM_CHECK,
         _NET_WM_MOVERESIZE,
+        _NET_WM_NAME,
         _NET_WM_STATE,
         _NET_WM_STATE_ABOVE,
+        _NET_WM_STATE_FULLSCREEN,
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_SKIP_PAGER,
         _NET_WM_STATE_SKIP_TASKBAR,
         _NET_WM_USER_TIME,
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_DESKTOP,
+        _NET_WM_WINDOW_TYPE_DOCK,
         _NET_WORKAREA,
     }
 }
@@ -113,6 +121,12 @@ impl X {
         self.c.get_input_focus().ok()?.reply().ok().map(|_| ())
     }
 
+    fn is_panel_or_desktop(&self, w: u32) -> bool {
+        let t = self.prop32(w, self.a._NET_WM_WINDOW_TYPE);
+        t.contains(&self.a._NET_WM_WINDOW_TYPE_DOCK)
+            || t.contains(&self.a._NET_WM_WINDOW_TYPE_DESKTOP)
+    }
+
     fn has_wm(&self) -> bool {
         // The check window names itself; a stale property of a dead
         // manager points at a window that is gone.
@@ -129,8 +143,13 @@ pub(super) fn has_wm() -> bool {
     x(|x| Some(x.has_wm())).unwrap_or(false)
 }
 
+/// The window class, by which a desktop finds the app's menu entry
+/// (`StartupWMClass` in `winplayer.desktop`) and so its name and icon.
+const CLASS: &str = "winplayer";
+
 /// The backend-specific part of a new window's attributes.
 pub(super) fn attributes(a: WindowAttributes, opts: &WindowOptions) -> WindowAttributes {
+    let a = WindowAttributesExtX11::with_name(a, CLASS, CLASS);
     if opts.no_activate {
         // A menu: the window manager leaves it alone, so it goes exactly
         // where it is put and never gets the keyboard.
@@ -367,78 +386,311 @@ pub(super) fn drag(w: &WinitWindow, area: HitArea) -> bool {
     }
 }
 
-/// Presses anywhere on the screen, heard on a connection of its own: a
-/// thread waits on it, started with the first menu. While no menu is open
-/// the server is told to send nothing, so the thread sleeps.
-struct Presses {
+/// Hears of things that happen outside our windows, on a connection of its
+/// own: presses and releases of the mouse buttons anywhere, another window
+/// coming to the front or going full screen. A thread waits on it, started
+/// with the first of them that is wanted. The server is told to send
+/// nothing that is not wanted now, so the thread sleeps.
+struct Listener {
     c: Arc<RustConnection>,
     root: u32,
+    /// Buttons can be heard (XInput 2.1, whose raw events come during
+    /// grabs too).
+    buttons: bool,
+    want: Cell<Heard>,
+    /// The other application's window whose properties are followed.
+    followed: Cell<u32>,
 }
 
-impl Presses {
-    fn start() -> Option<Presses> {
+/// What a [`Listener`] listens to.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Heard {
+    press: bool,
+    release: bool,
+    front: bool,
+}
+
+impl Listener {
+    fn start() -> Option<Listener> {
         let (c, screen) = x11rb::connect(None).ok()?;
         let root = c.setup().roots.get(screen)?.root;
-        // Raw events come during grabs too, from version 2.1 on.
-        let v = c.xinput_xi_query_version(2, 2).ok()?.reply().ok()?;
-        if (v.major_version, v.minor_version) < (2, 1) {
-            return None;
-        }
+        let v = c.xinput_xi_query_version(2, 2).ok()?.reply().ok();
+        let buttons = v.is_some_and(|v| (v.major_version, v.minor_version) >= (2, 1));
+        let active = c.intern_atom(false, b"_NET_ACTIVE_WINDOW").ok()?;
+        let state = c.intern_atom(false, b"_NET_WM_STATE").ok()?;
+        let atoms = [active.reply().ok()?.atom, state.reply().ok()?.atom];
         let c = Arc::new(c);
         let theirs = c.clone();
         std::thread::Builder::new()
-            .name("menu-presses".into())
+            .name("x11-listener".into())
             .stack_size(128 * 1024)
-            .spawn(move || listen(&theirs, root))
+            .spawn(move || listen(&theirs, root, atoms))
             .ok()?;
-        Some(Presses { c, root })
+        Some(Listener {
+            c,
+            root,
+            buttons,
+            want: Cell::default(),
+            followed: Cell::new(0),
+        })
     }
 
-    fn listen_to(&self, on: bool) -> Option<()> {
-        let mask = xinput::EventMask {
-            deviceid: xinput::Device::ALL_MASTER.into(),
-            mask: vec![if on {
-                XIEventMask::RAW_BUTTON_PRESS
-            } else {
-                XIEventMask::from(0u32)
-            }],
-        };
-        self.c.xinput_xi_select_events(self.root, &[mask]).ok()?;
+    fn set(&self, want: Heard) -> Option<()> {
+        let old = self.want.replace(want);
+        if self.buttons && (old.press, old.release) != (want.press, want.release) {
+            let mut bits = XIEventMask::from(0u32);
+            if want.press {
+                bits |= XIEventMask::RAW_BUTTON_PRESS;
+            }
+            if want.release {
+                bits |= XIEventMask::RAW_BUTTON_RELEASE;
+            }
+            let mask = xinput::EventMask {
+                deviceid: xinput::Device::ALL_MASTER.into(),
+                mask: vec![bits],
+            };
+            self.c.xinput_xi_select_events(self.root, &[mask]).ok()?;
+        }
+        if old.front != want.front {
+            self.properties(self.root, want.front)?;
+            if !want.front {
+                self.follow(0);
+            }
+        }
         self.c.flush().ok()
+    }
+
+    /// Hear of the window's properties changing, or no more.
+    fn properties(&self, w: u32, on: bool) -> Option<()> {
+        let mask = if on {
+            EventMask::PROPERTY_CHANGE
+        } else {
+            EventMask::NO_EVENT
+        };
+        let a = ChangeWindowAttributesAux::new().event_mask(mask);
+        self.c.change_window_attributes(w, &a).ok().map(|_| ())
+    }
+
+    /// Follows the properties of this window and no other (0 = none). When
+    /// it returns the server has heard, so what is asked next is not older
+    /// than what will be reported.
+    fn follow(&self, w: u32) -> Option<()> {
+        let old = self.followed.replace(w);
+        if old == w {
+            return Some(());
+        }
+        if old != 0 {
+            // (Gone by now, perhaps: that error is ignored by `listen`.)
+            self.properties(old, false)?;
+        }
+        if w != 0 {
+            self.properties(w, true)?;
+        }
+        self.c.get_input_focus().ok()?.reply().ok().map(|_| ())
     }
 }
 
-/// The thread of [`Presses`]; ends with the connection.
-fn listen(c: &RustConnection, root: u32) {
+/// The thread of [`Listener`]; ends with the connection.
+fn listen(c: &RustConnection, root: u32, [active, state]: [Atom; 2]) {
     while let Ok(e) = c.wait_for_event() {
-        // Buttons 4 to 7 are the wheel.
-        let Event::XinputRawButtonPress(e) = e else {
-            continue;
-        };
-        if (4..=7).contains(&e.detail) {
-            continue;
+        match e {
+            // Buttons 4 to 7 are the wheel.
+            Event::XinputRawButtonPress(e) if !(4..=7).contains(&e.detail) => {
+                let at = c.query_pointer(root).ok().and_then(|q| q.reply().ok());
+                if let Some(p) = at {
+                    let (x, y) = (p.root_x as i32, p.root_y as i32);
+                    super::post(move || super::pressed_at(x, y));
+                }
+            }
+            Event::XinputRawButtonRelease(e) if !(4..=7).contains(&e.detail) => {
+                super::post(super::front_changed);
+            }
+            Event::PropertyNotify(e) if e.atom == if e.window == root { active } else { state } => {
+                super::post(super::front_changed);
+            }
+            _ => {}
         }
-        let at = c.query_pointer(root).ok().and_then(|q| q.reply().ok());
-        if let Some(p) = at {
-            let (x, y) = (p.root_x as i32, p.root_y as i32);
-            super::post(move || super::pressed_at(x, y));
-        }
+    }
+}
+
+thread_local! {
+    static HEARD: Cell<Heard> = const { Cell::new(Heard { press: false, release: false, front: false }) };
+    static LISTENER: OnceCell<Option<Listener>> = const { OnceCell::new() };
+}
+
+fn listener<R>(f: impl FnOnce(&Listener) -> Option<R>) -> Option<R> {
+    LISTENER.with(|l| l.get_or_init(Listener::start).as_ref().and_then(f))
+}
+
+fn hear(change: impl FnOnce(&mut Heard)) {
+    let mut want = HEARD.with(Cell::get);
+    change(&mut want);
+    if HEARD.with(|h| h.replace(want)) != want {
+        listener(|l| l.set(want));
     }
 }
 
 /// Calls [`super::pressed_at`] for every press on the screen, or stops.
 pub(super) fn watch_presses(on: bool) {
-    thread_local! {
-        static ON: Cell<bool> = const { Cell::new(false) };
-        static PRESSES: OnceCell<Option<Presses>> = const { OnceCell::new() };
-    }
-    if ON.with(|o| o.replace(on)) != on {
-        PRESSES.with(|p| {
-            p.get_or_init(Presses::start)
-                .as_ref()
-                .and_then(|p| p.listen_to(on))
-        });
-    }
+    hear(|h| h.press = on);
+}
+
+/// Calls [`super::front_changed`] for every release of a button, or stops.
+pub(super) fn watch_release(on: bool) {
+    hear(|h| h.release = on);
+}
+
+/// Calls [`super::front_changed`] when the active window changes or the
+/// one [`front_window`] found last changes its state, or stops.
+pub(super) fn watch_front(on: bool) {
+    hear(|h| h.front = on);
+}
+
+/// Under XWayland the X server does not know the windows of other Wayland
+/// applications.
+fn under_wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+/// What is in front; `ours` says which windows are this process's.
+pub(super) fn front_window(ours: &dyn Fn(u64) -> bool) -> FrontWindow {
+    let front = x(|x| {
+        let p = x.c.query_pointer(x.root).ok()?.reply().ok()?;
+        let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
+        let held = u16::from(p.mask) & u16::from(buttons) != 0;
+        let w = if x.has_wm() {
+            *x.prop32(x.root, x.a._NET_ACTIVE_WINDOW).first()?
+        } else {
+            // Nobody says; the window with the keyboard it is.
+            let f = x.c.get_input_focus().ok()?.reply().ok()?.focus;
+            if f == x.root {
+                0
+            } else {
+                f
+            }
+        };
+        let own = ours(w as u64);
+        if HEARD.with(Cell::get).front {
+            listener(|l| l.follow(if own || w <= 1 { 0 } else { w }));
+        }
+        if w <= 1 {
+            // (0 = none, 1 = PointerRoot.) No X window at all is what a
+            // Wayland application in front looks like.
+            let kind = if under_wayland() {
+                FrontKind::Other
+            } else {
+                FrontKind::Desktop
+            };
+            return Some(FrontWindow {
+                kind,
+                id: None,
+                full_screen: false,
+                held,
+            });
+        }
+        let kind = if own {
+            FrontKind::Own
+        } else if x.is_panel_or_desktop(w) {
+            FrontKind::Desktop
+        } else {
+            FrontKind::Other
+        };
+        let full = x.a._NET_WM_STATE_FULLSCREEN;
+        Some(FrontWindow {
+            kind,
+            id: Some(WinId::from_raw(w as u64)),
+            full_screen: kind == FrontKind::Other && x.prop32(w, x.a._NET_WM_STATE).contains(&full),
+            held,
+        })
+    });
+    front.unwrap_or_default()
+}
+
+/// The windows under the pointer, outermost first, and whether one of them
+/// is a panel.
+pub(super) fn under_pointer() -> (Vec<u64>, bool) {
+    let mut ids = Vec::new();
+    let panel = x(|x| {
+        let mut w = x.root;
+        // (Bounded in case the tree changes under it.)
+        for _ in 0..16 {
+            w = x.c.query_pointer(w).ok()?.reply().ok()?.child;
+            if w == 0 {
+                break;
+            }
+            ids.push(w as u64);
+            if (x.prop32(w, x.a._NET_WM_WINDOW_TYPE)).contains(&x.a._NET_WM_WINDOW_TYPE_DOCK) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    });
+    (ids, panel == Some(true))
+}
+
+/// The rectangle of any window on the screen.
+pub(super) fn rect_of(w: u64) -> Option<PxRect> {
+    let id = u32::try_from(w).ok()?;
+    x(|x| {
+        let g = x.c.get_geometry(id).ok()?.reply().ok()?;
+        let at =
+            x.c.translate_coordinates(id, x.root, 0, 0)
+                .ok()?
+                .reply()
+                .ok()?;
+        let (l, t) = (at.dst_x as i32, at.dst_y as i32);
+        Some(PxRect {
+            left: l,
+            top: t,
+            right: l + g.width as i32,
+            bottom: t + g.height as i32,
+        })
+    })
+}
+
+/// Asks the window manager to put the window right below `above`.
+pub(super) fn place_below(w: &WinitWindow, above: u64) {
+    /// The request comes from the user's side, not from an application
+    /// that wants to be seen (EWMH's source indication).
+    const PAGER: u32 = 2;
+    /// X's stack mode "Below".
+    const BELOW: u32 = 1;
+    let id = xid(w);
+    x(|x| {
+        let sibling = u32::try_from(above).ok()?;
+        let data = [PAGER, sibling, BELOW, 0, 0];
+        x.tell_wm(id, x.a._NET_RESTACK_WINDOW, data)
+    });
+}
+
+/// Whether the window manager keeps windows on top at all, and whether it
+/// keeps them over a full-screen window that is in front.
+///
+/// Most managers put a full-screen window in front into a layer of its own
+/// above everything (Openbox, KWin, Xfwm, Marco): nothing an application
+/// may ask for goes over it. Only GNOME's and Cinnamon's do not. There is
+/// no question that tells them apart, so it goes by the name.
+pub(super) fn on_top_support() -> (bool, bool) {
+    x(|x| {
+        if !x.has_wm() {
+            return None;
+        }
+        let above = x
+            .prop32(x.root, x.a._NET_SUPPORTED)
+            .contains(&x.a._NET_WM_STATE_ABOVE);
+        let check = *x.prop32(x.root, x.a._NET_SUPPORTING_WM_CHECK).first()?;
+        let name =
+            x.c.get_property(false, check, x.a._NET_WM_NAME, x.a.UTF8_STRING, 0, 64)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map_or(Vec::new(), |r| r.value);
+        let name = String::from_utf8_lossy(&name).to_lowercase();
+        let over = ["gnome shell", "mutter", "muffin"]
+            .iter()
+            .any(|n| name.contains(n));
+        Some((above, above && over))
+    })
+    .unwrap_or((false, false))
 }
 
 /// The monitors, the primary one first.

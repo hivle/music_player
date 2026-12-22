@@ -501,6 +501,8 @@ thread_local! {
     static LEFT_FOR: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
     static SYSTEM_DARK: Cell<bool> = const { Cell::new(false) };
     static APP_ICON: RefCell<Option<Icon>> = const { RefCell::new(None) };
+    /// Told when the window in front may have changed ([`watch_front`]).
+    static FRONT: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     static CLIPBOARD: RefCell<Option<arboard::Clipboard>> = const { RefCell::new(None) };
 }
 
@@ -649,6 +651,147 @@ pub fn set_app_icon(rgba: Vec<u8>, w: u32, h: u32) -> bool {
     let ok = icon.is_some();
     APP_ICON.with(|i| *i.borrow_mut() = icon);
     ok
+}
+
+// ---------------------------------------------------------------------------
+// The window in front of the user, always on top
+// ---------------------------------------------------------------------------
+
+/// Whose window has the keyboard ([`front_window`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrontKind {
+    /// None, the desktop or a panel.
+    #[default]
+    Desktop,
+    /// A window of this process.
+    Own,
+    /// Another application's window.
+    Other,
+}
+
+/// What is in front of the user, as the window manager says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrontWindow {
+    /// Whose window it is.
+    pub kind: FrontKind,
+    /// The window, if it is known.
+    pub id: Option<WinId>,
+    /// It is shown full screen.
+    pub full_screen: bool,
+    /// A mouse button is held.
+    pub held: bool,
+}
+
+/// Calls `f` from the loop whenever the window in front may have changed,
+/// went full screen or back, or a mouse button was released
+/// ([`watch_release`]); `None` stops. Nothing polls: a thread sleeps until the
+/// display says so, and nothing is asked for while nobody listens.
+pub fn watch_front(f: Option<Rc<dyn Fn()>>) {
+    let on = f.is_some();
+    FRONT.with(|c| *c.borrow_mut() = f);
+    native::watch_front(on);
+}
+
+/// Something about the window in front changed (called from the loop).
+fn front_changed() {
+    let f = FRONT.with(|c| c.borrow().clone());
+    if let Some(f) = f {
+        f();
+    }
+}
+
+/// The window in front now. With [`watch_front`] on, its changes are
+/// reported from here on.
+pub fn front_window() -> FrontWindow {
+    native::front_window(&|id| find(id).is_some())
+}
+
+/// The next release of a mouse button is reported to [`watch_front`]'s
+/// closure.
+pub fn watch_release(on: bool) {
+    native::watch_release(on);
+}
+
+/// The window of this process under the pointer, and whether a panel (the
+/// taskbar) is there.
+pub fn under_pointer() -> (Option<WinId>, bool) {
+    let (ids, panel) = native::under_pointer();
+    let own = ids.into_iter().find(|&id| find(id).is_some());
+    (own.map(WinId::from_raw), panel)
+}
+
+/// Whether the window was asked to stay on top.
+pub fn is_topmost(w: WinId) -> bool {
+    find(w.raw()).is_some_and(|s| s.topmost.get())
+}
+
+/// Puts our window right below another one.
+pub fn place_below(w: WinId, above: WinId) {
+    if let Some(win) = find(w.raw()).and_then(|s| s.win()) {
+        native::place_below(&win, above.raw());
+    }
+}
+
+/// Whether two windows are on the same monitor (a full-screen window over
+/// several is on each of them).
+pub fn same_monitor(w: WinId, other: WinId) -> bool {
+    let (Some(a), Some(b)) = (native::rect_of(w.raw()), native::rect_of(other.raw())) else {
+        return false;
+    };
+    let mons = native::monitors();
+    let Some(m) = mons.iter().max_by_key(|m| area(&intersect(m, &a))) else {
+        return false;
+    };
+    let on_it = area(&intersect(m, &b));
+    // Its own monitor, or most of ours.
+    on_it * 2 > area(&b) || on_it * 2 > area(m)
+}
+
+/// What the window manager offers: whether a window can stay on top, and
+/// whether it can do so over a full-screen window.
+pub fn on_top_support() -> (bool, bool) {
+    native::on_top_support()
+}
+
+/// All windows as the backend and the system see them, for a log.
+pub fn describe() -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    #[cfg(target_os = "macos")]
+    let _ = writeln!(out, "  {}", native::describe_app());
+    let _ = writeln!(
+        out,
+        "  monitors {:?}, in front {:?}, dark {}",
+        native::monitors(),
+        front_window(),
+        system_prefers_dark()
+    );
+    for s in windows() {
+        let o = s.on_screen();
+        let _ = writeln!(
+            out,
+            "  window {:#x} {:?}: shown {}, {:?} px at {:?}, {} dpi, topmost {}, \
+             viewable {}, minimized {}, active {}, {} pictures, to paint {}, owner {:?}",
+            s.id.get(),
+            s.opts.title,
+            s.shown.get(),
+            s.size.get(),
+            s.origin(),
+            s.dpi.get(),
+            s.topmost.get(),
+            o.viewable,
+            o.minimized,
+            is_active(&s),
+            s.frames.get(),
+            !s.dirty.borrow().is_empty(),
+            s.opts.owner,
+        );
+        #[cfg(target_os = "macos")]
+        if let Some(w) = s.win() {
+            let _ = writeln!(out, "    {}", native::describe(&w));
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1227,11 +1370,15 @@ struct Shared {
     dirty: RefCell<Dirty>,
     /// The display lost the picture.
     exposed: Cell<bool>,
+    /// Pictures shown so far ([`describe`]).
+    frames: Cell<u32>,
     timers: RefCell<Vec<Timer>>,
     accept: Cell<bool>,
     files: RefCell<Vec<String>>,
     /// The pointer (client px) as last heard.
     pointer: Cell<(f64, f64)>,
+    /// The pointer's place came with this round of events.
+    moved: Cell<bool>,
     /// The handler was last told of the pointer inside the client area.
     inside: Cell<bool>,
     icon: Cell<CursorIcon>,
@@ -1615,10 +1762,12 @@ impl Window {
             focus_ms: Cell::new(0),
             dirty: RefCell::default(),
             exposed: Cell::new(false),
+            frames: Cell::new(0),
             timers: RefCell::default(),
             accept: Cell::new(false),
             files: RefCell::default(),
             pointer: Cell::new((-1.0, -1.0)),
+            moved: Cell::new(false),
             inside: Cell::new(false),
             icon: Cell::new(CursorIcon::Default),
             pressed_frame: Cell::new(None),
@@ -1808,6 +1957,7 @@ impl ApplicationHandler<()> for App {
         run_deferred();
         fire_timers();
         for s in windows() {
+            s.moved.set(false);
             drop_files(&s);
         }
         for s in windows() {
@@ -1945,6 +2095,9 @@ fn paint(s: &Rc<Shared>) {
     let painted = target.frame((w, h), ui.scale(), ui.theme, parts, exposed, |p, clip| {
         ui.paint_all(handler, p, clip)
     });
+    if painted > 0 {
+        s.frames.set(s.frames.get().wrapping_add(1));
+    }
     if trace::on() && painted > 0 {
         trace::record(trace::PAINT_DONE, painted as u32);
     }
@@ -2016,11 +2169,26 @@ fn on_event(s: &Rc<Shared>, e: WindowEvent) {
         }),
         WindowEvent::CursorMoved { position, .. } => {
             s.pointer.set((position.x, position.y));
+            s.moved.set(true);
             pointer_moved(s);
         }
         // Also sent for a motion that leaves the pointer at the same place
         // in the window, because the window moved with it.
         WindowEvent::AxisMotion { .. } if s.drag.get().is_some() => drag_on(s),
+        // A motion without a place: winit leaves it out when it is the one
+        // of its last motion event, although the pointer was elsewhere
+        // since (over a popup, say). A click there would go to the wrong
+        // place.
+        #[cfg(not(target_os = "macos"))]
+        WindowEvent::AxisMotion { .. } if !s.moved.replace(true) => {
+            if let Some((x, y)) = native::cursor() {
+                let (ox, oy) = s.origin();
+                let at = ((x - ox) as f64, (y - oy) as f64);
+                if s.pointer.replace(at) != at {
+                    pointer_moved(s);
+                }
+            }
+        }
         WindowEvent::CursorLeft { .. } => {
             if s.drag.get().is_none() && !PlatformWin(s.id.get()).has_capture() {
                 s.pointer.set((-1.0, -1.0));

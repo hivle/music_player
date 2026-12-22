@@ -38,6 +38,16 @@ struct Album {
     tracks: &'static [(&'static str, &'static str, &'static str)],
 }
 
+// Only the last part of a path is shown: it must be one of this system.
+#[cfg(windows)]
+const MUSIC: &str = "C:\\Users\\Demo\\Music";
+#[cfg(windows)]
+const LRC: &str = "C:\\Users\\Demo\\Music\\林晓雨\\纸飞机与灯塔.lrc";
+#[cfg(not(windows))]
+const MUSIC: &str = "/home/demo/Music";
+#[cfg(not(windows))]
+const LRC: &str = "/home/demo/Music/林晓雨/纸飞机与灯塔.lrc";
+
 const ALBUMS: [Album; 12] = [
     Album {
         title: "星河漫步",
@@ -385,7 +395,8 @@ impl FakeModel {
             history,
             lyrics: None,
             settings: SettingsState {
-                folders: vec!["C:\\Users\\Demo\\Music".into()],
+                tray: true,
+                folders: vec![MUSIC.into()],
                 scanning: false,
                 close_to_tray: false,
                 ask_close: true,
@@ -464,6 +475,27 @@ impl FakeModel {
         self
     }
 
+    /// The song playing has lyrics without times.
+    pub fn with_plain_lyrics(mut self) -> FakeModel {
+        let one = self.make_lyrics();
+        self.lyrics = Some(Rc::new(Lyrics {
+            source: "embedded".into(),
+            synced: false,
+            lines: one
+                .lines
+                .iter()
+                .cycle()
+                .take(48)
+                .map(|l| LyricLine {
+                    text: l.text.clone(),
+                    ..LyricLine::default()
+                })
+                .collect(),
+            ..Lyrics::default()
+        }));
+        self
+    }
+
     /// Applies a command (as the screens would send it).
     pub fn apply(&mut self, cmd: Command) {
         self.command(cmd);
@@ -488,7 +520,7 @@ impl FakeModel {
             })
             .collect();
         Lyrics {
-            source: "C:\\Users\\Demo\\Music\\林晓雨\\纸飞机与灯塔.lrc".into(),
+            source: LRC.into(),
             synced: true,
             lines,
             ..Lyrics::default()

@@ -2,7 +2,9 @@
 //! karaoke sweep and kept at about a third of the height by a smooth
 //! auto-scroll; translations under each line; hover shows "▶ m:ss" and a
 //! click seeks there; the wheel scrolls by hand (auto-scroll pauses 5 s).
-//! Also the "No lyrics for this song" state.
+//! Lyrics without times scroll a line at a time with the position in the
+//! song, nothing highlighted (it is an estimate); a hand scroll shifts them
+//! for good. Also the "No lyrics for this song" state.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -40,6 +42,12 @@ pub(super) struct LyricsView {
     pub base: WidgetBase,
     content: Content,
     pos: f64,
+    /// Length of the song (s), for lyrics without times.
+    duration: f64,
+    /// Lyrics without times: the estimated line, and how far the user
+    /// scrolled away from it.
+    plain: usize,
+    shift: f32,
     cur: Option<usize>,
     sung: f32,
     tops: Vec<f32>,
@@ -57,6 +65,9 @@ impl LyricsView {
             base: WidgetBase::new(rect),
             content: Content::None(String::new()),
             pos: 0.0,
+            duration: 0.0,
+            plain: 0,
+            shift: 0.0,
             cur: None,
             sung: 0.0,
             tops: Vec::new(),
@@ -69,7 +80,9 @@ impl LyricsView {
     }
 
     /// New content (another song, lyrics found).
-    pub fn set_content(&mut self, c: Content) {
+    /// `duration` is the song's length (s).
+    pub fn set_content(&mut self, c: Content, duration: f64) {
+        self.duration = duration;
         if c == self.content {
             return;
         }
@@ -77,6 +90,8 @@ impl LyricsView {
         self.content = c;
         if !same_lyrics {
             self.cur = None;
+            self.plain = 0;
+            self.shift = 0.0;
             self.hover = None;
             self.manual_until = None;
             self.relayout();
@@ -127,7 +142,17 @@ impl LyricsView {
         (self.content_h() - self.base.rect.h()).max(0.0)
     }
 
+    /// Where the estimated line of lyrics without times sits: near the
+    /// middle, so that it is still in view when the estimate is off.
+    fn plain_scroll(&self) -> f32 {
+        let top = self.tops.get(self.plain).copied().unwrap_or(0.0);
+        top - (self.base.rect.h() * 0.4).round()
+    }
+
     fn target_scroll(&self) -> f32 {
+        if self.lyrics().is_some_and(|l| !l.synced) {
+            return (self.plain_scroll() + self.shift).clamp(0.0, self.max_scroll());
+        }
         let Some(c) = self.cur else {
             return 0.0;
         };
@@ -146,10 +171,18 @@ impl LyricsView {
         }
     }
 
+    fn plain_at(&self, t: f64) -> usize {
+        match self.lyrics() {
+            Some(l) if !l.synced => metrics::plain_line(t, self.duration, l.lines.len()),
+            _ => 0,
+        }
+    }
+
     /// Whether [`LyricsView::set_position`] would change anything visible.
     pub fn changes_at(&self, t: f64) -> bool {
         let (cur, sung) = self.state_at(t);
         cur != self.cur
+            || self.plain_at(t) != self.plain
             || (sung - self.sung).abs() > 0.002
             || self.manual_until.is_some_and(|u| Instant::now() >= u)
     }
@@ -158,6 +191,7 @@ impl LyricsView {
     /// true if anything visible changed.
     pub fn set_position(&mut self, t: f64) -> bool {
         self.pos = t;
+        self.plain = self.plain_at(t);
         let (cur, sung) = self.state_at(t);
         let mut changed = false;
         if cur != self.cur {
@@ -200,6 +234,14 @@ impl LyricsView {
             }
             _ => Some(r),
         }
+    }
+
+    fn scroll_by_hand(&mut self, notches: f32) {
+        let s = (self.scroll - notches * 75.0).clamp(0.0, self.max_scroll());
+        self.scroll = s;
+        self.target = s;
+        self.shift = s - self.plain_scroll();
+        self.manual_until = Some(Instant::now() + Duration::from_secs(5));
     }
 
     /// Call after the rectangle changed.
@@ -458,10 +500,7 @@ impl Widget for LyricsView {
         if self.lyrics().is_none() {
             return false;
         }
-        let s = (self.scroll - notches * 75.0).clamp(0.0, self.max_scroll());
-        self.scroll = s;
-        self.target = s;
-        self.manual_until = Some(Instant::now() + Duration::from_secs(5));
+        self.scroll_by_hand(notches);
         cx.invalidate();
         true
     }
@@ -489,5 +528,106 @@ impl Widget for LyricsView {
             self.scroll += d * (dt * 9.0).min(1.0);
         }
         cx.invalidate();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wp_core::lrc::LyricLine;
+
+    fn lyrics(n: usize, synced: bool) -> Content {
+        Content::Lines(Rc::new(Lyrics {
+            synced,
+            lines: (0..n)
+                .map(|i| LyricLine {
+                    time: if synced { i as f64 * 4.0 } else { 0.0 },
+                    end: if synced { i as f64 * 4.0 + 4.0 } else { 0.0 },
+                    text: format!("Made-up line {i}"),
+                    ..LyricLine::default()
+                })
+                .collect(),
+            ..Lyrics::default()
+        }))
+    }
+
+    fn view(n: usize, synced: bool) -> LyricsView {
+        let mut v = LyricsView::new(Rect::xywh(0.0, 0.0, 338.0, 390.0));
+        v.set_content(lyrics(n, synced), 200.0);
+        v
+    }
+
+    #[test]
+    fn lyrics_without_times_scroll_with_the_song() {
+        let mut v = view(50, false);
+        v.set_position(0.0);
+        assert_eq!(v.target, 0.0);
+        let mut last = 0.0;
+        for t in 1..=200 {
+            let t = f64::from(t);
+            // `changes_at` must announce every step, or it is never drawn.
+            let announced = v.changes_at(t);
+            let moved = v.set_position(t);
+            assert!(announced || !moved, "{t}");
+            assert!(v.target >= last, "{t}");
+            last = v.target;
+            // An estimate: nothing is marked as the current line.
+            assert_eq!((v.cur, v.sung), (None, 0.0));
+        }
+        assert_eq!(v.target, v.max_scroll());
+        // Halfway through, the middle line is in view.
+        v.set_position(100.0);
+        let y = v.tops[25] - v.target;
+        assert!((100.0..250.0).contains(&y), "{y}");
+        // Seeking back scrolls back.
+        v.set_position(0.0);
+        assert_eq!(v.target, 0.0);
+    }
+
+    #[test]
+    fn a_hand_scroll_shifts_lyrics_without_times() {
+        let mut v = view(50, false);
+        v.set_position(100.0);
+        v.scroll = v.target;
+        v.scroll_by_hand(-2.0);
+        let mine = v.scroll;
+        v.set_position(101.0);
+        assert_eq!(v.target, mine, "stays while the user reads");
+        // Once the pause is over it goes on from there, without a jump back.
+        v.manual_until = Some(Instant::now());
+        v.set_position(101.0);
+        assert_eq!(v.target, mine);
+        v.set_position(104.0);
+        let step = v.target - mine;
+        assert!(step > 0.0 && step < 50.0, "{step}");
+        // Another song starts at its top again.
+        v.set_content(lyrics(40, false), 100.0);
+        v.set_position(0.0);
+        assert_eq!((v.target, v.shift), (0.0, 0.0));
+    }
+
+    #[test]
+    fn short_or_unmeasured_songs_do_not_scroll() {
+        let mut v = view(4, false);
+        v.set_position(150.0);
+        assert_eq!(v.target, 0.0);
+        let mut v = LyricsView::new(Rect::xywh(0.0, 0.0, 338.0, 390.0));
+        v.set_content(lyrics(50, false), 0.0);
+        v.set_position(150.0);
+        assert_eq!(v.target, 0.0);
+    }
+
+    #[test]
+    fn timed_lyrics_still_return_to_the_current_line() {
+        let mut v = view(50, true);
+        v.set_position(100.0);
+        assert_eq!(v.cur, Some(25));
+        let auto = v.target;
+        v.scroll = auto;
+        v.scroll_by_hand(-2.0);
+        assert_ne!(v.target, auto);
+        v.manual_until = Some(Instant::now());
+        v.set_position(100.5);
+        assert_eq!(v.target, auto);
     }
 }

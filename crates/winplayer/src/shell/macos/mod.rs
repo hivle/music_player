@@ -54,6 +54,46 @@ fn tr(zh: bool, en: &str, cn: &str) -> Retained<NSString> {
     NSString::from_str(if zh { cn } else { en })
 }
 
+/// Writes every Objective-C exception to the log as it is thrown. One that
+/// nobody catches ends the process, with its reason at best in a crash
+/// report; one that AppKit catches would not be seen at all.
+pub(crate) fn log_exceptions() {
+    use objc2::ffi::objc_setExceptionPreprocessor;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::NSException;
+    use std::sync::OnceLock;
+
+    type Pre = unsafe extern "C" fn(*mut AnyObject) -> *mut AnyObject;
+    /// Foundation's own, which records the call stack.
+    static BEFORE: OnceLock<Pre> = OnceLock::new();
+
+    unsafe extern "C" fn thrown(e: *mut AnyObject) -> *mut AnyObject {
+        let e = match BEFORE.get() {
+            // SAFETY: the function that was there, with its argument.
+            Some(f) => unsafe { f(e) },
+            None => e,
+        };
+        // SAFETY: the object being thrown, or null; it lives until the
+        // throw is over.
+        let x = unsafe { e.as_ref() }.and_then(|e| e.downcast_ref::<NSException>());
+        match x {
+            Some(x) => super::diag::step(format_args!(
+                "EXCEPTION {}: {:?}\n{}",
+                x.name(),
+                x.reason().map(|r| r.to_string()),
+                std::backtrace::Backtrace::force_capture()
+            )),
+            None => super::diag::step("EXCEPTION that is no NSException"),
+        }
+        e
+    }
+    // SAFETY: a function of the asked signature that lives as long as the
+    // process and throws nothing itself. It is set before other threads
+    // exist, so none can throw before `BEFORE` is.
+    let before = unsafe { objc_setExceptionPreprocessor(thrown) };
+    let _ = BEFORE.set(before);
+}
+
 /// The languages the user has chosen in the system settings, best first
 /// (`zh-Hans-CN`, `en-GB`).
 pub fn preferred_languages() -> Vec<String> {

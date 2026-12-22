@@ -1,4 +1,0 @@
-crates/winplayer does not open a window on macOS yet, so the CI does not build
-the Mac app. Delete this file once it is meant to: the "macos-app" job in
-.github/workflows/winplayer-rust.yml then starts by itself. The step that is
-left is in crates/winplayer/src/main_macos.rs.

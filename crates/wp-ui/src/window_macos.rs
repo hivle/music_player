@@ -904,10 +904,60 @@ fn add_delegate_methods(m: MainThreadMarker) {
     app.setDelegate(Some(&delegate));
 }
 
-// `window_macos_front.rs` has this platform's `watch_front`, `front_window`
-// and the like. It joins in, with these lines, as soon as `window_winit.rs`
-// has `FrontWindow` and `front_changed` (the X11 side is being written):
-//
-//     #[path = "window_macos_front.rs"]
-//     mod front;
-//     pub(super) use front::*;
+/// The application as AppKit sees it, for a log.
+pub(super) fn describe_app() -> String {
+    let Some(m) = mtm() else {
+        return "not the main thread".into();
+    };
+    let app = NSApplication::sharedApplication(m);
+    format!(
+        "app: active {}, hidden {}, {:?}, delegate {:?}, {} windows, key window {:#x}, \
+         window class patched {}, handler {}, screens {:?}",
+        app.isActive(),
+        app.isHidden(),
+        app.activationPolicy(),
+        app.delegate().map(|d| {
+            let d: &AnyObject = d.as_ref();
+            d.class().name().to_owned()
+        }),
+        app.windows().count(),
+        focused().unwrap_or(0),
+        CAN_BECOME_KEY.with(Cell::get).is_some(),
+        APP_HANDLER.with(|h| h.borrow().is_some()),
+        screens(m),
+    )
+}
+
+/// The window as AppKit sees it, for a log.
+pub(super) fn describe(w: &WinitWindow) -> String {
+    let Some((v, n)) = native(w) else {
+        return "no native window".into();
+    };
+    let f = n.frame();
+    format!(
+        "AppKit: number {}, frame {:?} {:?}, level {}, visible {}, key {}, can become key {}, \
+         {:?}, on the active space {}, alpha {}, scale {}, view {:?}, layers {:?}",
+        n.windowNumber(),
+        f.origin,
+        f.size,
+        n.level(),
+        n.isVisible(),
+        n.isKeyWindow(),
+        n.canBecomeKeyWindow(),
+        n.occlusionState(),
+        n.isOnActiveSpace(),
+        n.alphaValue(),
+        n.backingScaleFactor(),
+        v.frame().size,
+        v.layer().map(|l| {
+            // SAFETY: plain queries; what they return is not changed while
+            // it is looked at here, on the thread that changes it.
+            let (picture, below) = unsafe { (l.contents().is_some(), l.sublayers()) };
+            (l.contentsScale(), picture, below.map_or(0, |s| s.count()))
+        }),
+    )
+}
+
+#[path = "window_macos_front.rs"]
+mod front;
+pub(super) use front::*;

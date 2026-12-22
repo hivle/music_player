@@ -28,6 +28,44 @@ pub(crate) fn split_bar(s: &str) -> Vec<String> {
         .collect()
 }
 
+/// The music folders as one setting: joined with `|`, as the C++ app does.
+/// Off Windows a folder's own name may hold that character: it is doubled.
+pub(crate) fn join_folders(folders: &[String]) -> String {
+    let own: Vec<String> = folders
+        .iter()
+        .map(|f| {
+            if cfg!(windows) {
+                f.clone()
+            } else {
+                f.replace('|', "||")
+            }
+        })
+        .collect();
+    own.join("|")
+}
+
+/// The folders [`join_folders`] joined; empty ones are dropped.
+pub(crate) fn split_folders(s: &str) -> Vec<String> {
+    if cfg!(windows) {
+        return split_bar(s);
+    }
+    let mut out = Vec::new();
+    let mut folder = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        // (No path starts with one: at the start each is a separator.)
+        let own = !folder.is_empty() && chars.next_if(|&n| c == '|' && n == '|').is_some();
+        if c != '|' || own {
+            folder.push(c);
+        } else {
+            out.push(std::mem::take(&mut folder));
+        }
+    }
+    out.push(folder);
+    out.retain(|f| !f.is_empty());
+    out
+}
+
 /// One user playlist.
 #[derive(Debug)]
 pub struct UserList {

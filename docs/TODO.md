@@ -4,14 +4,20 @@ Planned work, not started. Newest requests at the bottom.
 
 ## Linux version
 
-In progress. Audio output is done (cpal). Next: a second drawing and window backend for wp-ui, then the app shell (tray, notifications, media keys).
+Released as a preview. Still open:
 
-- Replace the Windows-only layers behind the existing crate boundaries:
-  audio output (WASAPI -> a cross-platform backend), window and drawing
-  (Direct2D/DirectWrite -> a cross-platform 2D renderer), tray, media keys,
-  file dialogs.
-- `wp-core` and the decoders in `wp-audio` are already portable.
-- macOS is a possible third target, best effort (cannot be tested here).
+- Try it on real desktops: GNOME, KDE and Xfce trays, Wayland (through
+  XWayland), HiDPI, Chinese and Japanese input methods, real sound hardware.
+- `.wma`, `.opus` and `.ac3` do not play (Windows decodes them itself).
+- The search box has no right-click Cut / Copy / Paste menu; the drawn tray
+  menu does not close with Esc.
+
+## macOS version
+
+The code is written, joined with the app and compiles; it has not run yet.
+Next: start the "Build WinPlayer (Rust)" workflow by hand on a branch and read
+the artifacts `macos-report` and `macos-unit-tests`. Sound, media keys and the
+menu-bar icon need a person at a real Mac.
 
 ## Update reminder
 
@@ -68,3 +74,30 @@ check on a real Windows PC:
 Settings keys: `window.on_top`, `window.mini.on_top`,
 `window.over_borderless`, `window.auto_mini`; `general.close_to_tray`
 missing = never chosen.
+
+## Same close behaviour on every system
+
+Next, once the Linux screens and the macOS layer are merged. The music must
+be able to go on after the window is closed, whether or not there is a tray:
+
+| System | Close button, "keep playing" | Way back |
+|---|---|---|
+| Windows, Linux with a tray | hides to the tray | tray icon |
+| Linux without a tray (GNOME without the extension) | minimises | dock or window list, starting WinPlayer again, the desktop's media controls |
+| macOS | hides the window | Dock icon, menu-bar icon |
+
+- Today Linux without a tray exits on close, without asking. It should ask
+  the same first-time question, worded without "tray" ("Keep playing in the
+  background, or exit?"), and the option should be shown there too.
+- If the tray disappears while the window is hidden, the window comes back.
+- Alt+F4 asks the same first-time question as the close button (today it
+  exits). Exit in the menus, shutdown and task managers never ask.
+  On macOS Cmd+W closes the window like the button, and Cmd+Q always quits.
+
+## Ideas, only if asked for
+
+- Portable mode: a `WinPlayerData` folder next to the exe is used instead of
+  `%APPDATA%\WinPlayer` when it exists.
+- An option in the app that removes WinPlayer's data folder and exits.
+
+Decided against: a Windows installer. The app stays a single exe.

@@ -483,7 +483,7 @@ impl App {
 
         let mut library = Library::new();
         let folders = if settings.has(keys::FOLDERS) {
-            playlists::split_bar(settings.get_or(keys::FOLDERS, ""))
+            playlists::split_folders(settings.get_or(keys::FOLDERS, ""))
         } else {
             cfg.default_music_folder
                 .iter()
@@ -1281,12 +1281,12 @@ impl App {
         }
     }
 
-    /// "Stay on top of borderless full screen".
+    /// "Stay over borderless full screen".
     pub fn over_borderless(&self) -> bool {
         self.settings.get_bool(keys::OVER_BORDERLESS, false)
     }
 
-    /// Sets "Stay on top of borderless full screen".
+    /// Sets "Stay over borderless full screen".
     pub fn set_over_borderless(&mut self, on: bool) {
         self.set_flag(keys::OVER_BORDERLESS, false, on);
     }
@@ -1323,6 +1323,11 @@ impl App {
         }
         self.settings.set(keys::ALBUM_SORT, album_sort_setting(s));
         self.emit(AppEvent::LibraryChanged);
+    }
+
+    /// There is a tray icon to close to.
+    pub fn has_tray(&self) -> bool {
+        self.host.has_tray()
     }
 
     /// What the close button does.
@@ -1363,7 +1368,7 @@ impl App {
     }
 
     fn save_folders(&mut self) {
-        let joined = self.library.folders().join("|");
+        let joined = playlists::join_folders(self.library.folders());
         self.settings.set(keys::FOLDERS, &joined);
         let _ = self.settings.save();
     }

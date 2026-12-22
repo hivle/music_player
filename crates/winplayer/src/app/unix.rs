@@ -54,7 +54,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -67,6 +67,7 @@ use wp_ui::window::WinId;
 use super::{
     lock, App, AppEvent, Command, DialogKind, Host, Notice, PlaylistId, Timer, Wake, Waker,
 };
+use crate::bridge::cover_path_of;
 use crate::covers;
 use crate::shell::desktop::{DialogRequest, DialogResult, NowPlaying, TrackMeta};
 use crate::shell::instance_unix::{self, Instance, Request, Server};
@@ -74,7 +75,7 @@ use crate::shell::instance_unix::{self, Instance, Request, Server};
 use crate::shell::linux::{self as platform, Desktop};
 #[cfg(target_os = "macos")]
 use crate::shell::macos::{self as platform, Desktop};
-use crate::shell::{signals, unix};
+use crate::shell::{diag, front, signals, unix};
 
 pub use crate::shell::desktop::ColorScheme;
 
@@ -607,18 +608,23 @@ impl Inner {
             Msg::Desktop(e) => self.on_desktop(e),
             Msg::Launch(r) => {
                 if let Some(paths) = r.accept() {
+                    diag::step(format_args!("a second launch hands over {paths:?}"));
                     self.open_paths.borrow_mut().extend(paths);
                     // Open a moment later, so files arriving together
                     // become one queue.
                     self.timers.set(TimerKey::Open, Some(OPEN_DELAY));
                 }
             }
-            Msg::Signal => self.deliver(Pending::Command(Command::Exit)),
+            Msg::Signal => {
+                diag::step("a signal asks to end");
+                self.deliver(Pending::Command(Command::Exit));
+            }
         }
     }
 
     fn on_desktop(self: &Rc<Self>, e: platform::Event) {
         use platform::Event;
+        diag::step(format_args!("from the desktop: {e:?}"));
         match e {
             Event::Command(c) => self.deliver(Pending::Command(c)),
             Event::SeekTo(s) => self.deliver(Pending::Seek(s)),
@@ -629,6 +635,8 @@ impl Inner {
                 if !there && self.hidden_to_tray.get() {
                     self.deliver(Pending::Command(Command::ShowWindow));
                 }
+                // What × does and the option for it depend on the tray.
+                self.dispatch(vec![AppEvent::SettingsChanged]);
             }
             Event::TrayMenu { x, y } => {
                 if !self.ask_ui(UiRequest::TrayMenu { x, y }) {
@@ -642,6 +650,7 @@ impl Inner {
                 let Some((_, job, owner)) = self.dialog.take().filter(|d| d.0 == token) else {
                     return;
                 };
+                front::dialog_open(false);
                 match result {
                     DialogResult::Picked(files) => {
                         self.deliver(Pending::Picked(job, files, owner));
@@ -777,7 +786,7 @@ impl Inner {
         let told = self.read_app(|a| {
             let track = a.now_playing();
             let now = NowPlaying {
-                track: track.map(|t| TrackMeta::from_track(t, self.cover_file(a, &t.path))),
+                track: track.map(|t| TrackMeta::from_track(t, self.cover_file(a, t))),
                 state: a.state(),
                 position: a.position(),
                 volume: a.volume(),
@@ -806,19 +815,22 @@ impl Inner {
         }
     }
 
-    /// The largest thumbnail file of `path`'s cover that exists (the cover
-    /// cache writes them when the UI asks for a cover).
-    fn cover_file(&self, a: &App, path: &str) -> Option<String> {
+    /// The largest thumbnail file of the track's cover that exists (the
+    /// cover cache writes them when the UI asks for a cover, which it does
+    /// for the album's).
+    fn cover_file(&self, a: &App, t: &TrackInfo) -> Option<String> {
+        let path = t.path.as_str();
         let mut known = self.art.borrow_mut();
         if let Some((_, art)) = known.as_ref().filter(|(p, _)| p == path) {
             return art.clone();
         }
-        let art = paths::file_stat(path).and_then(|st| {
+        let source = cover_path_of(a.library(), t);
+        let art = paths::file_stat(&source).and_then(|st| {
             let dir = paths::join(&a.data_dir, "covers");
             covers::BUCKETS
                 .iter()
                 .rev()
-                .map(|&px| paths::join(&dir, &covers::thumb_name(path, st.size, st.mtime, px)))
+                .map(|&px| paths::join(&dir, &covers::thumb_name(&source, st.size, st.mtime, px)))
                 .find(|f| paths::is_file(f))
         });
         *known = Some((path.to_owned(), art.clone()));
@@ -861,6 +873,7 @@ impl Inner {
         self.dialog_serial.set(token);
         if d.show_dialog(token, request) {
             self.dialog.set(Some((token, job, owner)));
+            front::dialog_open(true);
         }
     }
 
@@ -883,6 +896,7 @@ impl Inner {
         let server = self.server.borrow_mut().take();
         drop(server);
         self.dialog.set(None);
+        front::dialog_open(false);
         self.shell_up.set(false);
     }
 }
@@ -1072,6 +1086,23 @@ impl Sink {
         signals::watch(move |_| remote.send(Msg::Signal))
     }
 
+    /// When the display server goes away (it crashed, or logging out ended
+    /// it before us), Xlib calls `exit`: everything is saved then too. Once
+    /// per process, on the UI thread, after [`attach`](Self::attach).
+    pub fn save_on_exit(&self) {
+        let app = self.inner.app.borrow().clone();
+        // SAFETY: plain query.
+        let thread = unsafe { libc::pthread_self() };
+        let new = Box::into_raw(Box::new((thread, app)));
+        if !ON_EXIT.swap(new, Ordering::SeqCst).is_null() {
+            return; // (Registered. The old one, a few bytes, is leaked.)
+        }
+        // SAFETY: registers a function that lives as long as the process.
+        unsafe {
+            libc::atexit(at_exit);
+        }
+    }
+
     /// Tells the sink how to find out that no window of the app is on
     /// screen (hidden in the tray or minimised): only then are
     /// notifications shown. `f` is called from inside App calls, so it must
@@ -1213,6 +1244,34 @@ impl Sink {
         };
         self.inner.tell(ConfirmKind::Info, owner, text);
     }
+}
+
+/// Whose state [`at_exit`] saves, and the thread it lives on. Never freed.
+static ON_EXIT: AtomicPtr<(libc::pthread_t, Weak<RefCell<App>>)> =
+    AtomicPtr::new(std::ptr::null_mut());
+
+/// Runs inside `exit`. After a proper quit there is no App any more.
+extern "C" fn at_exit() {
+    // SAFETY: null, or from `Box::into_raw` in `save_on_exit` and never
+    // freed. Only the thread id is looked at before that is known to be
+    // this thread, which made the rest and is the only one to use it.
+    let app = unsafe {
+        match ON_EXIT.load(Ordering::SeqCst).as_ref() {
+            Some((thread, app)) if libc::pthread_equal(*thread, libc::pthread_self()) != 0 => {
+                app.upgrade()
+            }
+            _ => None,
+        }
+    };
+    let Some(app) = app else { return };
+    // (The thread's own destructors have run: a panic must not get out.)
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Ok(mut a) = app.try_borrow_mut() {
+            a.save_state();
+        }
+    }));
+    // Not the last owner's job here: threads may be waiting for each other.
+    std::mem::forget(app);
 }
 
 impl Drop for Sink {

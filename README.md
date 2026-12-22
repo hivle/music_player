@@ -30,7 +30,7 @@ Mini mode:
 - **Tray:** while the window is hidden or minimised, a quiet notification names each song as it starts (Settings ▾ → Options → "Notify on track change" turns it off). Scrolling the mouse wheel over the tray icon changes the volume.
 - **Closing:** the first time you click ×, WinPlayer asks whether to keep playing in the tray or exit, and remembers the answer. Settings ▾ → Options → "Close button minimises to tray" changes it later.
 - **Mini mode:** a small strip with cover, title and play controls that stays on top. With Options → "Mini mode when I click away", the window turns into the strip whenever you switch to another application; the strip's restore button (or its taskbar button) brings the full window back.
-- **Always on top:** the pin in the title bar, or Options → "Always on top". Pinned windows and the strip make way for full-screen games and videos and come back afterwards. "Stay on top of borderless full screen" keeps them above full-screen *windows* (not above exclusive full-screen games).
+- **Always on top:** the pin in the title bar, or Options → "Always on top". Pinned windows and the strip make way for full-screen games and videos and come back afterwards. "Stay over borderless full screen" keeps them above full-screen *windows* (not above exclusive full-screen games).
 - **Resume:** reopens with your library, queue and position where you left off.
 - **Offline:** WinPlayer makes no network requests. The one exception is optional and off in the published builds: an exe built with an update address (`WP_UPDATE_URL`, see [docs/TODO.md](docs/TODO.md)) asks that address once a day whether a newer version exists, and shows a small notice if so. It never downloads or installs anything.
 
@@ -42,6 +42,14 @@ Get `WinPlayer.exe` from the [Releases page](../../releases). It is a single fil
 - **Classic C++ build (older dark look):** the release marked "Latest".
 
 Windows may show a "Windows protected your PC" warning because the file is not signed; choose **More info**, then **Run anyway**.
+
+### Linux (preview)
+
+The same releases carry `winplayer-<version>-linux-x86_64.tar.gz`, for 64-bit Ubuntu 22.04 or newer and similar systems. Unpack it, then run `./winplayer`, or `./install.sh` to add it to your menu (no root needed; `./uninstall.sh` removes it). There is also an AppImage: make it executable and run it.
+
+It looks and works like the Windows version. `.wma`, `.opus` and `.ac3` files do not play there, and a plain GNOME desktop needs the AppIndicator extension for the tray icon. It has been tested on a virtual display, not yet on real desktops.
+
+![WinPlayer on Linux](docs/screenshots/linux.png)
 
 ## Build from source
 
@@ -70,6 +78,8 @@ sudo apt install gcc-mingw-w64-x86-64 && rustup target add x86_64-pc-windows-gnu
 scripts/build-win.sh        # creates target/x86_64-pc-windows-gnu/release/WinPlayer.exe
 scripts/test.sh             # format check, lints and unit tests
 scripts/e2e-wine.sh         # launches the real exe under Wine and checks the saved data
+scripts/build-linux.sh      # the Linux package (needs libasound2-dev)
+scripts/e2e-linux.sh        # the same end-to-end check for the Linux program
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the layout, [docs/design](docs/design) for the design, and [docs/TODO.md](docs/TODO.md) for planned work.

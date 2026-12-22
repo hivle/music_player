@@ -1,4 +1,0 @@
-crates/winplayer does not open a window on Linux yet, so the CI does not build
-or publish the Linux package. Delete this file once it does (the program runs
-and scripts/e2e-linux.sh passes): the "linux-package" job in
-.github/workflows/winplayer-rust.yml then starts by itself.

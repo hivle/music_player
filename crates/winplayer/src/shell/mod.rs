@@ -35,6 +35,8 @@ use crate::app::Command;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod desktop;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod diag;
 #[cfg(windows)]
 pub mod dialogs;
 pub mod front;

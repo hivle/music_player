@@ -1321,3 +1321,21 @@ fn parsers_fuzz_never_panic() {
         }
     }
 }
+
+#[test]
+#[cfg(not(windows))]
+fn windows_share_survives_a_save_elsewhere() {
+    let dir = TempDir::new("share");
+    let file = paths::join(dir.path(), "a.m3u8");
+    let song = r"\\server\share\Amber Road.flac";
+    std::fs::write(&file, format!("#EXTM3U\r\n{song}\r\n")).unwrap();
+    for relative in [true, false] {
+        let list = load_playlist_file(&file).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].path, song);
+        let tracks: Vec<TrackInfo> = list.iter().map(PlaylistEntry::to_track).collect();
+        save_m3u8(&file, &tracks, relative).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.lines().any(|l| l == song), "{text}");
+    }
+}

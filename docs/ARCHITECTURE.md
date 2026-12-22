@@ -51,10 +51,13 @@ New with the Rust app (no C++ counterpart), all in `crates/winplayer`:
 |---|---|---|
 | `app::notices` | tray notifications (a track started while no window is on screen; the one-time "still playing" hint) and the update reminder's schedule and state | `app/tests_notices.rs` (Linux) |
 | `shell::tray` (notifications), `shell::wheel` | `Shell_NotifyIcon` `NIF_INFO` on the tray icon; a `WH_MOUSE_LL` hook that exists only while the pointer is over the icon and turns the wheel into volume steps | in `shell/wheel.rs`, `app/win.rs` (Wine) |
-| `shell::front` | which window is in front and whether it is full screen: pure decisions (`classify`, `must_yield`, `AutoMini`) and, on Windows, `Watch` (`SetWinEventHook`, out of context; hooked only while "Always on top" or "Mini mode when I click away" needs it; no polling). Off Windows `Watch` never reports | `shell/front_tests.rs` (Linux) |
+| `shell::front` | which window is in front and whether it is full screen: pure decisions (`classify`, `must_yield`, `AutoMini`) and, on Windows, `Watch` (`SetWinEventHook`, out of context; hooked only while "Always on top" or "Mini mode when I click away" needs it; no polling). On X11 `Watch` hears of `_NET_ACTIVE_WINDOW` and `_NET_WM_STATE_FULLSCREEN` through `wp_ui::window::watch_front` (a thread asleep on the display connection); every full-screen window counts as borderless. `on_top_support` says which on-top options the window manager can carry out: the menu hides the others | `shell/front_tests.rs` (Linux) |
 | `app::unix` | the Linux host (`Sink`), the counterpart of `app::win`: wake-ups through `wp_ui::window::post`, timers on a thread that sleeps until one is due, D-Bus events, forwarded files, signals. File dialogs are asynchronous; questions go to the UI as a `Confirm` (`Sink::set_ui`) | `app/unix_tests.rs` (Linux); `examples/controller-smoke.rs` |
-| `shell::instance_unix`, `shell::signals` | single instance through a locked file and a Unix socket in `$XDG_RUNTIME_DIR`; SIGTERM / SIGINT / SIGHUP save and quit | in `shell/instance_unix.rs`, `app/unix_tests.rs` |
+| `ui::input` | the search box and the name prompt: the native EDIT on Windows, `wp_ui::textfield::TextField` elsewhere, with the same events | `wp-ui/src/textfield_tests.rs` |
+| `ui::popup` (`Message`, tray menu) | questions, messages and the tray menu drawn in the app's style, where there is no native one (`Screens::message`, `Screens::tray_menu`; Linux) | — |
+| `shell::instance_unix`, `shell::signals` | single instance through a locked file and a Unix socket in `$XDG_RUNTIME_DIR`; SIGTERM / SIGINT / SIGHUP save and quit; when the display server goes away Xlib ends the process, and `Sink::save_on_exit` saves then | in `shell/instance_unix.rs`, `app/unix_tests.rs` |
 | `app::unix` again, `shell::macos` | the same host on macOS, over AppKit: menu-bar item, menu bar, notifications, media keys, file panels. What it shares with Linux (events, dialog requests, what is told about the player) is `shell::desktop`. Files opened from the Finder, the Dock icon and logging out arrive through `wp_ui::window::mac` | type-checked on Linux (`scripts/test.sh --mac`); `scripts/e2e-macos.sh` on a Mac |
+| `shell::diag` | what the app says about itself in the file `WP_LOG` names, off Windows: the steps of the start with their times, the App's events, what the desktop asked for, panics, every Objective-C exception as it is thrown, and `wp_ui::window::describe` after 0, 1, 5 and 15 s. Nothing is set up without it | — |
 | `update` | the update reminder's portable part (version file, numeric version compare, once-a-day rule, `Fetcher` trait) and the WinHTTP download (Windows). Inert unless `WP_UPDATE_URL` is set at build time | in `update.rs` (Linux) |
 
 The app makes no network request except that optional update check, and
@@ -144,7 +147,7 @@ formats for everything the user created, so switching the exe keeps it all.
 | data | location and format |
 |---|---|
 | data directory | `%APPDATA%\WinPlayer` on Windows; `$XDG_CONFIG_HOME/winplayer` or `~/.config/winplayer` on Linux; `~/Library/Application Support/WinPlayer` on macOS; the `WP_DATA_DIR` environment variable overrides all three |
-| settings | `settings.ini`: UTF-8 `key=value` lines, keys sorted on save, `#` comments, values escape `\\`, `\n`, `\r`; same key names as the C++ app |
+| settings | `settings.ini`: UTF-8 `key=value` lines, keys sorted on save, `#` comments, values escape `\\`, `\n`, `\r`; same key names as the C++ app. Off Windows a `|` in a music folder's own name is doubled in `library.folders` |
 | playlists | `playlists/<id>.m3u8` (+ settings keys `playlists.order`, `playlists.name.<id>`): M3U8 with `#EXTINF`, `#EXTALB`, `#WP-CUE` |
 | history | `history.m3u8`, most recent first, absolute paths |
 | session | `queue.m3u8` + `session.*` settings keys |
@@ -171,6 +174,8 @@ formats for everything the user created, so switching the exe keeps it all.
   * `scripts/test.sh --mac` — also clippy for both kinds of Mac; works on Linux.
   * `scripts/e2e-wine.sh`, `scripts/e2e-linux.sh`, `scripts/e2e-macos.sh` — the whole app: play a file
     from the command line, hand over to a running instance, close, resume.
+  * `scripts/report-macos.sh` — not a test: finds out what goes wrong with the
+    app on a Mac nobody sits at (the CI's).
   * `scripts/test-dbus.sh` — the Linux desktop integration on a private bus.
   * When several people build at once, use a private
     `CARGO_TARGET_DIR` to avoid waiting on the build lock.
@@ -198,15 +203,16 @@ result still holds one, or the repository's address.
 silicon and Intel (macOS 11 or newer) with a README that explains the first
 start, because the app is signed ad hoc only. The parts are in
 `packaging/macos/`; its icon and the menu-bar picture are rendered by
-`icons/render.sh`. `packaging/macos/NOT-READY` keeps the CI job (`macos-app`)
-off; that job builds the app, runs the tests and `scripts/e2e-macos.sh`, and
-keeps the zip and pictures of the app as artifacts of the run. It publishes
-nothing and may fail.
+`icons/render.sh`. The CI
+jobs `macos-tests` and `macos-app` (off while a file
+`packaging/macos/NOT-READY` exists) run the unit tests, build the app, run
+`scripts/e2e-macos.sh`, and start the app in every way with
+`scripts/report-macos.sh`, which keeps pictures, window lists, logs, samples
+and crash reports as the artifact `macos-report`. They publish nothing and may
+fail. A run started by hand on a branch publishes nothing at all.
 
-`packaging/linux/NOT-READY` keeps the CI from building and publishing the
-Linux package. Delete it once `crates/winplayer` opens a real window on Linux
-and `scripts/e2e-linux.sh` passes; nothing else has to change. That test
-expects the window to set `_NET_WM_PID` and accept `WM_DELETE_WINDOW` (winit
+The CI builds and publishes the Linux package too (a file
+`packaging/linux/NOT-READY` would stop it). `scripts/e2e-linux.sh` expects the window to set `_NET_WM_PID` and accept `WM_DELETE_WINDOW` (winit
 does both), and the menu entry expects the window class `winplayer`.
 
 ## Targets

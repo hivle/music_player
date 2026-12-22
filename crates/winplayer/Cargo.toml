@@ -72,6 +72,7 @@ objc2-foundation = { workspace = true, features = [
     "NSDate",
     "NSDictionary",
     "NSError",
+    "NSException",
     "NSGeometry",
     "NSLocale",
     "NSOperation",

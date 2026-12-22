@@ -1069,6 +1069,10 @@ impl FieldEvent {
 /// Half a caret blink: on this long, then off this long (the Windows
 /// default caret blink time).
 const BLINK_S: f32 = 0.53;
+/// After so many halves without a key or click (about 10 s) the caret
+/// stays on and the timer stops, as in GTK: a player left with the
+/// keyboard in its search box must not wake for it. An even number.
+const BLINK_HALVES: u8 = 20;
 
 /// Two clicks this close in time and place continue a multi-click.
 const MULTI_CLICK: Duration = Duration::from_millis(500);
@@ -1124,8 +1128,10 @@ pub struct TextField {
     blink: f32,
     caret_on: bool,
     /// The blink has run since the field was last seen without the
-    /// focus (until then the caret is on).
+    /// focus, or since the last edit or click (until then the caret is on).
     blink_focus: Cell<bool>,
+    /// Halves since then.
+    halves: u8,
     drag: Drag,
     last_double: Option<(Instant, f32, f32)>,
     /// Something other than the caret's blink changed since
@@ -1151,6 +1157,7 @@ impl TextField {
             blink: 0.0,
             caret_on: true,
             blink_focus: Cell::new(false),
+            halves: 0,
             drag: Drag::None,
             last_double: None,
             repaint_all: true,
@@ -1181,8 +1188,16 @@ impl TextField {
     fn changed(&mut self) {
         self.geo_stale.set(true);
         self.repaint_all = true;
+        self.restart_blink();
+    }
+
+    /// The caret is on now and for at least one half from here: the tick
+    /// that is under way only starts the count.
+    fn restart_blink(&mut self) {
         self.blink = 0.0;
         self.caret_on = true;
+        self.blink_focus.set(false);
+        self.halves = 0;
     }
 
     /// Replaces the text from the host's side: no event, caret at the
@@ -1445,7 +1460,6 @@ impl TextField {
     /// is dropped and [`FieldEvent::Blur`] is sent.
     pub fn focus_changed(&mut self, cx: &mut Cx, focused: bool) {
         self.changed();
-        self.blink_focus.set(false);
         self.drag = Drag::None;
         if !focused {
             self.state.clear_preedit();
@@ -1589,11 +1603,10 @@ impl Widget for TextField {
         }
         self.after(cx, false, before);
         // A click always restarts the blink, even where the caret was.
-        self.blink = 0.0;
         if !self.caret_on {
-            self.caret_on = true;
             cx.invalidate();
         }
+        self.restart_blink();
     }
 
     fn mouse_move(&mut self, cx: &mut Cx, x: f32, _y: f32) {
@@ -1708,14 +1721,14 @@ impl Widget for TextField {
 
     fn wants_tick(&self) -> bool {
         // Only a visible caret needs a timer: none while the field is
-        // unfocused, disabled or shows a selection.
-        self.caret_shown()
+        // unfocused, disabled or shows a selection, and none for one that
+        // has blinked long enough.
+        self.caret_shown() && self.halves < BLINK_HALVES
     }
 
     fn tick_ms(&self) -> u32 {
-        // The caret changes twice a second; a sixth of that is as close
-        // as the eye asks for, after a key press restarts the blink.
-        90
+        // One wake-up a flip.
+        (BLINK_S * 1000.0) as u32
     }
 
     fn tick(&mut self, cx: &mut Cx, dt: f32) {
@@ -1732,8 +1745,10 @@ impl Widget for TextField {
             return;
         }
         self.blink += dt.max(0.0);
-        if self.blink >= BLINK_S {
-            self.blink %= BLINK_S;
+        // (A timer may come a little early.)
+        if self.blink >= BLINK_S * 0.9 {
+            self.blink = 0.0;
+            self.halves += 1;
             self.caret_on = !self.caret_on;
             cx.invalidate();
         }
