@@ -162,6 +162,21 @@ pub struct Notice {
     pub text: String,
 }
 
+/// What "keep playing in the background" does with the window on this
+/// desktop, and so how the user gets it back. Everything that depends on it
+/// (the close button, its question, the option and their wording) asks
+/// [`Host::background`] when it needs to know: a tray may come and go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Background {
+    /// The window hides; the tray icon brings it back.
+    Tray,
+    /// The window is minimised; the dock or window list brings it back.
+    Minimise,
+    /// The window hides; the Dock icon and the menu-bar icon bring it back
+    /// (macOS).
+    Dock,
+}
+
 /// UI-thread services. The controller calls these only on the UI thread.
 pub trait Host {
     /// A waker for worker threads (cloned into engine / scanner callbacks).
@@ -180,10 +195,10 @@ pub trait Host {
     ) {
         let _ = (track, state);
     }
-    /// The notification-area icon exists (close-to-tray can hide the
-    /// window).
-    fn has_tray(&self) -> bool {
-        false
+    /// How the window can go and the music stay, now. `None`: not at all
+    /// (there would be no way back), so closing exits.
+    fn background(&self) -> Option<Background> {
+        None
     }
     /// No window of the app is on screen: the main and the mini window are
     /// hidden (in the tray) or minimised. Only then are tray notifications

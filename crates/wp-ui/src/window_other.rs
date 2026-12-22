@@ -92,6 +92,8 @@ pub(super) fn activate(w: &WinitWindow) {
 
 pub(super) fn watch_presses(_on: bool) {}
 
+pub(super) fn watch_keys(_on: bool) {}
+
 pub(super) fn focused() -> Option<u64> {
     None
 }
@@ -137,4 +139,8 @@ pub(super) fn place_below(_w: &WinitWindow, _above: u64) {}
 
 pub(super) fn on_top_support() -> (bool, bool) {
     (true, false)
+}
+
+pub(super) fn can_minimize() -> bool {
+    true
 }

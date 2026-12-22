@@ -1156,7 +1156,7 @@ mod tests {
                 }
                 Ok(EngineEvent::PlaybackFinished) => break,
                 Ok(EngineEvent::TrackFailed { message, .. }) => panic!("track failed: {message}"),
-                Ok(EngineEvent::DeviceError { message }) => panic!("device error: {message}"),
+                Ok(EngineEvent::DeviceError { message, .. }) => panic!("device error: {message}"),
                 Ok(_) => {}
                 Err(_) => panic!("no event for 5 s"),
             }

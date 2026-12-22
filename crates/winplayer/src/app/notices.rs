@@ -10,7 +10,8 @@
 //!   still playing a second later is announced. Setting `tray.notify`
 //!   (default on);
 //! * once ever (`tray.hint_shown`), when the window is first closed to the
-//!   tray: that WinPlayer is still there;
+//!   tray: that WinPlayer is still there (a minimised window is in the
+//!   window list, and needs no such hint);
 //! * once per new version, when the update check finds one.
 //!
 //! **The update reminder** exists only when the App was built with an

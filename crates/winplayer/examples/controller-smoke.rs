@@ -272,9 +272,9 @@ mod smoke {
         }
         sink.init_shell(HWND::default(), true);
         println!(
-            "smtc active: {}, tray: {}",
+            "smtc active: {}, closing: {:?}",
             sink.smtc_active(),
-            sink.host().has_tray()
+            sink.host().background()
         );
         {
             let mut a = app.borrow_mut();

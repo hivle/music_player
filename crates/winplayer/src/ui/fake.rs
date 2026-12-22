@@ -386,6 +386,7 @@ impl FakeModel {
                 shuffle: false,
                 repeat: Repeat::All,
                 can_play: true,
+                no_sound: false,
             },
             playing: Some((0, 1)),
             queue: chill,
@@ -395,7 +396,7 @@ impl FakeModel {
             history,
             lyrics: None,
             settings: SettingsState {
-                tray: true,
+                background: Some(Background::Tray),
                 folders: vec![MUSIC.into()],
                 scanning: false,
                 close_to_tray: false,
@@ -443,6 +444,7 @@ impl FakeModel {
             volume: 0.7,
             repeat: Repeat::Off,
             can_play: false,
+            no_sound: false,
             ..Player::default()
         };
         m
@@ -457,7 +459,6 @@ impl FakeModel {
         }
     }
 
-    /// Removes the lyrics of the song playing (the no-lyrics state).
     /// A build with the update check, and a newer version found: the
     /// main window shows the update banner and Options its toggle.
     pub fn with_update(mut self, version: &str) -> FakeModel {
@@ -470,6 +471,21 @@ impl FakeModel {
         self
     }
 
+    /// What closing the window can do on this pretend desktop.
+    pub fn with_background(mut self, b: Option<Background>) -> FakeModel {
+        self.settings.background = b;
+        self.settings.ask_close = b.is_some();
+        self
+    }
+
+    /// Playing was tried and there is no sound device.
+    pub fn without_sound(mut self) -> FakeModel {
+        self.player.no_sound = true;
+        self.player.state = PlayState::Paused;
+        self
+    }
+
+    /// Removes the lyrics of the song playing (the no-lyrics state).
     pub fn without_lyrics(mut self) -> FakeModel {
         self.lyrics = None;
         self
@@ -1115,9 +1131,9 @@ impl ViewModel for FakeModel {
                 self.settings.close_to_tray = on;
                 self.settings.ask_close = false;
             }
-            Command::CloseAnswer { tray, remember } => {
+            Command::CloseAnswer { keep, remember } => {
                 if remember {
-                    self.apply(Command::SetCloseToTray(tray));
+                    self.apply(Command::SetCloseToTray(keep));
                 }
             }
             Command::SetOnTop(on) => {

@@ -15,11 +15,12 @@ use wp_ui::skin::{self, CapKind};
 use wp_ui::theme::{Font, C, G};
 use wp_ui::widgets::*;
 use wp_ui::window::{
-    Cx, Event, EventKind, Handler, Hit, Key, MouseButton, Ui, Widget, WidgetBase, WidgetId, WinId,
+    CloseBy, Cx, Event, EventKind, Handler, Hit, Key, MouseButton, Ui, Widget, WidgetBase,
+    WidgetId, WinId,
 };
 
 use super::draw::{self, Frame};
-use super::main_window::c;
+use super::main_window::{c, close_tooltip};
 use super::model::*;
 use super::popup::{Anchor, Kind, PopupReq};
 use super::screens::{Do, Owner, Shared, Snap};
@@ -209,12 +210,24 @@ impl MiniWin {
         let p = &s.player;
         if let Some(id) = ids.lcd {
             let (title, artist) = match &s.now {
+                Some(n) if p.no_sound => (
+                    tr("No sound device", "没有声音设备").into(),
+                    n.title.clone(),
+                ),
                 Some(n) => (n.title.clone(), n.artist.clone()),
                 None => (tr("Nothing playing", "没有在播放").into(), String::new()),
             };
             ui.update::<MiniLcd, _>(id, |l| {
                 l.title = title;
                 l.artist = artist;
+            });
+        }
+        if let Some(id) = ids.caption {
+            let tip = close_tooltip(&s.settings);
+            ui.update::<CaptionBar, _>(id, |cb| {
+                if let Some(it) = cb.items.last_mut().filter(|it| it.tooltip != tip) {
+                    it.tooltip = tip.into();
+                }
             });
         }
         self.secs = -1;
@@ -412,13 +425,11 @@ impl Handler for MiniWin {
         self.schedule(ui, &p, loaded);
     }
 
-    fn close(&mut self, _ui: &mut Ui) -> bool {
-        self.sh.cmd(Command::Close);
+    fn close(&mut self, _ui: &mut Ui, by: CloseBy) -> bool {
+        self.sh.send(Do::closing(by, Owner::Mini));
         false
     }
 
-    // (The Windows app gives the focused widget the key first.)
-    #[cfg(not(windows))]
     fn key_first(&mut self, _ui: &mut Ui, k: Key) -> bool {
         self.sh.popup_open().is_some() && self.sh.popup_key(k)
     }

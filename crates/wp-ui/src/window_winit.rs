@@ -77,7 +77,7 @@ use crate::theme::{self, HighContrast, Mode, Theme, C, G};
 use crate::ui::HitArea;
 
 pub use crate::ui::{
-    trace, Handler, Hit, Modifiers, MouseButton, MouseEvent, PxRect, Resize, Ui, WinId,
+    trace, CloseBy, Handler, Hit, Modifiers, MouseButton, MouseEvent, PxRect, Resize, Ui, WinId,
     WindowOptions, USER_TIMER_BASE,
 };
 pub use crate::widget::{Cx, Event, EventKind, Key, TipPlace, Widget, WidgetBase, WidgetId};
@@ -210,6 +210,11 @@ impl PlatformWin {
             s.want_focus.set(activate);
             s.pending_shown.set(true);
             watch_presses();
+            // A menu that none of our windows can pass the keys on to (the
+            // tray icon's) takes them itself while it is open.
+            if is_open_menu(s) && !windows().iter().any(|w| is_active(w)) {
+                native::watch_keys(true);
+            }
             flush_pending(s);
         });
     }
@@ -248,7 +253,7 @@ impl PlatformWin {
         let id = self.0;
         defer(move || {
             if let Some(s) = find(id) {
-                close(&s);
+                close(&s, CloseBy::Program);
             }
         });
     }
@@ -701,6 +706,13 @@ pub fn same_monitor(w: WinId, other: WinId) -> bool {
 /// whether it can do so over a full-screen window.
 pub fn on_top_support() -> (bool, bool) {
     native::on_top_support()
+}
+
+/// Whether windows can be minimised here and brought back: not without a
+/// window manager, nor with one that knows no such thing (a tiling one).
+/// Asks the window manager; cheap, but not free.
+pub fn can_minimize() -> bool {
+    native::can_minimize()
 }
 
 // ---------------------------------------------------------------------------
@@ -1439,7 +1451,32 @@ fn is_open_menu(s: &Shared) -> bool {
 /// focus, so nothing would say so: while a menu is open, presses anywhere
 /// on the screen are watched ([`pressed_at`]).
 fn watch_presses() {
-    native::watch_presses(windows().iter().any(|s| is_open_menu(s)));
+    let any = windows().iter().any(|s| is_open_menu(s));
+    native::watch_presses(any);
+    if !any {
+        native::watch_keys(false);
+    }
+}
+
+/// A key went down while a menu has the keyboard for itself: its owner
+/// passes it on, as it does when it is active.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn menu_key(vk: u16, m: Modifiers) {
+    let owner = windows()
+        .iter()
+        .rfind(|s| is_open_menu(s))
+        .and_then(|s| find(s.opts.owner?.raw()));
+    let Some(s) = owner else { return };
+    let k = Key {
+        vk,
+        ctrl: m.ctrl,
+        shift: m.shift,
+        alt: m.alt,
+        repeat: false,
+    };
+    dispatch(&s, |ui, h| {
+        h.key_first(ui, k);
+    });
 }
 
 /// A button went down at this screen point while a menu was open. Outside
@@ -1521,9 +1558,9 @@ fn flush_pending(s: &Rc<Shared>) {
 }
 
 /// The user or the app asked the window to close.
-fn close(s: &Rc<Shared>) {
+fn close(s: &Rc<Shared>, by: CloseBy) {
     let mut yes = false;
-    dispatch(s, |ui, h| yes = h.close(ui));
+    dispatch(s, |ui, h| yes = h.close(ui, by));
     if yes {
         destroy(s);
     }
@@ -2059,7 +2096,9 @@ fn on_event(s: &Rc<Shared>, e: WindowEvent) {
             flush_pending(s);
         }
         WindowEvent::ThemeChanged(t) => set_system_dark(t == winit::window::Theme::Dark),
-        WindowEvent::CloseRequested => close(s),
+        // (X11 does not say whether it was Alt+F4, the title bar or the
+        // taskbar, nor does it need to: they are all the user.)
+        WindowEvent::CloseRequested => close(s, CloseBy::User),
         WindowEvent::Focused(on) => focused(s, on),
         WindowEvent::ModifiersChanged(m) => {
             let m = m.state();
@@ -2320,7 +2359,7 @@ fn key_pressed(s: &Rc<Shared>, k: Key, text: Option<&str>) {
         });
     } else if !used && m.alt && vk == VK_F1 + 3 {
         // Alt+F4: here only when no window manager takes it.
-        close(s);
+        close(s, CloseBy::User);
     }
     // Like WM_CHAR: after the key, to what had the focus when it went
     // down (Space on a button that opens a field types no space there).

@@ -6,10 +6,12 @@
 //                  [--pin] [--auto-mini]
 //                  [--theme light|dark|system] [--mode light|dark|system]
 //                  [--pos X,Y] [--width W] [--height H]
+//                  [--closing tray|minimise|dock|exit] [--no-sound]
 //                  [--live] [--zh] [--log FILE] [--update VERSION]
 //
 // --screen puts the window in the state the matching mockup screen shows
-// (selection, hover, open popup); --live lets the fake clock run; --update
+// (selection, hover, open popup); --closing says what closing the window
+// can do on this pretend desktop; --live lets the fake clock run; --update
 // shows the update banner for that version under the title bar (and the
 // Options toggle).
 // Commands the screens send are printed on stderr.
@@ -198,6 +200,15 @@ mod demo {
         };
         if let Some(v) = arg(&args, "--update") {
             fake = fake.with_update(&v);
+        }
+        match arg(&args, "--closing").as_deref() {
+            Some("minimise") => fake = fake.with_background(Some(Background::Minimise)),
+            Some("dock") => fake = fake.with_background(Some(Background::Dock)),
+            Some("exit") => fake = fake.with_background(None),
+            _ => {}
+        }
+        if args.iter().any(|a| a == "--no-sound") {
+            fake = fake.without_sound();
         }
         if args.iter().any(|a| a == "--plain-lyrics") {
             fake = fake.with_plain_lyrics();

@@ -54,7 +54,7 @@ use crate::theme::{self, HighContrast, Mode, Rgba, C, G};
 use crate::ui::HitArea;
 
 pub use crate::ui::{
-    trace, Handler, Hit, Modifiers, MouseButton, MouseEvent, PxRect, Resize, Ui, WinId,
+    trace, CloseBy, Handler, Hit, Modifiers, MouseButton, MouseEvent, PxRect, Resize, Ui, WinId,
     WindowOptions, USER_TIMER_BASE,
 };
 pub use crate::widget::{Cx, Event, EventKind, Key, TipPlace, Widget, WidgetBase, WidgetId};
@@ -1645,6 +1645,14 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     || (cmd == SC_SIZE && s.resize.get() == Resize::None)
                 {
                     LRESULT(0)
+                } else if cmd == SC_CLOSE && IsWindowEnabled(hwnd).as_bool() {
+                    // From Alt+F4, the system menu and the taskbar; a bare
+                    // WM_CLOSE comes from a program. (A window disabled by
+                    // a message box takes none of them.)
+                    if st.handler.close(&mut st.ui, CloseBy::User) {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    LRESULT(0)
                 } else {
                     DefWindowProcW(hwnd, msg, wp, lp)
                 }
@@ -1877,7 +1885,7 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 LRESULT(0)
             }
             WM_CLOSE => {
-                if st.handler.close(&mut st.ui) {
+                if st.handler.close(&mut st.ui, CloseBy::Program) {
                     let _ = DestroyWindow(hwnd);
                 }
                 LRESULT(0)

@@ -23,8 +23,8 @@ use wp_core::paths;
 use wp_core::track::TrackInfo;
 
 use crate::app::{
-    self, track_title, App, AppEvent, CloseAction, EnginePlayState, ListRef, PlaylistId,
-    QueueSource,
+    self, track_title, App, AppEvent, Background, CloseAction, EnginePlayState, ListRef,
+    PlaylistId, QueueSource,
 };
 use crate::covers::Cover;
 use crate::shell;
@@ -61,8 +61,9 @@ pub trait Shell {
     fn dialog(&self, d: Dialog);
     /// Opens Explorer with `path` selected.
     fn show_in_folder(&self, path: &str);
-    /// Close to the notification area: hide every window.
-    fn hide_window(&self);
+    /// The music goes on without the window: hide or minimise it, as
+    /// [`crate::ui::Screens::to_background`] does.
+    fn to_background(&self, how: Background);
     /// Opens an `https://` page in the default browser.
     fn open_url(&self, url: &str);
 }
@@ -916,6 +917,7 @@ impl ViewModel for Bridge {
                 shuffle: m.shuffle,
                 repeat: ui_repeat(m.repeat),
                 can_play: a.can_play(),
+                no_sound: a.no_sound(),
             }
         })
     }
@@ -998,7 +1000,7 @@ impl ViewModel for Bridge {
         self.read(|a| SettingsState {
             folders: a.folders().to_vec(),
             scanning: a.scan_status().scanning,
-            tray: a.has_tray(),
+            background: a.background(),
             close_to_tray: a.close_to_tray(),
             ask_close: a.close_action() == CloseAction::Ask,
             on_top: a.on_top(),
@@ -1202,12 +1204,12 @@ impl ViewModel for Bridge {
                 }
             }
             Command::SetCloseToTray(on) => self.call(|a| a.set_close_to_tray(on)),
-            Command::CloseAnswer { tray, remember } => {
+            Command::CloseAnswer { keep, remember } => {
                 let mut action = None;
-                self.call(|a| action = a.close_answered(tray, remember));
+                self.call(|a| action = a.close_answered(keep, remember));
                 match action {
-                    Some(CloseAction::Quit) => self.call(App::quit),
-                    Some(_) => self.shell.hide_window(),
+                    Some(CloseAction::Keep(to)) => self.shell.to_background(to),
+                    Some(_) => self.call(App::quit),
                     None => {}
                 }
             }
@@ -1232,10 +1234,12 @@ impl ViewModel for Bridge {
             Command::Close => {
                 let action = self.read_opt(App::close_action);
                 match action {
-                    Some(CloseAction::HideToTray) => {
-                        self.shell.hide_window();
-                        // The first time ever: say where the app went.
-                        self.call(App::note_closed_to_tray);
+                    Some(CloseAction::Keep(to)) => {
+                        self.shell.to_background(to);
+                        if to == Background::Tray {
+                            // The first time ever: say where the app went.
+                            self.call(App::note_closed_to_tray);
+                        }
                     }
                     _ => self.call(App::quit),
                 }
@@ -1259,6 +1263,7 @@ mod tests {
         events: Rc<RefCell<Vec<AppEvent>>>,
         folders: Rc<RefCell<Vec<String>>>,
         hidden: Rc<Cell<u32>>,
+        went: Rc<Cell<Option<Background>>>,
         urls: Rc<RefCell<Vec<String>>>,
     }
 
@@ -1281,7 +1286,8 @@ mod tests {
         fn show_in_folder(&self, path: &str) {
             self.folders.borrow_mut().push(path.to_owned());
         }
-        fn hide_window(&self) {
+        fn to_background(&self, how: Background) {
+            self.went.set(Some(how));
             self.hidden.set(self.hidden.get() + 1);
         }
         fn open_url(&self, url: &str) {
@@ -1305,6 +1311,7 @@ mod tests {
         dialogs: Dialogs,
         events: Rc<RefCell<Vec<AppEvent>>>,
         folders: Rc<RefCell<Vec<String>>>,
+        went: Rc<Cell<Option<Background>>>,
         hidden: Rc<Cell<u32>>,
         urls: Rc<RefCell<Vec<String>>>,
         host: Rc<crate::app::testutil::FakeHost>,
@@ -1348,6 +1355,7 @@ mod tests {
         let events = Rc::new(RefCell::new(Vec::new()));
         let folders = Rc::new(RefCell::new(Vec::new()));
         let hidden = Rc::new(Cell::new(0));
+        let went = Rc::new(Cell::new(None));
         let gen = Rc::new(Cell::new(0));
         let shell = TestShell {
             app: Rc::downgrade(&app),
@@ -1356,6 +1364,7 @@ mod tests {
             events: Rc::clone(&events),
             folders: Rc::clone(&folders),
             hidden: Rc::clone(&hidden),
+            went: Rc::clone(&went),
             urls: Rc::clone(&urls),
         };
         let mut b = Bridge::new(&app, Box::new(shell));
@@ -1367,6 +1376,7 @@ mod tests {
             events,
             folders,
             hidden,
+            went,
             urls,
             host,
             music: m,
@@ -3091,7 +3101,7 @@ mod tests {
         let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
         assert!(f.b.settings().ask_close);
         f.b.command(Command::CloseAnswer {
-            tray: true,
+            keep: true,
             remember: true,
         });
         assert_eq!(f.hidden.get(), 1);
@@ -3103,18 +3113,42 @@ mod tests {
         assert!(f.host.notices.borrow().is_empty());
         assert!(!f.app.borrow().is_quitting());
         f.b.command(Command::CloseAnswer {
-            tray: false,
+            keep: false,
             remember: false,
         });
         assert!(f.app.borrow().is_quitting());
 
-        // Closed in another way (Alt+F4, taskkill) without a choice: exits
-        // as ever, no question.
+        // Closed by a program (taskkill) without a choice: exits, no
+        // question.
         let tmp = TempDir::new("bridge_ask_other");
         let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
         f.b.command(Command::Close);
         assert!(f.app.borrow().is_quitting());
         assert_eq!(f.hidden.get(), 0);
+
+        // Without a tray the window is minimised, and no hint speaks of one.
+        let tmp = TempDir::new("bridge_ask_minimise");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        f.host.background.set(Some(Background::Minimise));
+        let s = f.b.settings();
+        assert!(s.ask_close && s.background == Some(Background::Minimise));
+        f.b.command(Command::CloseAnswer {
+            keep: true,
+            remember: true,
+        });
+        f.b.command(Command::Close);
+        assert_eq!((f.hidden.get(), f.went.get()), (2, s.background));
+        assert!(f.host.notices.borrow().is_empty());
+        // It appears: closing goes there, and says so once.
+        f.host.background.set(Some(Background::Tray));
+        f.b.command(Command::Close);
+        assert_eq!(f.went.get(), Some(Background::Tray));
+        assert_eq!(f.host.notices.borrow().len(), 1);
+        // Neither: exits, as it always did.
+        f.host.background.set(None);
+        assert!(!f.b.settings().ask_close);
+        f.b.command(Command::Close);
+        assert!(f.app.borrow().is_quitting());
     }
 
     #[test]

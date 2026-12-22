@@ -12,7 +12,7 @@ use wp_audio::engine::{EngineOptions, PlayState};
 use wp_core::paths;
 use wp_core::track::TrackInfo;
 
-use super::{App, AppConfig, AppEvent, Host, Notice, Timer, Wake, Waker};
+use super::{App, AppConfig, AppEvent, Background, Host, Notice, Timer, Wake, Waker};
 
 /// A fresh, empty directory for one test, removed when dropped.
 pub struct TempDir(pub String);
@@ -53,7 +53,8 @@ pub struct FakeHost {
     waker: Arc<ChannelWaker>,
     pub timers: RefCell<HashMap<Timer, u32>>,
     pub shown: RefCell<Vec<(Option<String>, PlayState)>>,
-    pub tray: bool,
+    /// What "keep playing in the background" does.
+    pub background: std::cell::Cell<Option<Background>>,
     /// No window is on screen (tray notifications are shown).
     pub hidden: std::cell::Cell<bool>,
     /// The tray notifications shown.
@@ -80,8 +81,8 @@ impl Host for FakeHost {
         }
     }
 
-    fn has_tray(&self) -> bool {
-        self.tray
+    fn background(&self) -> Option<Background> {
+        self.background.get()
     }
 
     fn ui_hidden(&self) -> bool {
@@ -182,7 +183,7 @@ impl Harness {
             waker: Arc::new(ChannelWaker(Mutex::new(tx))),
             timers: RefCell::new(HashMap::new()),
             shown: RefCell::new(Vec::new()),
-            tray: true,
+            background: std::cell::Cell::new(Some(Background::Tray)),
             hidden: std::cell::Cell::new(false),
             notices: RefCell::new(Vec::new()),
         });

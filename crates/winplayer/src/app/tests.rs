@@ -495,7 +495,7 @@ fn volume_and_settings() {
     assert!(h.take().contains(&AppEvent::ThemeChanged(ThemeMode::Dark)));
     assert_eq!(h.app.close_action(), CloseAction::Ask, "never chosen");
     h.app.set_close_to_tray(true);
-    assert_eq!(h.app.close_action(), CloseAction::HideToTray);
+    assert_eq!(h.app.close_action(), CloseAction::Keep(Background::Tray));
     h.app.set_resume_on_start(false);
     h.app.set_language(Language::Chinese);
     assert!(h.app.is_chinese());
@@ -823,7 +823,7 @@ fn the_close_button_asks_until_the_user_has_chosen() {
     assert_eq!(h.app.close_action(), CloseAction::Ask);
     assert_eq!(
         h.app.close_answered(true, false),
-        Some(CloseAction::HideToTray)
+        Some(CloseAction::Keep(Background::Tray))
     );
     assert!(!ini(&data).contains("close_to_tray"));
     assert_eq!(h.app.close_action(), CloseAction::Ask);
@@ -841,17 +841,76 @@ fn the_close_button_asks_until_the_user_has_chosen() {
     assert_eq!(h.app.close_action(), CloseAction::Quit, "after a restart");
     // The Options item still changes it.
     h.app.set_close_to_tray(true);
-    assert_eq!(h.app.close_action(), CloseAction::HideToTray);
+    assert_eq!(h.app.close_action(), CloseAction::Keep(Background::Tray));
 
     // "Keep in tray", remembered.
     let data = tmp.path("tray");
     let mut h = Harness::new(&data, None);
     assert_eq!(
         h.app.close_answered(true, true),
-        Some(CloseAction::HideToTray)
+        Some(CloseAction::Keep(Background::Tray))
     );
     assert!(ini(&data).contains("general.close_to_tray=1"));
-    assert_eq!(h.app.close_action(), CloseAction::HideToTray);
+    assert_eq!(h.app.close_action(), CloseAction::Keep(Background::Tray));
+}
+
+/// What closing does follows the desktop, the user's choice stays.
+#[test]
+fn closing_without_a_tray_minimises_or_exits() {
+    use Background::{Dock, Minimise, Tray};
+    let tmp = TempDir::new("app_close_background");
+    let mut h = Harness::new(&tmp.path("data"), None);
+    // Never chosen: asks wherever there is a choice.
+    for (there, action) in [
+        (Some(Minimise), CloseAction::Ask),
+        (Some(Dock), CloseAction::Ask),
+        (Some(Tray), CloseAction::Ask),
+        (None, CloseAction::Quit),
+    ] {
+        h.host.background.set(there);
+        assert_eq!(h.app.close_action(), action, "{there:?}");
+    }
+    // The way there went while the question was open: nothing happens.
+    assert_eq!(h.app.close_answered(true, false), None);
+    h.host.background.set(Some(Minimise));
+    let keep = Some(CloseAction::Keep(Minimise));
+    assert_eq!(h.app.close_answered(true, true), keep);
+    // The tray was not named: its hint is still due.
+    h.app.note_closed_to_tray();
+    assert_eq!(h.host.notices.borrow().len(), 1);
+
+    // Chosen once, it holds for every desktop and is never asked again.
+    for there in [Minimise, Dock, Tray] {
+        h.host.background.set(Some(there));
+        assert_eq!(h.app.close_action(), CloseAction::Keep(there));
+    }
+    h.host.background.set(None);
+    assert_eq!(h.app.close_action(), CloseAction::Quit);
+    h.app.set_close_to_tray(false);
+    h.host.background.set(Some(Minimise));
+    assert_eq!(h.app.close_action(), CloseAction::Quit);
+}
+
+/// Playing without a sound device says so until something plays.
+#[test]
+fn no_sound_device_is_remembered_until_it_plays() {
+    let tmp = TempDir::new("app_no_sound");
+    let song = tmp.path("One Note.wav");
+    write_wav(&song, 0.5, 8000);
+    let mut h = Harness::new(&tmp.path("data"), None);
+    let lost = |silent| EngineEvent::DeviceError {
+        message: "gone (simulated)".into(),
+        silent,
+    };
+    h.app.on_engine_event(lost(false));
+    assert!(!h.app.no_sound(), "it is being opened again");
+    h.app.on_engine_event(lost(true));
+    assert!(h.app.no_sound());
+    h.app.open_paths(&[song]);
+    h.pump_until("playing", |a, _| a.state() == PlayState::Playing);
+    assert!(!h.app.no_sound());
+    // And forgotten, so that a pause does not bring it back.
+    h.pump_until("forgotten", |a, _| !a.no_sound);
 }
 
 #[test]

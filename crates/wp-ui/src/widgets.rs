@@ -1698,6 +1698,8 @@ pub enum LyricLineMode {
     },
     /// While the Lyrics view is open: "Playing from <b>playlist</b> · n of N".
     From {
+        /// "Playing from ".
+        pre: String,
         /// Playlist name (bold).
         playlist: String,
         /// The rest, e.g. " · 2 of 13".
@@ -1705,6 +1707,8 @@ pub enum LyricLineMode {
     },
     /// No .lrc file for this song.
     NoLyrics(String),
+    /// Something is wrong with the sound: says so, not clickable.
+    NoSound(String),
     /// Nothing playing: hidden.
     Hidden,
 }
@@ -1757,7 +1761,7 @@ impl Widget for LyricLine {
         let r = self.base.rect;
         let clickable = !matches!(
             self.mode,
-            LyricLineMode::From { .. } | LyricLineMode::Hidden
+            LyricLineMode::From { .. } | LyricLineMode::NoSound(_) | LyricLineMode::Hidden
         );
         let bar_on = matches!(self.mode, LyricLineMode::Lyric { .. });
         if self.mode == LyricLineMode::Hidden {
@@ -1797,9 +1801,12 @@ impl Widget for LyricLine {
                     );
                 }
             }
-            LyricLineMode::From { playlist, rest } => {
+            LyricLineMode::From {
+                pre,
+                playlist,
+                rest,
+            } => {
                 let st = TextStyle::new(12.0).no_ellipsis();
-                let pre = "Playing from ";
                 let w1 = gfx::measure(pre, &st).0;
                 p.text_drop(
                     pre,
@@ -1825,12 +1832,16 @@ impl Widget for LyricLine {
                     drop,
                 );
             }
-            LyricLineMode::NoLyrics(msg) => {
+            LyricLineMode::NoLyrics(msg) | LyricLineMode::NoSound(msg) => {
+                let (icon, colour) = match &self.mode {
+                    LyricLineMode::NoSound(_) => (Icon::SpeakerMuted, t.c(C::Speaker)),
+                    _ => (Icon::LyricsDim, Rgba::WHITE),
+                };
                 icons::draw(
                     p,
-                    Icon::LyricsDim,
+                    icon,
                     Rect::xywh(text_l, r.cy() - 8.0, 16.0, 16.0),
-                    Rgba::WHITE,
+                    colour,
                 );
                 p.text_drop(
                     msg,
@@ -1848,7 +1859,7 @@ impl Widget for LyricLine {
     fn hit_test(&self, x: f32, y: f32) -> bool {
         !matches!(
             self.mode,
-            LyricLineMode::From { .. } | LyricLineMode::Hidden
+            LyricLineMode::From { .. } | LyricLineMode::NoSound(_) | LyricLineMode::Hidden
         ) && self.base.rect.contains(x, y)
     }
 

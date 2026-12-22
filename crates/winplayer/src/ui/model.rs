@@ -85,6 +85,8 @@ impl Tab {
     }
 }
 
+pub use crate::app::Background;
+
 /// UI language setting (`ui.language`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Language {
@@ -150,6 +152,8 @@ pub struct Player {
     /// Something can be played (queue or library not empty): enables the
     /// transport buttons.
     pub can_play: bool,
+    /// Playing was tried and there is no working sound device.
+    pub no_sound: bool,
 }
 
 /// The song loaded in the engine.
@@ -347,12 +351,13 @@ pub struct SettingsState {
     pub folders: Vec<String>,
     /// A library scan is running (Rescan is disabled).
     pub scanning: bool,
-    /// There is a tray icon now (a Linux desktop may have no tray).
-    pub tray: bool,
-    /// Close button minimises to the tray.
+    /// What the window does when it is closed and the music goes on
+    /// (`None`: it cannot, closing exits). A tray may come and go.
+    pub background: Option<Background>,
+    /// The close button keeps the music playing.
     pub close_to_tray: bool,
-    /// The user never said what the close button does, and there is a tray
-    /// icon: the title bar's × asks.
+    /// The user never said what the close button does, and there is a
+    /// choice: closing the window asks.
     pub ask_close: bool,
     /// The main window is pinned: always on top.
     pub on_top: bool,
@@ -518,13 +523,13 @@ pub enum Command {
     ThemeChanged(wp_ui::theme::Mode),
     /// UI language (the app saves it; it applies after a restart).
     SetLanguage(Language),
-    /// Close button minimises to the tray.
+    /// The close button keeps the music playing on / off.
     SetCloseToTray(bool),
-    /// The title bar's × asked "Keep playing in the tray, or exit?" and this
-    /// is the answer.
+    /// Closing the window asked "Keep playing in the background, or exit?"
+    /// and this is the answer.
     CloseAnswer {
-        /// Keep playing in the tray (else exit).
-        tray: bool,
+        /// Keep playing (else exit).
+        keep: bool,
         /// Save it as the close button's setting.
         remember: bool,
     },
@@ -548,8 +553,8 @@ pub enum Command {
     /// Minimise the main window (the screens already did; e.g. to hide the
     /// tray state).
     Minimized,
-    /// Close (the close button once it has nothing to ask, Alt+F4, the
-    /// taskbar, `taskkill`): tray or exit, as the settings say; exit if they
+    /// Close (the close button or Alt+F4 once there is nothing to ask;
+    /// `taskkill`): keep playing or exit, as the settings say; exit if they
     /// say nothing. The screens do not close anything themselves.
     Close,
     /// Exit the app (settings menu).

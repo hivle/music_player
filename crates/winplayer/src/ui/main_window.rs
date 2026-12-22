@@ -39,8 +39,8 @@ use wp_ui::skin::{self, CapKind};
 use wp_ui::theme::{self, Font, C, G};
 use wp_ui::widgets::*;
 use wp_ui::window::{
-    self, Cx, Event, EventKind, Handler, Hit, Key, MouseButton, Ui, Widget, WidgetBase, WidgetId,
-    WinId,
+    self, CloseBy, Cx, Event, EventKind, Handler, Hit, Key, MouseButton, Ui, Widget, WidgetBase,
+    WidgetId, WinId,
 };
 
 use crate::shell::front;
@@ -420,18 +420,46 @@ fn caption_kind(ui: &Ui, id: WidgetId, i: u32) -> CapKind {
 }
 
 fn skin_tooltip() -> String {
-    // The Windows app shows the English text in both languages.
-    if cfg!(windows) || !text::is_chinese() {
+    if !text::is_chinese() {
         return theme::skin_tooltip();
     }
     let dark = theme::current().is_dark();
     let name = |dark| if dark { "深色" } else { "浅色" };
     let follow = if theme::mode() == theme::Mode::FollowWindows {
-        "（跟随系统）"
+        if cfg!(windows) {
+            "（跟随 Windows）"
+        } else {
+            "（跟随系统）"
+        }
     } else {
         ""
     };
     format!("皮肤：{}{follow} · 点击：{}", name(dark), name(!dark))
+}
+
+/// The close button's tooltip: it says so when the music goes on.
+pub(super) fn close_tooltip(s: &SettingsState) -> &'static str {
+    text::closing::tooltip(s.background.filter(|_| s.close_to_tray))
+}
+
+/// What a list without rows says.
+fn empty_list_text(v: &ViewState) -> &'static str {
+    if !v.search.trim().is_empty() {
+        return tr("No matches", "没有匹配的结果");
+    }
+    match v.tab {
+        Tab::Playlist => tr("This playlist is empty", "这个歌单是空的"),
+        Tab::History => tr("Nothing played yet", "还没有播放过歌曲"),
+        Tab::Albums | Tab::Songs => tr("No songs here", "这里没有歌曲"),
+    }
+}
+
+/// What the player says when it has nothing to play on.
+fn no_sound_text() -> &'static str {
+    tr(
+        "Can't play: no working sound device",
+        "无法播放：没有可用的声音设备",
+    )
 }
 
 fn pin_tooltip(on: bool) -> &'static str {
@@ -466,11 +494,7 @@ fn summary_text(s: Summary) -> String {
             format!("{} · {}", text::songs(songs), text::duration(seconds))
         }
         Summary::Albums { albums, songs } => {
-            if text::is_chinese() {
-                format!("{} 张专辑 · {}", text::count(albums), text::songs(songs))
-            } else {
-                format!("{} albums · {}", text::count(albums), text::songs(songs))
-            }
+            format!("{} · {}", text::albums(albums), text::songs(songs))
         }
         Summary::Library { songs } => format!("{} · A–Z", text::songs(songs)),
         Summary::History { plays, days } if days <= 1 => {
@@ -661,7 +685,6 @@ impl MainWin {
 
         let mut list = List::new(self.sh.clone(), c(0.0, 246.0, 338.0, 368.0));
         list.scale = ui.scale();
-        list.empty_text = tr("No matches", "没有匹配的结果").into();
         ids.list = Some(ui.add(list));
         ids.lyrics = Some(ui.add(LyricsView::new(c(0.0, 224.0, 338.0, 390.0))));
 
@@ -750,15 +773,7 @@ impl MainWin {
             });
         }
         if let Some(id) = ids.caption {
-            // Close keeps playing in the tray when that option is on.
-            let tip = if s.settings.close_to_tray && (cfg!(windows) || s.settings.tray) {
-                tr(
-                    "Close to the tray (keeps playing)",
-                    "关闭到托盘（继续播放）",
-                )
-            } else {
-                tr("Close", "关闭")
-            };
+            let tip = close_tooltip(&s.settings);
             let pinned = s.settings.on_top;
             let pin_changed = old.as_ref().is_some_and(|o| o.settings.on_top != pinned);
             ui.update::<CaptionBar, _>(id, |cb| {
@@ -967,10 +982,12 @@ impl MainWin {
             let tab_changed = old
                 .as_ref()
                 .is_some_and(|o| o.view.tab != v.tab || o.view.album != v.album);
+            let empty_text = empty_list_text(v);
             let playlist_changed = old.as_ref().is_some_and(|o| o.view.playlist != v.playlist);
             let scale = ui.scale();
             ui.update::<List, _>(id, |l| {
                 l.scale = scale;
+                l.empty_text = empty_text.into();
                 l.set_data(list);
                 if tab_changed || playlist_changed {
                     l.set_scroll_pos(0.0);
@@ -1200,13 +1217,21 @@ impl MainWin {
                 u32::from(s.view.lyrics),
             ),
         };
+        // (Not a line's number: what is shown instead of the lyrics.)
+        let key = if s.player.no_sound {
+            (0, usize::MAX, 2)
+        } else {
+            key
+        };
         if self.lline_key == Some(key) {
             return;
         }
         self.lline_key = Some(key);
         let mode = match (&s.now, &s.lyrics) {
             (None, _) => LyricLineMode::Hidden,
+            _ if s.player.no_sound => LyricLineMode::NoSound(no_sound_text().into()),
             (Some(n), _) if s.view.lyrics => LyricLineMode::From {
+                pre: tr("Playing from ", "来自 ").into(),
                 playlist: n.from.clone(),
                 rest: if n.count > 0 {
                     if text::is_chinese() {
@@ -1254,7 +1279,10 @@ impl MainWin {
         };
         let changed = ui.get::<LyricLine>(id).is_some_and(|ll| ll.mode != mode);
         if changed {
-            let tip = !matches!(mode, LyricLineMode::From { .. } | LyricLineMode::Hidden);
+            let tip = !matches!(
+                mode,
+                LyricLineMode::From { .. } | LyricLineMode::NoSound(_) | LyricLineMode::Hidden
+            );
             ui.update::<LyricLine, _>(id, |ll| {
                 ll.mode = mode;
                 ll.base.tooltip = if tip {
@@ -1594,6 +1622,11 @@ impl InputOwner for MainWin {
         (&mut self.edit, InputKind::Search)
     }
 
+    #[cfg(windows)]
+    fn menu_key(&mut self, ui: &mut Ui, k: Key) -> bool {
+        self.key_first(ui, k)
+    }
+
     fn input_event(&mut self, ui: &mut Ui, e: InputEvent) {
         match e {
             InputEvent::Key(vk) => {
@@ -1910,13 +1943,11 @@ impl Handler for MainWin {
         }
     }
 
-    fn close(&mut self, _ui: &mut Ui) -> bool {
-        self.sh.cmd(Command::Close);
+    fn close(&mut self, _ui: &mut Ui, by: CloseBy) -> bool {
+        self.sh.send(Do::closing(by, Owner::Main));
         false
     }
 
-    // (The Windows app gives the focused widget the key first.)
-    #[cfg(not(windows))]
     fn key_first(&mut self, _ui: &mut Ui, k: Key) -> bool {
         self.sh.popup_open().is_some() && self.sh.popup_key(k)
     }
@@ -2010,4 +2041,43 @@ impl Handler for MainWin {
     }
 
     input::native_messages!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_and_empty_lists_in_words() {
+        let line = |albums, songs| summary_text(Summary::Albums { albums, songs });
+        assert_eq!(line(1, 1), "1 album · 1 song");
+        assert_eq!(line(12, 134), "12 albums · 134 songs");
+
+        let mut v = ViewState::default();
+        let mut said = |tab, search: &str| {
+            v.tab = tab;
+            v.search = search.into();
+            empty_list_text(&v)
+        };
+        assert_eq!(said(Tab::Playlist, ""), "This playlist is empty");
+        assert_eq!(said(Tab::History, ""), "Nothing played yet");
+        for tab in Tab::ALL {
+            assert_eq!(said(tab, "zzz"), "No matches");
+        }
+    }
+
+    #[test]
+    fn the_close_button_says_what_it_does() {
+        let mut s = SettingsState {
+            background: Some(Background::Minimise),
+            ..SettingsState::default()
+        };
+        assert_eq!(close_tooltip(&s), "Close");
+        s.close_to_tray = true;
+        assert_eq!(close_tooltip(&s), "Close: minimise (keeps playing)");
+        s.background = Some(Background::Tray);
+        assert_eq!(close_tooltip(&s), "Close to the tray (keeps playing)");
+        s.background = None;
+        assert_eq!(close_tooltip(&s), "Close");
+    }
 }

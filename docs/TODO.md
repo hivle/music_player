@@ -9,8 +9,7 @@ Released as a preview. Still open:
 - Try it on real desktops: GNOME, KDE and Xfce trays, Wayland (through
   XWayland), HiDPI, Chinese and Japanese input methods, real sound hardware.
 - `.wma`, `.opus` and `.ac3` do not play (Windows decodes them itself).
-- The search box has no right-click Cut / Copy / Paste menu; the drawn tray
-  menu does not close with Esc.
+- The search box has no right-click Cut / Copy / Paste menu.
 
 ## macOS version
 
@@ -76,22 +75,28 @@ missing = never chosen.
 
 ## Same close behaviour on every system
 
-Next, once the Linux screens and the macOS layer are merged. The music must
-be able to go on after the window is closed, whether or not there is a tray:
+Built for Windows and Linux. Closing the window asks once "Keep playing …, or
+exit?" and remembers the answer (`general.close_to_tray`; 1 = keep playing, on
+every system). What "keep playing" does is `Background` in
+`crates/winplayer/src/app/host.rs`; `Host::background` says which one works
+here and now, and the wording follows it (`ui::text::closing`):
 
-| System | Close button, "keep playing" | Way back |
+| System | `Background` | Way back |
 |---|---|---|
-| Windows, Linux with a tray | hides to the tray | tray icon |
-| Linux without a tray (GNOME without the extension) | minimises | dock or window list, starting WinPlayer again, the desktop's media controls |
-| macOS | hides the window | Dock icon, menu-bar icon |
+| Windows, Linux with a tray | `Tray`: hides | tray icon |
+| Linux without a tray (GNOME without the extension) | `Minimise` | dock or window list, starting WinPlayer again, the desktop's media controls |
+| Linux with neither (no window manager, a tiling one) | none: closing exits, nothing is asked | — |
+| macOS | `Dock`: hides | Dock icon, menu-bar icon |
 
-- Today Linux without a tray exits on close, without asking. It should ask
-  the same first-time question, worded without "tray" ("Keep playing in the
-  background, or exit?"), and the option should be shown there too.
-- If the tray disappears while the window is hidden, the window comes back.
-- Alt+F4 asks the same first-time question as the close button (today it
-  exits). Exit in the menus, shutdown and task managers never ask.
-  On macOS Cmd+W closes the window like the button, and Cmd+Q always quits.
+- Asked: ×, Alt+F4, the taskbar, the window manager (`CloseBy::User`).
+  Never asked: Exit in the menus, `taskkill`, shutdown, SIGTERM.
+- Still to do on macOS: return `Background::Dock` from the host's
+  `background`, bring the window back on a click on the Dock icon, let Cmd+W
+  close the window as its red button does (`CloseBy::User`), and Cmd+Q exit
+  without asking.
+- Still to check on real desktops: which window managers can minimise is
+  read from what they announce (`_NET_WM_ACTION_MINIMIZE`; driven only with
+  Openbox so far); the taskbar's Close on Windows 10 and 11.
 
 ## Ideas, only if asked for
 

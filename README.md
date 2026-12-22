@@ -28,7 +28,7 @@ Mini mode:
 - **Chinese, Japanese and Korean:** file names, tags and lyrics display correctly, including old GBK, Big5 and Shift-JIS encoded tags and files. The interface is in English or Simplified Chinese.
 - **Windows integration:** media keys and the Windows media flyout, tray icon, single instance (opening a file plays it in the running window), and drag and drop from Explorer.
 - **Tray:** while the window is hidden or minimised, a quiet notification names each song as it starts (Settings ▾ → Options → "Notify on track change" turns it off). Scrolling the mouse wheel over the tray icon changes the volume.
-- **Closing:** the first time you click ×, WinPlayer asks whether to keep playing in the tray or exit, and remembers the answer. Settings ▾ → Options → "Close button minimises to tray" changes it later.
+- **Closing:** the first time you close the window (× or Alt+F4), WinPlayer asks whether to keep playing in the tray or exit, and remembers the answer. Settings ▾ → Options → "Close button minimises to tray" changes it later. On a Linux desktop without a tray, "keep playing" minimises the window instead.
 - **Mini mode:** a small strip with cover, title and play controls that stays on top. With Options → "Mini mode when I click away", the window turns into the strip whenever you switch to another application; the strip's restore button (or its taskbar button) brings the full window back.
 - **Always on top:** the pin in the title bar, or Options → "Always on top". Pinned windows and the strip make way for full-screen games and videos and come back afterwards. "Stay over borderless full screen" keeps them above full-screen *windows* (not above exclusive full-screen games).
 - **Resume:** reopens with your library, queue and position where you left off.
@@ -47,7 +47,7 @@ Windows may show a "Windows protected your PC" warning because the file is not s
 
 The same releases carry `winplayer-<version>-linux-x86_64.tar.gz`, for 64-bit Ubuntu 22.04 or newer and similar systems. Unpack it, then run `./winplayer`, or `./install.sh` to add it to your menu (no root needed; `./uninstall.sh` removes it). There is also an AppImage: make it executable and run it.
 
-It looks and works like the Windows version. `.wma`, `.opus` and `.ac3` files do not play there, and a plain GNOME desktop needs the AppIndicator extension for the tray icon. It has been tested on a virtual display, not yet on real desktops.
+It looks and works like the Windows version. `.wma`, `.opus` and `.ac3` files do not play there, and a plain GNOME desktop needs the AppIndicator extension for the tray icon (without it, closing the window can minimise it and keep playing). It has been tested on a virtual display, not yet on real desktops.
 
 ![WinPlayer on Linux](docs/screenshots/linux.png)
 

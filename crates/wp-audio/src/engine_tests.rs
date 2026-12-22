@@ -1737,7 +1737,10 @@ fn device_lost_reports_error_and_continues_on_the_new_device() {
     ctl.lose.store(true, Ordering::SeqCst);
     assert!(h.wait_until(Duration::from_secs(2), |h| h.device_errors() == 1));
     let msg = h.events().into_iter().find_map(|e| match e {
-        EngineEvent::DeviceError { message } => Some(message),
+        EngineEvent::DeviceError { message, silent } => {
+            assert!(!silent, "it is opened again");
+            Some(message)
+        }
         _ => None,
     });
     assert_eq!(msg.as_deref(), Some("device unplugged (simulated)"));
@@ -1989,6 +1992,8 @@ fn missing_device_reports_device_error_and_pauses_until_it_returns() {
     assert!(h.wait_until(Duration::from_secs(2), |h| h.device_errors() == 1));
     assert!(h.wait_until(Duration::from_secs(1), |h| h.eng.state()
         == PlayState::Paused));
+    let silent = |e: &EngineEvent| matches!(e, EngineEvent::DeviceError { silent: true, .. });
+    assert_eq!(h.count(silent), 1);
     // The device comes back (at another rate): resume plays from the start.
     ctl.fail_open.store(false, Ordering::SeqCst);
     h.eng.resume();

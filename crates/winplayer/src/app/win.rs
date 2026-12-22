@@ -81,8 +81,8 @@ use wp_audio::engine::PlayState;
 use wp_core::track::TrackInfo;
 
 use super::{
-    App, AppEvent, Command, Host, Notice, Timer, Wake, Waker, WM_APP_OPEN, WM_APP_RETRY,
-    WM_APP_SMTC, WM_APP_TRAY, WM_APP_TRAY_WHEEL,
+    App, AppEvent, Background, Command, Host, Notice, Timer, Wake, Waker, WM_APP_OPEN,
+    WM_APP_RETRY, WM_APP_SMTC, WM_APP_TRAY, WM_APP_TRAY_WHEEL,
 };
 use crate::shell::{self, dialogs, media_keys, smtc::Smtc, tray::Tray};
 
@@ -181,8 +181,13 @@ impl Host for Inner {
         }
     }
 
-    fn has_tray(&self) -> bool {
-        self.tray.borrow().as_ref().is_some_and(Tray::is_added)
+    fn background(&self) -> Option<Background> {
+        if self.has_tray() {
+            Some(Background::Tray)
+        } else {
+            // (No notification area: Explorer is not running.)
+            Some(Background::Minimise)
+        }
     }
 
     fn ui_hidden(&self) -> bool {
@@ -206,6 +211,11 @@ impl Host for Inner {
 }
 
 impl Inner {
+    /// The notification-area icon exists.
+    fn has_tray(&self) -> bool {
+        self.tray.borrow().as_ref().is_some_and(Tray::is_added)
+    }
+
     fn app(&self) -> Option<Rc<RefCell<App>>> {
         self.app.borrow().upgrade()
     }
@@ -1347,7 +1357,13 @@ mod tests {
         assert!(!f.sink.host().ui_hidden());
         f.sink.with_app(|a| a.start(&[])).unwrap();
         f.sink.init_shell(HWND::default(), true);
-        let has_tray = f.sink.host().has_tray();
+        let has_tray = f.sink.inner.has_tray();
+        let to = if has_tray {
+            Background::Tray
+        } else {
+            Background::Minimise
+        };
+        assert_eq!(f.sink.host().background(), Some(to));
         assert_eq!(f.sink.host().ui_hidden(), has_tray);
         f.sink
             .with_app(|a| a.open_paths(&[wp_core::paths::join(&m, "Alpha/01 Dawn.wav")]))

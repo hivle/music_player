@@ -39,6 +39,13 @@ pub(super) trait InputOwner {
     fn input(&mut self) -> (&mut Option<Input>, InputKind);
     /// Something happened in the input.
     fn input_event(&mut self, ui: &mut Ui, e: InputEvent);
+    /// A key pressed in the search box, before the box gets it: an open menu
+    /// may want it. True if used. (Only the native control asks; elsewhere
+    /// the owner's `key_first` is asked for every key.)
+    #[cfg(windows)]
+    fn menu_key(&mut self, _ui: &mut Ui, _k: wp_ui::window::Key) -> bool {
+        false
+    }
 }
 
 /// Put this in the `impl Handler` of an [`InputOwner`]: on Windows it is
@@ -79,7 +86,7 @@ mod win {
     use wp_ui::edit::NativeEdit;
     use wp_ui::geom::Rect;
     use wp_ui::keys::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_TAB};
-    use wp_ui::window::{Event, Key, Ui};
+    use wp_ui::window::{modifiers, Event, Key, Ui};
 
     use super::{InputEvent, InputKind, InputOwner};
 
@@ -87,6 +94,9 @@ mod win {
     const EM_SETSEL: u32 = 0x00B1;
     const EN_CHANGE: usize = 0x0300;
     const EN_KILLFOCUS: usize = 0x0200;
+    /// Sent by the search box's subclass for a key (`wParam`): an answer
+    /// other than 0 means that an open menu used it.
+    const MENU_KEY: u32 = WM_APP + 0x43;
 
     impl InputKind {
         /// The EDIT's child id (its `WM_COMMAND` notifications carry it).
@@ -203,6 +213,17 @@ mod win {
             h.input_event(ui, InputEvent::Key(wp.0 as u16));
             return Some(LRESULT(0));
         }
+        if msg == MENU_KEY {
+            let m = modifiers();
+            let k = Key {
+                vk: wp.0 as u16,
+                ctrl: m.ctrl,
+                shift: m.shift,
+                alt: m.alt,
+                repeat: lp.0 & (1 << 30) != 0,
+            };
+            return Some(LRESULT(h.menu_key(ui, k) as isize));
+        }
         let input = slot.as_mut()?;
         match msg {
             WM_CTLCOLOREDIT => {
@@ -243,6 +264,14 @@ mod win {
         unsafe {
             if msg == WM_KEYDOWN {
                 let vk = wp.0 as u16;
+                if search {
+                    let used = GetParent(hwnd)
+                        .map(|p| SendMessageW(p, MENU_KEY, Some(wp), Some(lp)))
+                        .is_ok_and(|r| r.0 != 0);
+                    if used {
+                        return LRESULT(0);
+                    }
+                }
                 if vk == VK_ESCAPE || vk == VK_RETURN || (search && (vk == VK_DOWN || vk == VK_TAB))
                 {
                     if let Ok(parent) = GetParent(hwnd) {

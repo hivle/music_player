@@ -52,7 +52,7 @@ mod win {
     };
 
     use winplayer::app::win::Sink;
-    use winplayer::app::{App, AppConfig, AppEvent};
+    use winplayer::app::{App, AppConfig, AppEvent, Background};
     use winplayer::bridge::{Bridge, Dialog, Shell};
     use winplayer::shell;
     use winplayer::ui::model::ViewModel;
@@ -229,10 +229,10 @@ mod win {
             shell::dialogs::show_in_explorer(path);
         }
 
-        fn hide_window(&self) {
+        fn to_background(&self, how: Background) {
             let Some(c) = self.ctx.upgrade() else { return };
             if let Some(s) = c.screens() {
-                s.hide();
+                s.to_background(how);
             }
             c.update_visibility();
         }
@@ -488,7 +488,7 @@ mod linux {
         use std::rc::{Rc, Weak};
 
         use winplayer::app::unix::{ColorScheme, Confirm, ConfirmKind, Sink, UiRequest};
-        use winplayer::app::{App, AppEvent, Command};
+        use winplayer::app::{App, AppEvent, Background, Command};
         use winplayer::bridge::{Bridge, Dialog, Shell};
         use winplayer::shell;
         use winplayer::ui::model::ViewModel;
@@ -580,11 +580,11 @@ mod linux {
                 }
             }
 
-            fn hide_window(&self) {
+            fn to_background(&self, how: Background) {
                 if let Some(s) = self.ctx.upgrade().and_then(|c| c.screens()) {
-                    s.hide();
+                    s.to_background(how);
                 }
-                if let Some(s) = self.sink() {
+                if let (Background::Tray, Some(s)) = (how, self.sink()) {
                     s.note_hidden_to_tray();
                 }
             }

@@ -23,7 +23,8 @@ What it needs
 Optional
 --------
 * A tray that shows AppIndicator / StatusNotifierItem icons (KDE, Xfce,
-  Ubuntu; GNOME needs the AppIndicator extension).
+  Ubuntu; GNOME needs the AppIndicator extension). Without one, closing the
+  window can minimise it and keep playing.
 * xdg-desktop-portal, for the file dialogs.
 
 Settings, playlists and history are in ~/.config/winplayer.

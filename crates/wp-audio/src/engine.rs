@@ -312,6 +312,10 @@ pub enum EngineEvent {
     DeviceError {
         /// Why, for the user.
         message: String,
+        /// There is no output now: nothing can be heard until a later
+        /// `resume()` or `play()` opens one. (False: it was lost, and is
+        /// about to be opened again.)
+        silent: bool,
     },
 }
 
@@ -1656,7 +1660,10 @@ impl Worker {
         } else {
             why.to_owned()
         };
-        self.emit(EngineEvent::DeviceError { message });
+        self.emit(EngineEvent::DeviceError {
+            message,
+            silent: true,
+        });
     }
 
     /// Decode thread, device running: waits (bounded) until the callback
@@ -1701,7 +1708,10 @@ impl Worker {
             .take()
             .filter(|(e, _)| *e == epoch);
         let message = reason.map_or_else(|| DEVICE_LOST_MESSAGE.to_owned(), |(_, r)| r);
-        self.emit(EngineEvent::DeviceError { message });
+        self.emit(EngineEvent::DeviceError {
+            message,
+            silent: false,
+        });
         self.stop_device();
         self.close_output();
         self.reopen_output();

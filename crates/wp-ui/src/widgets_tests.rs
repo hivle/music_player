@@ -875,6 +875,7 @@ fn lyric_line_other_changes_repaint_everything_on_gfx() {
         LyricLineMode::Hidden,
         LyricLineMode::NoLyrics("No lyrics for this song".into()),
         LyricLineMode::From {
+            pre: "Playing from ".into(),
             playlist: "Invented list".into(),
             rest: " · 2 of 13".into(),
         },
@@ -904,6 +905,7 @@ fn lyric_line_hit_testing_follows_the_mode_on_gfx() {
     l.mode = LyricLineMode::NoLyrics("No lyrics".into());
     assert!(l.hit_test(100.0, 70.0));
     l.mode = LyricLineMode::From {
+        pre: "Playing from ".into(),
         playlist: "Invented".into(),
         rest: String::new(),
     };

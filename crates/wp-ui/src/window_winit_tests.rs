@@ -230,7 +230,8 @@ impl Handler for Rec {
             assert!(w.alive(), "destroyed once its handler returns");
         }
     }
-    fn close(&mut self, _ui: &mut Ui) -> bool {
+    fn close(&mut self, _ui: &mut Ui, by: CloseBy) -> bool {
+        assert_eq!(by, CloseBy::Program, "nobody is there");
         self.log.add("close");
         true
     }

@@ -90,6 +90,73 @@ pub fn songs(n: usize) -> String {
     }
 }
 
+/// "1 album" / "13 albums" / "13 张专辑".
+pub fn albums(n: usize) -> String {
+    if is_chinese() {
+        format!("{} 张专辑", count(n))
+    } else if n == 1 {
+        "1 album".to_string()
+    } else {
+        format!("{} albums", count(n))
+    }
+}
+
+/// How the app speaks of closing the window while the music goes on, which
+/// depends on where the window goes ([`Background`]).
+pub mod closing {
+    use super::tr;
+    use crate::app::Background;
+
+    /// What the first close asks.
+    pub fn question(to: Background) -> &'static str {
+        match to {
+            Background::Tray => tr(
+                "Keep playing in the tray, or exit?",
+                "在托盘中继续播放，还是退出？",
+            ),
+            Background::Minimise | Background::Dock => tr(
+                "Keep playing in the background, or exit?",
+                "在后台继续播放，还是退出？",
+            ),
+        }
+    }
+
+    /// The question's button for going on.
+    pub fn keep(to: Background) -> &'static str {
+        match to {
+            Background::Tray => tr("Keep in tray", "留在托盘"),
+            Background::Minimise | Background::Dock => tr("Keep playing", "继续播放"),
+        }
+    }
+
+    /// The entry of the Options menu.
+    pub fn option(to: Background) -> &'static str {
+        match to {
+            Background::Tray => tr("Close button minimises to tray", "关闭按钮最小化到托盘"),
+            Background::Minimise => tr("Close button minimises the window", "关闭按钮最小化窗口"),
+            Background::Dock => tr("Close button hides the window", "关闭按钮隐藏窗口"),
+        }
+    }
+
+    /// The close button's tooltip; `to` = the music goes on.
+    pub fn tooltip(to: Option<Background>) -> &'static str {
+        match to {
+            Some(Background::Tray) => tr(
+                "Close to the tray (keeps playing)",
+                "关闭到托盘（继续播放）",
+            ),
+            Some(Background::Minimise) => tr(
+                "Close: minimise (keeps playing)",
+                "关闭：最小化（继续播放）",
+            ),
+            Some(Background::Dock) => {
+                tr("Close the window (keeps playing)", "关闭窗口（继续播放）")
+            }
+            None => tr("Close", "关闭"),
+        }
+    }
+}
+
 /// A folder path short enough for a menu row: the drive, `…` and the last
 /// two folders (`D:\…\Music\Jazz`), so the end, which tells folders apart,
 /// stays visible. Paths of at most `max` characters are unchanged.
@@ -149,6 +216,8 @@ mod tests {
         assert_eq!(count(1234567), "1,234,567");
         assert_eq!(songs(1), "1 song");
         assert_eq!(songs(13), "13 songs");
+        assert_eq!(albums(1), "1 album");
+        assert_eq!(albums(1204), "1,204 albums");
         assert_eq!(tr("Play", "播放"), "Play");
     }
 }

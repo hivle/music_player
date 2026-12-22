@@ -22,8 +22,8 @@ use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ClipOrdering,
-    ConfigureWindowAux, ConnectionExt as _, EventMask, InputFocus, KeyButMask, MapState, PropMode,
-    Rectangle, StackMode, UnmapNotifyEvent, UNMAP_NOTIFY_EVENT,
+    ConfigureWindowAux, ConnectionExt as _, EventMask, GrabMode, InputFocus, KeyButMask, MapState,
+    PropMode, Rectangle, StackMode, UnmapNotifyEvent, UNMAP_NOTIFY_EVENT,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -31,7 +31,8 @@ use x11rb::wrapper::ConnectionExt as _;
 use x11rb::CURRENT_TIME;
 
 use super::{FrontKind, FrontWindow};
-use crate::ui::{HitArea, PxRect, WinId, WindowOptions};
+use crate::keys::{VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP};
+use crate::ui::{HitArea, Modifiers, PxRect, WinId, WindowOptions};
 
 x11rb::atom_manager! {
     /// The atoms used here.
@@ -46,6 +47,7 @@ x11rb::atom_manager! {
         _NET_RESTACK_WINDOW,
         _NET_SUPPORTED,
         _NET_SUPPORTING_WM_CHECK,
+        _NET_WM_ACTION_MINIMIZE,
         _NET_WM_MOVERESIZE,
         _NET_WM_NAME,
         _NET_WM_STATE,
@@ -130,6 +132,26 @@ impl X {
         check
             .first()
             .is_some_and(|&w| self.prop32(w, self.a._NET_SUPPORTING_WM_CHECK).first() == Some(&w))
+    }
+
+    /// Whether the window manager says it knows `what`.
+    fn supports(&self, what: Atom) -> bool {
+        self.prop32(self.root, self.a._NET_SUPPORTED)
+            .contains(&what)
+    }
+
+    /// The window manager's name, in lower case.
+    fn wm_name(&self) -> Option<String> {
+        let check = *self
+            .prop32(self.root, self.a._NET_SUPPORTING_WM_CHECK)
+            .first()?;
+        let name = self
+            .c
+            .get_property(false, check, self.a._NET_WM_NAME, self.a.UTF8_STRING, 0, 64)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map_or(Vec::new(), |r| r.value);
+        Some(String::from_utf8_lossy(&name).to_lowercase())
     }
 }
 
@@ -384,7 +406,8 @@ pub(super) fn drag(w: &WinitWindow, area: HitArea) -> bool {
 
 /// Hears of things that happen outside our windows, on a connection of its
 /// own: presses and releases of the mouse buttons anywhere, another window
-/// coming to the front or going full screen. A thread waits on it, started
+/// coming to the front or going full screen; and keys, for a menu that has
+/// the keyboard for itself. A thread waits on it, started
 /// with the first of them that is wanted. The server is told to send
 /// nothing that is not wanted now, so the thread sleeps.
 struct Listener {
@@ -404,6 +427,7 @@ struct Heard {
     press: bool,
     release: bool,
     front: bool,
+    keys: bool,
 }
 
 impl Listener {
@@ -451,6 +475,19 @@ impl Listener {
             self.properties(self.root, want.front)?;
             if !want.front {
                 self.follow(0);
+            }
+        }
+        if old.keys != want.keys {
+            if want.keys {
+                // As menus do: every key comes here and to nobody else.
+                // (Refused while somebody else does the same: no keys.)
+                let mode = GrabMode::ASYNC;
+                let grab = self
+                    .c
+                    .grab_keyboard(false, self.root, CURRENT_TIME, mode, mode);
+                grab.ok()?.reply().ok()?;
+            } else {
+                self.c.ungrab_keyboard(CURRENT_TIME).ok()?;
             }
         }
         self.c.flush().ok()
@@ -504,13 +541,46 @@ fn listen(c: &RustConnection, root: u32, [active, state]: [Atom; 2]) {
             Event::PropertyNotify(e) if e.atom == if e.window == root { active } else { state } => {
                 super::post(super::front_changed);
             }
+            // Comes only with the keyboard taken for a menu.
+            Event::KeyPress(e) => {
+                if let Some(vk) = menu_vk(c, e.detail) {
+                    let held = |k: KeyButMask| u16::from(e.state) & u16::from(k) != 0;
+                    let m = Modifiers {
+                        ctrl: held(KeyButMask::CONTROL),
+                        shift: held(KeyButMask::SHIFT),
+                        alt: held(KeyButMask::MOD1),
+                    };
+                    super::post(move || super::menu_key(vk, m));
+                }
+            }
             _ => {}
         }
     }
 }
 
+/// The key a menu may want with this code: Esc, Tab, Return or an arrow.
+fn menu_vk(c: &RustConnection, code: u8) -> Option<u16> {
+    let map = c.get_keyboard_mapping(code, 1).ok()?.reply().ok()?;
+    // (Unshifted; the keypad's keys are arrows without Num Lock.)
+    keysym_vk(*map.keysyms.first()?)
+}
+
+/// (`X11/keysymdef.h`.)
+fn keysym_vk(sym: u32) -> Option<u16> {
+    Some(match sym {
+        0xFF1B => VK_ESCAPE,
+        0xFF09 => VK_TAB,
+        0xFF0D | 0xFF8D => VK_RETURN,
+        0xFF51 | 0xFF96 => VK_LEFT,
+        0xFF52 | 0xFF97 => VK_UP,
+        0xFF53 | 0xFF98 => VK_RIGHT,
+        0xFF54 | 0xFF99 => VK_DOWN,
+        _ => return None,
+    })
+}
+
 thread_local! {
-    static HEARD: Cell<Heard> = const { Cell::new(Heard { press: false, release: false, front: false }) };
+    static HEARD: Cell<Heard> = const { Cell::new(Heard { press: false, release: false, front: false, keys: false }) };
     static LISTENER: OnceCell<Option<Listener>> = const { OnceCell::new() };
 }
 
@@ -529,6 +599,12 @@ fn hear(change: impl FnOnce(&mut Heard)) {
 /// Calls [`super::pressed_at`] for every press on the screen, or stops.
 pub(super) fn watch_presses(on: bool) {
     hear(|h| h.press = on);
+}
+
+/// Takes the keyboard and calls [`super::menu_key`] for its keys, or gives
+/// it back.
+pub(super) fn watch_keys(on: bool) {
+    hear(|h| h.keys = on);
 }
 
 /// Calls [`super::front_changed`] for every release of a button, or stops.
@@ -671,22 +747,31 @@ pub(super) fn on_top_support() -> (bool, bool) {
         if !x.has_wm() {
             return None;
         }
-        let above = x
-            .prop32(x.root, x.a._NET_SUPPORTED)
-            .contains(&x.a._NET_WM_STATE_ABOVE);
-        let check = *x.prop32(x.root, x.a._NET_SUPPORTING_WM_CHECK).first()?;
-        let name =
-            x.c.get_property(false, check, x.a._NET_WM_NAME, x.a.UTF8_STRING, 0, 64)
-                .ok()
-                .and_then(|c| c.reply().ok())
-                .map_or(Vec::new(), |r| r.value);
-        let name = String::from_utf8_lossy(&name).to_lowercase();
+        let above = x.supports(x.a._NET_WM_STATE_ABOVE);
+        let name = x.wm_name()?;
         let over = ["gnome shell", "mutter", "muffin"]
             .iter()
             .any(|n| name.contains(n));
         Some((above, above && over))
     })
     .unwrap_or((false, false))
+}
+
+/// Whether the window manager minimises windows and shows how to get them
+/// back.
+///
+/// The request itself (`WM_CHANGE_STATE`) is as old as X and a manager that
+/// does not know it says nothing. Those that do offer the action for a
+/// window's menu; awesome does it without saying so. (Knowing the state
+/// "hidden" is no sign: i3 uses it for tabs.)
+pub(super) fn can_minimize() -> bool {
+    x(|x| {
+        let can = x.has_wm()
+            && (x.supports(x.a._NET_WM_ACTION_MINIMIZE)
+                || x.wm_name().is_some_and(|n| n == "awesome"));
+        Some(can)
+    })
+    .unwrap_or(false)
 }
 
 /// The monitors, the primary one first.

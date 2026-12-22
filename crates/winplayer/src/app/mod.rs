@@ -384,6 +384,8 @@ pub struct App {
     settings: Settings,
     engine: Option<AudioEngine>,
     engine_error: Option<String>,
+    /// The last attempt to play failed for want of a sound device.
+    no_sound: bool,
     library: Library,
     tag_cache: Arc<TagCache>,
     tag_loader: TagLoader,
@@ -556,6 +558,7 @@ impl App {
             settings,
             engine,
             engine_error,
+            no_sound: false,
             library,
             tag_cache,
             tag_loader,
@@ -1196,12 +1199,13 @@ impl App {
         self.emit(AppEvent::SettingsChanged);
     }
 
-    /// "Close button minimises to tray".
+    /// The close button keeps the music playing. (The setting's name is from
+    /// when the tray was the only way, see [`Background`].)
     pub fn close_to_tray(&self) -> bool {
         self.settings.get_bool(keys::CLOSE_TO_TRAY, false)
     }
 
-    /// Sets "Close button minimises to tray".
+    /// Sets whether the close button keeps the music playing.
     pub fn set_close_to_tray(&mut self, on: bool) {
         // Saved also when it is the default: the user has chosen now, and
         // the close button need not ask any more.
@@ -1222,24 +1226,25 @@ impl App {
         self.settings.has(keys::CLOSE_TO_TRAY)
     }
 
-    /// The answer to "Keep playing in the tray, or exit?" ([`CloseAction::Ask`]):
-    /// saves it if the user wants it remembered, and says what to do now.
-    /// (No tray icon any more, but it was to be kept: exit is not what the
-    /// user asked for, so nothing happens: `None`.)
-    pub fn close_answered(&mut self, tray: bool, remember: bool) -> Option<CloseAction> {
+    /// The answer to "Keep playing in the background, or exit?"
+    /// ([`CloseAction::Ask`]): saves it if the user wants it remembered, and
+    /// says what to do now. (Nothing to go to any more, but the music was to
+    /// be kept: exit is not what the user asked for, so nothing happens:
+    /// `None`.)
+    pub fn close_answered(&mut self, keep: bool, remember: bool) -> Option<CloseAction> {
         if remember {
-            self.set_close_to_tray(tray);
+            self.set_close_to_tray(keep);
         }
-        if !tray {
+        if !keep {
             return Some(CloseAction::Quit);
         }
-        if !self.host.has_tray() {
-            return None;
+        let to = self.host.background()?;
+        if to == Background::Tray {
+            // The question named the tray: the hint would only repeat it.
+            self.settings.set_bool(keys::TRAY_HINT_SHOWN, true);
+            let _ = self.settings.save();
         }
-        // The question named the tray: the hint would only repeat it.
-        self.settings.set_bool(keys::TRAY_HINT_SHOWN, true);
-        let _ = self.settings.save();
-        Some(CloseAction::HideToTray)
+        Some(CloseAction::Keep(to))
     }
 
     fn set_flag(&mut self, key: &str, default: bool, on: bool) {
@@ -1320,19 +1325,17 @@ impl App {
         self.emit(AppEvent::LibraryChanged);
     }
 
-    /// There is a tray icon to close to.
-    pub fn has_tray(&self) -> bool {
-        self.host.has_tray()
+    /// How the window can go and the music stay, now ([`Host::background`]).
+    pub fn background(&self) -> Option<Background> {
+        self.host.background()
     }
 
     /// What the close button does.
     pub fn close_action(&self) -> CloseAction {
-        if self.close_to_tray() && self.host.has_tray() {
-            CloseAction::HideToTray
-        } else if !self.close_chosen() && self.host.has_tray() {
-            CloseAction::Ask
-        } else {
-            CloseAction::Quit
+        match self.host.background() {
+            Some(to) if self.close_to_tray() => CloseAction::Keep(to),
+            Some(_) if !self.close_chosen() => CloseAction::Ask,
+            _ => CloseAction::Quit,
         }
     }
 
@@ -1576,6 +1579,19 @@ impl App {
         self.emit(AppEvent::LyricLine(self.lyric_line));
     }
 
+    /// There is nothing to play with (the engine did not start).
+    fn no_engine(&mut self) {
+        self.no_sound = true;
+        let msg = self.engine_error.clone().unwrap_or_default();
+        self.emit(AppEvent::DeviceError(msg));
+    }
+
+    /// Playing was tried and there was no working sound device: the player
+    /// waits, paused, until it is told to play again.
+    pub fn no_sound(&self) -> bool {
+        self.no_sound && self.state() != PlayState::Playing
+    }
+
     fn play_id(&mut self, id: u64, offset: f64) {
         let Some(t) = self.queue.list().find(id).map(to_engine) else {
             return;
@@ -1589,10 +1605,7 @@ impl App {
                 self.engine_awaited = id;
                 e.play(t, offset);
             }
-            None => {
-                let msg = self.engine_error.clone().unwrap_or_default();
-                self.emit(AppEvent::DeviceError(msg));
-            }
+            None => self.no_engine(),
         }
         self.announce_track();
         self.state_changed();
@@ -1719,9 +1732,7 @@ impl App {
             return;
         }
         let Some(e) = &self.engine else {
-            let msg = self.engine_error.clone().unwrap_or_default();
-            self.emit(AppEvent::DeviceError(msg));
-            return;
+            return self.no_engine();
         };
         match e.state() {
             PlayState::Playing => e.pause(),
@@ -1966,8 +1977,14 @@ impl App {
                 self.update_upcoming();
                 self.state_changed();
             }
-            EngineEvent::StateChanged { .. } => self.state_changed(),
-            EngineEvent::DeviceError { message } => {
+            EngineEvent::StateChanged { state, .. } => {
+                if state == PlayState::Playing {
+                    self.no_sound = false;
+                }
+                self.state_changed();
+            }
+            EngineEvent::DeviceError { message, silent } => {
+                self.no_sound |= silent;
                 self.emit(AppEvent::DeviceError(message));
                 self.state_changed();
             }

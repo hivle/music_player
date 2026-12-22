@@ -1,5 +1,6 @@
 //! Plain data types of the controller API.
 
+use super::Background;
 use wp_audio::engine::PlayState;
 use wp_core::playlist::PlayMode;
 use wp_core::settings::Settings;
@@ -233,12 +234,12 @@ pub struct UpNext {
 /// What the main window's close button should do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseAction {
-    /// Hide to the notification area (setting "Close button minimises to
-    /// tray" is on and the tray icon exists).
-    HideToTray,
-    /// The user never chose and the tray icon exists: the title bar's ×
-    /// asks first ([`App::close_answered`](crate::app::App::close_answered)).
-    /// Any other way to close (Alt+F4, the taskbar, `taskkill`) exits.
+    /// Keep playing without the window, which goes this way (the user chose
+    /// that).
+    Keep(Background),
+    /// The user never chose: ask first
+    /// ([`App::close_answered`](crate::app::App::close_answered)). Closed
+    /// by a program (`taskkill`), with nobody there to answer, it exits.
     Ask,
     /// Exit: call [`App::quit`](crate::app::App::quit).
     Quit,

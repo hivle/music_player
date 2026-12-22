@@ -337,7 +337,7 @@ fn a_lost_tray_brings_the_window_back() {
     let f = fixture(&tmp.path("data"), None);
     f.start(&[]);
     f.quiet_shell();
-    assert!(!f.sink.host().has_tray());
+    assert!(!f.sink.inner.has_tray());
     f.desktop(Event::TrayChanged(false));
     f.pump_for(30);
     assert!(!f.saw(&AppEvent::ShowWindow));

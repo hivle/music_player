@@ -24,7 +24,7 @@
 //! | `client_size()` | the client area's size (px) |
 //! | `cursor_pos()` | the pointer (screen px) |
 //! | `show(activate)`, `hide()`, `minimize()`, `restore_and_focus()` | visibility |
-//! | `request_close()` | ask to close, asynchronously (→ `Handler::close`) |
+//! | `request_close()` | ask to close, asynchronously (→ `Handler::close`, `CloseBy::Program`) |
 //! | `set_topmost(on)` | always on top |
 //! | `focus()` | keyboard focus to the window itself (away from a child control) |
 //! | `is_visible()`, `is_minimized()`, `is_cloaked()` | state queries (cloaked: shown, but on another virtual desktop) |
@@ -208,6 +208,19 @@ impl Default for WindowOptions {
     }
 }
 
+/// Who asks a window to close ([`Handler::close`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseBy {
+    /// Its user: Alt+F4, the window manager's close button, the system
+    /// menu, the taskbar (macOS: Cmd+W, the red button). A question may be
+    /// asked.
+    User,
+    /// A program: [`Ui::close`], and on Windows a bare `WM_CLOSE`
+    /// (`taskkill`, an installer), where nobody may be there to answer.
+    /// (On X11 these come as signals, not to the window.)
+    Program,
+}
+
 /// The app side of a window. Every method has a default.
 pub trait Handler: Any {
     /// Client size changed (create, resize, DPI change): place widgets.
@@ -268,7 +281,6 @@ pub trait Handler: Any {
     /// A key, before Tab and the focused widget get it: what is open over
     /// the window (a menu) has the arrows, not the list under it. True if
     /// used.
-    #[cfg(not(windows))]
     fn key_first(&mut self, _ui: &mut Ui, _k: Key) -> bool {
         false
     }
@@ -278,8 +290,8 @@ pub trait Handler: Any {
     fn timer(&mut self, _ui: &mut Ui, _id: usize) {}
     /// The visible theme changed (already repainting).
     fn theme_changed(&mut self, _ui: &mut Ui) {}
-    /// The user asked to close (Alt+F4, taskbar). Return true to destroy.
-    fn close(&mut self, _ui: &mut Ui) -> bool {
+    /// The window was asked to close. Return true to destroy.
+    fn close(&mut self, _ui: &mut Ui, _by: CloseBy) -> bool {
         true
     }
     /// The window is being destroyed.
@@ -634,7 +646,7 @@ impl Ui {
         self.plat.focus();
     }
 
-    /// Asks the window to close (as Alt+F4 would). Posted, so it is safe
+    /// Asks the window to close ([`CloseBy::Program`]). Posted, so it is safe
     /// from inside a handler.
     pub fn close(&self) {
         self.plat.request_close();
@@ -1270,7 +1282,6 @@ impl Ui {
     /// the handler. True if used.
     pub(crate) fn key_down(&mut self, h: &mut dyn Handler, key: Key) -> bool {
         let mut used = false;
-        #[cfg(not(windows))]
         if h.key_first(self, key) {
             return true;
         }

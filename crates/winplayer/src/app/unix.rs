@@ -64,7 +64,8 @@ use wp_core::track::TrackInfo;
 use wp_ui::window::WinId;
 
 use super::{
-    lock, App, AppEvent, Command, DialogKind, Host, Notice, PlaylistId, Timer, Wake, Waker,
+    lock, App, AppEvent, Background, Command, DialogKind, Host, Notice, PlaylistId, Timer, Wake,
+    Waker,
 };
 use crate::bridge::cover_path_of;
 use crate::covers;
@@ -537,11 +538,12 @@ impl Host for Inner {
         self.stale.set(true);
     }
 
-    fn has_tray(&self) -> bool {
-        self.desktop
-            .borrow()
-            .as_ref()
-            .is_some_and(Desktop::has_tray)
+    fn background(&self) -> Option<Background> {
+        if self.has_tray() {
+            Some(Background::Tray)
+        } else {
+            wp_ui::window::can_minimize().then_some(Background::Minimise)
+        }
     }
 
     /// (Unlike on Windows a notification needs no tray icon.)
@@ -572,6 +574,14 @@ fn concerns_desktop(e: &AppEvent) -> bool {
 }
 
 impl Inner {
+    /// The desktop shows the tray icon.
+    fn has_tray(&self) -> bool {
+        self.desktop
+            .borrow()
+            .as_ref()
+            .is_some_and(Desktop::has_tray)
+    }
+
     fn app(&self) -> Option<Rc<RefCell<App>>> {
         self.app.borrow().upgrade()
     }
