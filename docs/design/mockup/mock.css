@@ -304,3 +304,24 @@ svg { display: block; flex: none; }
 .mini .mvol { position: absolute; right: 7px; top: 25px; height: 12px; display: flex; align-items: center; gap: 3px; }
 .mini .mvol .track.vol { width: 40px; }
 .mini .caption > span.close { width: 32px; }
+
+/* ───────── the jumping bars, in the proposed places (?bars=A|B|C|D) ───────── */
+.bars { position: relative; display: block; flex: none; }
+/* A: in the LCD, before the total */
+.bars.inlcd { width: 43px; height: 20px; margin-left: auto; }
+.header .lcd .inlcd + .tot { margin-left: 0; }
+/* B: the lyric line; an LCD of its own when there is no line to show, a small one at its end when there is */
+.lline.an { padding: 0; border-color: var(--lcdBorder); background: var(--g-lcd); box-shadow: inset 0 2px 3px var(--lcdInset), 0 1px 0 var(--lcdBelow); }
+.lline.an::before { display: none; }
+.bars.strip { width: 320px; height: 20px; }
+.bars.end { width: 39px; height: 20px; margin-right: -2px; }
+/* C: a band of its own under the lyric line; everything below moves down */
+.header .lcd.band { left: 8px; right: 8px; top: 103px; bottom: auto; height: 36px; display: block; padding: 0; }
+/* D: the same band as coloured lamps on dark glass */
+.header .lcd.band.glass { background: linear-gradient(#050807, #0e1512); }
+.band .bars { width: 320px; height: 34px; }
+.banded .header { height: 144px; }
+.banded .playbar { top: 172px; } .banded .tabs { top: 234px; } .banded .ltools { top: 258px; } .banded .scroll, .banded .sbar { top: 286px; }
+/* mini strip: in the artist's place while the song plays */
+.mini .lcd .l2 > .bars.inmini { flex: none; width: 55px; height: 12px; margin-right: auto; }
+.mini .lcd .bars.glass { width: 59px; height: 14px; background: #0a100e; border-radius: 1px; }

@@ -1,5 +1,6 @@
 /* WinPlayer fusion mock.
    ?screen=playlist|albums|songs|history|lyrics|menu|picker|upnext|empty|nolyrics|parts|mini  &theme=light|dark
+   &bars=A|B|C|D draws the jumping bars in one of the proposed places, &lyrics=0 a song without a .lrc file, &step=n a moment of the loop (bars.js).
    One layout; theme.js supplies every colour. Icons are inline SVG from simple shapes, coloured from the same roles. */
 (function () {
   const WP = window.WP, FT = window.FT;
@@ -10,6 +11,12 @@
   const c = k => FT.C[k][T];
   const np = WP.nowPlaying;
   const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+
+  /* the jumping bars: where, and at which moment (one step = 30 ms) */
+  const BAR = (q.get('bars') || '').toUpperCase(), STEP0 = +(q.get('step') || 0), LRC = q.get('lyrics') !== '0';
+  const lcdBars = o => Object.assign({ on: c('barsOn'), off: c('barsOff'), cap: c('barsCap') }, o);
+  /* D is C in the classic lamp colours */
+  const bandBars = o => BAR !== 'D' ? lcdBars(o) : Object.assign({ on: c('barsLow'), off: c('barsGlass'), grade: [[.5, c('barsMid')], [.8, c('barsHigh')]] }, o);
 
   /* theme → CSS custom properties */
   const rs = document.documentElement.style;
@@ -173,8 +180,9 @@
     const elapsed = S.seek === 'drag' ? pad(HOVERT) : pad(np.position);
     let line;
     if (S.lyOn) line = `<span class="from ell">Playing from <b>${esc(PL)}</b> · ${playIdx + 1} of ${plStats.n}</span>`;
+    else if (S.noLyrics && BAR === 'B') line = BARS.slot('strip', lcdBars({ bw: 6, bg: 2, rows: 6 }));
     else if (S.noLyrics) line = `${I.lyrics(false, 16, true)}<span class="ell">No lyrics (.lrc) next to this file</span>`;
-    else line = `<span class="o">${kara(cur.t, cur.sung)}</span><span class="tr">${esc(cur.tr)}</span>`;
+    else line = `<span class="o">${kara(cur.t, cur.sung)}</span><span class="tr">${esc(cur.tr)}</span>${BAR === 'B' ? BARS.slot('end', { bw: 3, bg: 1, n: 10, rows: 6, on: c('barsLineOn'), off: c('barsLineOff'), cap: c('barsLineCap') }) : ''}`;
     const nx = S.nextHover ? 'hover' : S.nextPressed ? 'pressed' : '';
     return `<div class="header">
       <span class="art" title="Show full lyrics">${cover(a, 64)}</span>
@@ -184,10 +192,12 @@
         <div class="lcd">
           ${seg7(elapsed, 15, c('lcdSegOn'), c('lcdSegOff'))}
           <div class="next ${nx}" title="Up next · ${plStats.n - playIdx - 1} songs"><span class="lab">NEXT</span><b>${esc(next[0])}</b><span class="dd">${I.dd(c('lcdLabel'))}</span></div>
+          ${BAR === 'A' ? BARS.slot('inlcd', lcdBars({ bw: 3, bg: 1, n: 11, rows: 7 })) : ''}
           <div class="tot num" title="Length">/ ${np.duration}</div>
         </div>
       </div>
-      <div class="lline ${S.noLyrics && !S.lyOn ? 'none' : ''} ${S.lyOn ? 'from' : ''} ${S.llineHover ? 'hover' : ''}" title="${S.lyOn ? '' : 'Show full lyrics'}">${line}</div>
+      ${BAR === 'C' || BAR === 'D' ? `<div class="lcd band ${BAR === 'D' ? 'glass' : ''}">${BARS.slot('', bandBars({ bw: 6, bg: 2, rows: 10 }))}</div>` : ''}
+      <div class="lline ${S.noLyrics && !S.lyOn ? (BAR === 'B' ? 'an' : 'none') : ''} ${S.lyOn ? 'from' : ''} ${S.llineHover ? 'hover' : ''}" title="${S.lyOn ? '' : 'Show full lyrics'}">${line}</div>
     </div>`;
   }
 
@@ -362,7 +372,7 @@
       <div class="ufoot">+ ${more} more · drag to reorder</div></div>`;
   }
 
-  const win = (S, list) => `<div class="win">${titlebar(S)}${header(S)}${playbar(S)}${list}${S.menuOpen ? settingsMenu() : ''}${S.pickerOpen ? pickerMenu() : ''}${S.nextPressed ? upNext(S) : ''}${S.extra || ''}</div>`;
+  const win = (S, list) => `<div class="win ${BAR === 'C' || BAR === 'D' ? 'banded' : ''}">${titlebar(S)}${header(S)}${playbar(S)}${list}${S.menuOpen ? settingsMenu() : ''}${S.pickerOpen ? pickerMenu() : ''}${S.nextPressed ? upNext(S) : ''}${S.extra || ''}</div>`;
   const st = o => Object.assign({}, D, o);
 
   function parts() {
@@ -384,13 +394,15 @@
   function miniWindow() {
     const a = np.album;
     return `<div class="mini">${cover(a, 48)}
-      <div class="lcd"><div class="txt"><div class="l1 ell">${esc(np.title)}</div><div class="l2"><span class="ell">${esc(np.artist)}</span>${seg7(pad(np.position), 11, c('lcdSegOn'), c('lcdSegOff'))}</div></div>
+      <div class="lcd"><div class="txt"><div class="l1 ell">${esc(np.title)}</div><div class="l2">${BAR ? BARS.slot(`inmini ${BAR === 'D' ? 'glass' : ''}`, bandBars({ bw: 3, bg: 1, n: 14, rows: 4 })) : `<span class="ell">${esc(np.artist)}</span>`}${seg7(pad(np.position), 11, c('lcdSegOn'), c('lcdSegOff'))}</div></div>
         <div class="prog"><i style="width:${np.progress * 100}%"></i></div></div>
       <div class="transport">${round(26, G.prev(11), '', 'Previous')}${round(34, G.pause(15), 'play', 'Pause')}${round(26, G.next(11), '', 'Next')}</div>
       <div class="mvol"><span title="Mute">${I.speaker(c('speaker'))}</span><span class="track vol" title="Volume 70%"><span class="fill" style="width:${np.volume * 100}%"></span><span class="knob sm" style="left:${np.volume * 100}%"></span></span></div>
       <div class="caption"><span title="Back to full window">${I.toFull()}</span><span class="close" title="Close">${I.capClose()}</span></div></div>`;
   }
 
+  function page() {
+  BARS.list.length = 0;
   let html;
   switch (screen) {
     case 'albums': html = win(D, albumsView(D)); break;
@@ -404,7 +416,16 @@
     case 'empty': { const S = st({ idle: true, repeat: 'off' }); html = win(S, emptyView()); break; }
     case 'parts': html = parts(); break;
     case 'mini': html = miniWindow(); break;
-    default: html = win(D, playlistView(D));
+    default: { const S = st({ noLyrics: !LRC, noHover: !!BAR }); html = win(S, playlistView(S)); }
   }
   document.getElementById('root').innerHTML = defs + html;
+  }
+  /* the loop at a given step: the clock and the lyric sweep go along with the bars */
+  const at0 = secs(np.position), sung0 = cur.sung;
+  window.setStep = n => {
+    const t = n * BARS.STEP;
+    np.position = fmt(at0 + Math.floor(t)); np.progress = (at0 + t) / DUR; cur.sung = Math.min(1, sung0 + t * .13);
+    page(); BARS.paint(n);
+  };
+  if (STEP0) window.setStep(STEP0); else { page(); BARS.paint(0); }
 })();

@@ -52,6 +52,18 @@
     lcdHoverBg:        ['rgba(255,255,255,0.45)', 'rgba(70,170,250,0.10)'],
     lcdPressedBg:      ['rgba(60,80,60,0.12)', 'rgba(0,0,0,0.35)'],
 
+    /* the jumping bars: in an LCD (A, B, C), in the lyric line (B), or as coloured lamps on dark glass (D) */
+    barsOn:            ['#2f3b33', '#3fc3ee'],
+    barsOff:           ['#d6ddcf', '#0c2333'],
+    barsCap:           ['#1b231e', '#c9f4ff'],
+    barsLineOn:        ['#3f80d2', '#3fb4e6'],
+    barsLineOff:       ['rgba(60,90,130,0.10)', 'rgba(120,190,250,0.07)'],
+    barsLineCap:       ['#1a5fc2', '#c9f4ff'],
+    barsLow:           ['#39c24a', '#39c24a'],
+    barsMid:           ['#f0c92c', '#f0c92c'],
+    barsHigh:          ['#ee4a34', '#ee4a34'],
+    barsGlass:         ['#1a2320', '#141d1b'],
+
     /* slim lyric line: a faint inset "display" at rest (same family as the LCD bezel) with a 2px accent bar on the left */
     llineBorder:       ['rgba(60,80,110,0.30)', 'rgba(0,0,0,0.60)'],
     llineBg:           ['rgba(255,255,255,0.38)', 'rgba(0,0,0,0.18)'],
