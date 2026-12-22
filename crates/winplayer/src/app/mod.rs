@@ -1276,12 +1276,12 @@ impl App {
         }
     }
 
-    /// "Stay on top of borderless full screen".
+    /// "Stay over borderless full screen".
     pub fn over_borderless(&self) -> bool {
         self.settings.get_bool(keys::OVER_BORDERLESS, false)
     }
 
-    /// Sets "Stay on top of borderless full screen".
+    /// Sets "Stay over borderless full screen".
     pub fn set_over_borderless(&mut self, on: bool) {
         self.set_flag(keys::OVER_BORDERLESS, false, on);
     }

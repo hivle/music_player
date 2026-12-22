@@ -528,7 +528,7 @@ pub enum Command {
     },
     /// "Always on top" for the window on screen (main or mini) on / off.
     SetOnTop(bool),
-    /// "Stay on top of borderless full screen" on / off.
+    /// "Stay over borderless full screen" on / off.
     SetOverBorderless(bool),
     /// "Mini mode when I click away" on / off.
     SetAutoMini(bool),

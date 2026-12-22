@@ -647,7 +647,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 with(
                     entry(
                         tr(
-                            "Stay on top of borderless full screen",
+                            "Stay over borderless full screen",
                             "在无边框全屏窗口之上显示",
                         ),
                         Act::Cmd(Command::SetOverBorderless(!st.over_borderless)),

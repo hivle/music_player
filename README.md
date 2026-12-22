@@ -30,7 +30,7 @@ Mini mode:
 - **Tray:** while the window is hidden or minimised, a quiet notification names each song as it starts (Settings ▾ → Options → "Notify on track change" turns it off). Scrolling the mouse wheel over the tray icon changes the volume.
 - **Closing:** the first time you click ×, WinPlayer asks whether to keep playing in the tray or exit, and remembers the answer. Settings ▾ → Options → "Close button minimises to tray" changes it later.
 - **Mini mode:** a small strip with cover, title and play controls that stays on top. With Options → "Mini mode when I click away", the window turns into the strip whenever you switch to another application; the strip's restore button (or its taskbar button) brings the full window back.
-- **Always on top:** the pin in the title bar, or Options → "Always on top". Pinned windows and the strip make way for full-screen games and videos and come back afterwards. "Stay on top of borderless full screen" keeps them above full-screen *windows* (not above exclusive full-screen games).
+- **Always on top:** the pin in the title bar, or Options → "Always on top". Pinned windows and the strip make way for full-screen games and videos and come back afterwards. "Stay over borderless full screen" keeps them above full-screen *windows* (not above exclusive full-screen games).
 - **Resume:** reopens with your library, queue and position where you left off.
 - **Offline:** WinPlayer makes no network requests. The one exception is optional and off in the published builds: an exe built with an update address (`WP_UPDATE_URL`, see [docs/TODO.md](docs/TODO.md)) asks that address once a day whether a newer version exists, and shows a small notice if so. It never downloads or installs anything.
 
