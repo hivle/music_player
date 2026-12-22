@@ -2064,7 +2064,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_has_two_buttons_and_no_is_the_default() {
+    fn the_buttons_and_the_size_of_messages() {
         let m = message(MessageKind::Question, "Delete it?");
         assert_eq!(m.labels().len(), 2);
         assert_eq!(m.focus, 1);
@@ -2074,10 +2074,10 @@ mod tests {
         assert_eq!(m.at(yes.cx(), yes.cy()), Some(0));
         assert_eq!(m.at(no.cx(), no.cy()), Some(1));
         assert_eq!(m.at(2.0, 2.0), None);
-    }
 
-    #[test]
-    fn a_message_has_one_button_and_grows_with_its_text() {
+        // A message has one, and grows with its text. (Not a test of its
+        // own: only one thread at a time should be the first to ask
+        // DirectWrite for a font, which Wine does not always survive.)
         let one = message(MessageKind::Info, "Short.");
         assert_eq!(one.labels().len(), 1);
         assert!(!one.is_yes(0));
