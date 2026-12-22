@@ -478,7 +478,7 @@ impl App {
 
         let mut library = Library::new();
         let folders = if settings.has(keys::FOLDERS) {
-            playlists::split_bar(settings.get_or(keys::FOLDERS, ""))
+            playlists::split_folders(settings.get_or(keys::FOLDERS, ""))
         } else {
             cfg.default_music_folder
                 .iter()
@@ -1320,6 +1320,11 @@ impl App {
         self.emit(AppEvent::LibraryChanged);
     }
 
+    /// There is a tray icon to close to.
+    pub fn has_tray(&self) -> bool {
+        self.host.has_tray()
+    }
+
     /// What the close button does.
     pub fn close_action(&self) -> CloseAction {
         if self.close_to_tray() && self.host.has_tray() {
@@ -1358,7 +1363,7 @@ impl App {
     }
 
     fn save_folders(&mut self) {
-        let joined = self.library.folders().join("|");
+        let joined = playlists::join_folders(self.library.folders());
         self.settings.set(keys::FOLDERS, &joined);
         let _ = self.settings.save();
     }

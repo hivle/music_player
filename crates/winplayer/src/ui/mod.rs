@@ -7,7 +7,7 @@
 //! * [`text`]: English / Chinese strings and number formats.
 //! * [`metrics`]: the main window's sizes and the arithmetic of its stretch
 //!   layout (the design is 340 wide; a wider window stretches).
-//! * [`Screens`] (Windows only): creates and owns the main window, mini mode
+//! * [`Screens`]: creates and owns the main window, mini mode
 //!   and every popup, and keeps them in step with the model.
 //!
 //! The screens never block and never reach into the player: every user
@@ -20,25 +20,13 @@ pub mod metrics;
 pub mod model;
 pub mod text;
 
-// Compiled everywhere although only the Windows screens use it so far:
-// its non-Windows half is what the screens will hold there.
-#[cfg_attr(not(windows), allow(dead_code, unused_macros, unused_imports))]
-mod input;
-
-#[cfg(windows)]
 mod draw;
-#[cfg(windows)]
+mod input;
 mod list;
-#[cfg(windows)]
 mod lyrics;
-#[cfg(windows)]
 mod main_window;
-#[cfg(windows)]
 mod mini;
-#[cfg(windows)]
 mod popup;
-#[cfg(windows)]
 mod screens;
 
-#[cfg(windows)]
-pub use screens::{Demo, Screens, StartOptions};
+pub use screens::{Demo, Message, MessageKind, Screens, StartOptions, TrayAct};

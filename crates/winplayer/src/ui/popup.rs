@@ -2,7 +2,9 @@
 //! the design's skin): the settings menu, the playlist picker drop-down,
 //! the Up next popup, list context menus, their submenus and the small
 //! name prompt (New playlist / Rename), and the question the title bar's ×
-//! asks the first time ("Keep playing in the tray, or exit?").
+//! asks the first time ("Keep playing in the tray, or exit?"). Where there
+//! are no native message boxes and tray menus (Linux) also those: a
+//! question or message ([`Message`]) and the tray icon's menu.
 //!
 //! Menus never take activation: the owner window keeps the focus and
 //! forwards keys ([`PopupWin::key`]); a click elsewhere or deactivating
@@ -16,18 +18,19 @@ use wp_ui::keys::{
 };
 
 use wp_ui::geom::Rect;
-use wp_ui::gfx::TextStyle;
+use wp_ui::gfx::{self, TextStyle};
 use wp_ui::icons::{self, Icon};
 use wp_ui::paint::Painter;
 use wp_ui::skin::{self, State};
 use wp_ui::theme::{self, Font, Mode, C, G};
-use wp_ui::window::{Handler, Hit, Key, MouseEvent, Ui, WidgetId, WinId};
+use wp_ui::window::{Event, Handler, Hit, Key, MouseEvent, Ui, WidgetId, WinId};
 
 use super::draw::{self, Frame};
 use super::input::{self, Input, InputEvent, InputKind, InputOwner};
 use super::model::*;
-use super::screens::{Do, Owner, Shared, Snap};
+use super::screens::{Do, Message, MessageKind, Owner, Shared, Snap, TrayAct};
 use super::text::{self, tr};
+use crate::shell::front;
 
 /// Which popup (for the openers' pressed looks and toggling).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +91,10 @@ pub(super) enum PopupReq {
     Prompt(PromptFor),
     /// The first click on ×: "Keep playing in the tray, or exit?".
     AskClose,
+    /// A question or message of the host.
+    Message(Message),
+    /// The tray icon's menu.
+    Tray,
 }
 
 impl PopupReq {
@@ -96,11 +103,11 @@ impl PopupReq {
             PopupReq::Settings => Kind::Settings,
             PopupReq::Picker => Kind::Picker,
             PopupReq::UpNext => Kind::UpNext,
-            PopupReq::Context { .. } | PopupReq::PlaylistMenu(_) => Kind::Context,
+            PopupReq::Context { .. } | PopupReq::PlaylistMenu(_) | PopupReq::Tray => Kind::Context,
             PopupReq::AddTo(_) | PopupReq::Folders | PopupReq::Options | PopupReq::SortBy(_) => {
                 Kind::Sub
             }
-            PopupReq::Prompt(_) | PopupReq::AskClose => Kind::Prompt,
+            PopupReq::Prompt(_) | PopupReq::AskClose | PopupReq::Message(_) => Kind::Prompt,
         }
     }
 
@@ -113,6 +120,7 @@ impl PopupReq {
                 | PopupReq::Folders
                 | PopupReq::Options
                 | PopupReq::Settings
+                | PopupReq::Tray
         )
     }
 }
@@ -132,6 +140,8 @@ pub(super) struct Anchor {
     pub above: bool,
     /// Screen pixels instead of `x`, `y` (submenus).
     pub screen: Option<(i32, i32)>,
+    /// In the middle of the owner instead of at `x`, `y`.
+    pub centred: bool,
 }
 
 impl Anchor {
@@ -144,6 +154,15 @@ impl Anchor {
             right_aligned: false,
             above: false,
             screen: None,
+            centred: false,
+        }
+    }
+
+    /// A question or message.
+    pub fn message(owner: Owner) -> Anchor {
+        Anchor {
+            centred: true,
+            ..Anchor::at(owner, 0.0, 0.0)
         }
     }
 
@@ -190,6 +209,8 @@ pub(super) enum Act {
     Sub(PopupReq),
     /// Opens the name prompt.
     Prompt(PromptFor),
+    /// An entry of the tray icon's menu.
+    Tray(TrayAct),
 }
 
 /// The gutter mark of an entry.
@@ -346,6 +367,84 @@ impl AskBody {
     }
 }
 
+/// A question (Yes / No) or message (OK) of the host.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct MessageBody {
+    msg: Message,
+    /// The height of the wrapped text.
+    text_h: f32,
+    /// The button that has the keyboard (Yes = 0, No = 1; OK = 0).
+    focus: usize,
+    /// A key moved the focus: show it.
+    keys: bool,
+}
+
+impl MessageBody {
+    const W: f32 = 300.0;
+    const PAD_X: f32 = PAD + 11.0;
+
+    fn new(msg: &Message) -> MessageBody {
+        let laid = gfx::layout_with_extent(&msg.text, &Self::style(), Self::text_w(), 2000.0);
+        let h = laid.and_then(|(_, e)| e).map_or(0.0, |e| e.height);
+        MessageBody {
+            msg: msg.clone(),
+            text_h: h.ceil().max(18.0),
+            focus: Self::default_button(msg.kind),
+            keys: false,
+        }
+    }
+
+    fn style() -> TextStyle {
+        let mut st = TextStyle::role(Font::MenuItem).wrapping().top();
+        st.line_height = 18.0;
+        st
+    }
+
+    fn text_w() -> f32 {
+        Self::W - 2.0 * Self::PAD_X
+    }
+
+    /// Nothing is deleted by a stray Return.
+    fn default_button(kind: MessageKind) -> usize {
+        match kind {
+            MessageKind::Question => 1,
+            MessageKind::Info | MessageKind::Warning => 0,
+        }
+    }
+
+    fn labels(&self) -> &'static [(&'static str, &'static str)] {
+        match self.msg.kind {
+            MessageKind::Question => &[("Yes", "是"), ("No", "否")],
+            MessageKind::Info | MessageKind::Warning => &[("OK", "确定")],
+        }
+    }
+
+    fn height(&self) -> f32 {
+        2.0 * PAD + 22.0 + 12.0 + self.text_h + 12.0 + 24.0 + 8.0
+    }
+
+    /// The buttons, at the right.
+    fn button(&self, i: usize) -> Rect {
+        let n = self.labels().len();
+        let from_right = (n - 1 - i) as f32;
+        Rect::xywh(
+            Self::W - PAD - 8.0 - 72.0 - from_right * 78.0,
+            self.height() - PAD - 8.0 - 24.0,
+            72.0,
+            24.0,
+        )
+    }
+
+    fn at(&self, x: f32, y: f32) -> Option<usize> {
+        (0..self.labels().len()).find(|&i| self.button(i).contains(x, y))
+    }
+
+    /// Whether button `i` means yes.
+    fn is_yes(&self, i: usize) -> bool {
+        self.msg.kind == MessageKind::Question && i == 0
+    }
+}
+
 /// A popup's content.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Body {
@@ -361,6 +460,8 @@ pub(super) enum Body {
     Prompt(PromptBody),
     /// The × question.
     Ask(AskBody),
+    /// A question or message of the host.
+    Message(MessageBody),
 }
 
 const UQ_ROWS: usize = 5;
@@ -376,6 +477,7 @@ impl Body {
                 (250.0, 2.0 * PAD + 22.0 + rows * 24.0 + foot)
             }
             Body::Ask(_) => (AskBody::W, AskBody::H),
+            Body::Message(m) => (MessageBody::W, m.height()),
             Body::Prompt(_) => (250.0, 2.0 * PAD + 22.0 + 8.0 + 22.0 + 8.0 + 24.0 + 8.0),
         }
     }
@@ -473,7 +575,11 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 }),
                 with(
                     entry(
-                        tr("Follow Windows", "跟随 Windows"),
+                        if cfg!(windows) {
+                            tr("Follow Windows", "跟随 Windows")
+                        } else {
+                            tr("Follow the system", "跟随系统")
+                        },
                         Act::Theme(Mode::FollowWindows),
                     ),
                     |e| {
@@ -636,6 +742,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
             } else {
                 st.on_top
             };
+            let (top_works, over_works) = front::on_top_support();
             let mut items = vec![
                 with(
                     entry(
@@ -687,6 +794,17 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     |e| e.mark = check(st.resume),
                 ),
             ];
+            // Only what works here: the window manager may not have the one
+            // or not allow the other, and a desktop may have no tray.
+            items.retain(|i| match i {
+                Item::Entry(e) => match e.act {
+                    Act::Cmd(Command::SetOnTop(_)) => top_works,
+                    Act::Cmd(Command::SetOverBorderless(_)) => over_works,
+                    Act::Cmd(Command::SetCloseToTray(_)) => cfg!(windows) || st.tray,
+                    _ => true,
+                },
+                _ => true,
+            });
             // Only in a build that has an update address.
             if let Some(on) = st.update_check {
                 items.push(with(
@@ -747,6 +865,34 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
             focus: AskPart::Tray,
             keys: false,
         }),
+        PopupReq::Message(m) => Body::Message(MessageBody::new(m)),
+        // The entries of the menu the desktop shows (`shell::linux::tray`).
+        PopupReq::Tray => {
+            let playing = s.player.state == PlayState::Playing;
+            let items = vec![
+                entry(
+                    if playing {
+                        tr("Pause", "暂停")
+                    } else {
+                        tr("Play", "播放")
+                    },
+                    Act::Tray(TrayAct::PlayPause),
+                ),
+                entry(tr("Previous", "上一首"), Act::Tray(TrayAct::Prev)),
+                entry(tr("Next", "下一首"), Act::Tray(TrayAct::Next)),
+                Item::Sep,
+                with(
+                    entry(
+                        tr("Show WinPlayer", "显示 WinPlayer"),
+                        Act::Tray(TrayAct::Show),
+                    ),
+                    |e| e.bold = true,
+                ),
+                Item::Sep,
+                entry(tr("Exit", "退出"), Act::Tray(TrayAct::Exit)),
+            ];
+            menu(items, 176.0, true)
+        }
         PopupReq::Prompt(what) => {
             let (title, initial) = match what {
                 PromptFor::NewPlaylist | PromptFor::NewWith(_) => (
@@ -830,7 +976,7 @@ impl PopupWin {
         match &self.body {
             Body::Menu { items, .. } => items.len(),
             Body::UpNext(u) => u.data.rows.len().min(UQ_ROWS),
-            Body::Prompt(_) | Body::Ask(_) => 0,
+            Body::Prompt(_) | Body::Ask(_) | Body::Message(_) => 0,
         }
     }
 
@@ -846,7 +992,7 @@ impl PopupWin {
         );
         self.edit = Input::create(ui, InputKind::Prompt, r, &p.initial);
         if let Some(ed) = &self.edit {
-            ed.focus_select_all();
+            ed.focus_select_all(ui);
         }
     }
 
@@ -913,7 +1059,7 @@ impl PopupWin {
                 let i = ((y - top) / 24.0) as usize;
                 (i < u.data.rows.len().min(UQ_ROWS)).then_some(i)
             }
-            Body::Prompt(_) | Body::Ask(_) => None,
+            Body::Prompt(_) | Body::Ask(_) | Body::Message(_) => None,
         }
     }
 
@@ -995,14 +1141,55 @@ impl PopupWin {
                             0,
                         ));
                     }
+                    Act::Tray(t) => {
+                        self.sh.send(Do::Close(0));
+                        self.sh.send(Do::Tray(t));
+                    }
                 }
             }
             Body::UpNext(_) => {
                 self.sh.send(Do::Close(0));
                 self.sh.cmd(Command::UpNextPlay(i));
             }
-            Body::Prompt(_) | Body::Ask(_) => {}
+            Body::Prompt(_) | Body::Ask(_) | Body::Message(_) => {}
         }
+    }
+
+    /// The message was answered (its popup closes).
+    fn answer(&mut self, yes: bool) {
+        if !self.done {
+            self.done = true;
+            self.sh.send(Do::Answer(yes));
+        }
+    }
+
+    /// A key in a message. True if used.
+    fn message_key(&mut self, ui: &mut Ui, k: Key) -> bool {
+        let Body::Message(m) = &mut self.body else {
+            return false;
+        };
+        if k.alt || k.ctrl {
+            return false;
+        }
+        let n = m.labels().len();
+        match k.vk {
+            VK_ESCAPE => self.answer(false),
+            VK_TAB | VK_LEFT | VK_RIGHT if n > 1 => {
+                m.focus = match k.vk {
+                    VK_LEFT => 0,
+                    VK_RIGHT => 1,
+                    _ => 1 - m.focus,
+                };
+                m.keys = true;
+                ui.invalidate();
+            }
+            VK_RETURN | VK_SPACE if !k.repeat => {
+                let yes = m.is_yes(m.focus);
+                self.answer(yes);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// A part of the × question was clicked or pressed.
@@ -1056,7 +1243,7 @@ impl PopupWin {
         true
     }
 
-    fn commit(&mut self, ok: bool) {
+    fn commit(&mut self, ui: &Ui, ok: bool) {
         if self.done {
             return;
         }
@@ -1065,7 +1252,7 @@ impl PopupWin {
         let name = self
             .edit
             .as_ref()
-            .map(|e| e.text().trim().to_string())
+            .map(|e| e.text(ui).trim().to_string())
             .unwrap_or_default();
         if ok && !name.is_empty() {
             match &p.what {
@@ -1085,6 +1272,9 @@ impl PopupWin {
 
     /// A key forwarded by the owner window. True if used.
     pub fn key(&mut self, ui: &mut Ui, k: Key) -> bool {
+        if matches!(self.body, Body::Message(_)) {
+            return self.message_key(ui, k);
+        }
         let n = self.count();
         if k.vk == VK_ESCAPE {
             self.sh.send(Do::Close(self.level));
@@ -1421,6 +1611,50 @@ impl PopupWin {
     }
 }
 
+/// A question or message: a band, the text and the buttons.
+fn paint_message(p: &mut Painter, m: &MessageBody, hover: Option<usize>, down: Option<usize>) {
+    let t = p.theme;
+    let (w, h) = (MessageBody::W, m.height());
+    skin::menu_body(p, Rect::new(0.0, 0.0, w, h), true, false);
+    let head = Rect::new(PAD, PAD, w - PAD, PAD + 22.0);
+    p.fill_rect(head, t.g(G::MenuHead));
+    p.hline(head.l, head.r, head.b - 1.0, t.c(C::MenuGutterDark));
+    p.text_drop(
+        "WinPlayer",
+        Rect::new(head.l + 8.0, head.t, head.r - 6.0, head.b - 1.0),
+        &TextStyle::role(Font::MenuHeader),
+        t.c(C::MenuHeadText),
+        t.c(C::TextDrop),
+    );
+    let (l, top) = (MessageBody::PAD_X, head.b + 12.0);
+    p.text(
+        &m.msg.text,
+        Rect::new(l, top, l + MessageBody::text_w(), top + m.text_h),
+        &MessageBody::style(),
+        t.c(C::MenuText),
+    );
+    for (i, (en, zh)) in m.labels().iter().enumerate() {
+        let r = m.button(i);
+        let st = match (hover == Some(i), down) {
+            (true, Some(d)) if d == i => State::Pressed,
+            (true, None) => State::Hover,
+            _ => State::Normal,
+        };
+        let default = i == MessageBody::default_button(m.msg.kind);
+        let (fg, dy) = skin::push_button(p, r, st, false, false, default);
+        p.text_drop(
+            tr(en, zh),
+            r.offset(0.0, dy),
+            &TextStyle::role(Font::Button).center(),
+            fg,
+            t.c(C::TextDrop),
+        );
+        if m.keys && m.focus == i {
+            skin::focus_ring(p, r, 3.0, false);
+        }
+    }
+}
+
 /// The × question: a band, the question, the tick and the two buttons.
 fn paint_ask(p: &mut Painter, a: &AskBody, hover: Option<AskPart>, press: Option<AskPart>) {
     let t = p.theme;
@@ -1505,9 +1739,9 @@ impl InputOwner for PopupWin {
         (&mut self.edit, InputKind::Prompt)
     }
 
-    fn input_event(&mut self, _ui: &mut Ui, e: InputEvent) {
+    fn input_event(&mut self, ui: &mut Ui, e: InputEvent) {
         if let InputEvent::Key(vk) = e {
-            self.commit(vk == VK_RETURN);
+            self.commit(ui, vk == VK_RETURN);
         }
     }
 }
@@ -1527,6 +1761,7 @@ impl Handler for PopupWin {
                 self.paint_up_next(p, &u, w, h, ui.scale());
             }
             Body::Ask(a) => paint_ask(p, a, self.ask_hover, self.ask_down),
+            Body::Message(m) => paint_message(p, m, self.btn_hover, self.press.map(|d| d.0)),
             Body::Prompt(pb) => {
                 let pb = pb.clone();
                 self.paint_prompt(p, &pb, w, h);
@@ -1568,6 +1803,37 @@ impl Handler for PopupWin {
             }
             return false;
         }
+        if let Body::Message(b) = &self.body {
+            match m {
+                MouseEvent::Move(x, y) => {
+                    let h = b.at(x, y);
+                    if h != self.btn_hover {
+                        self.btn_hover = h;
+                        ui.invalidate();
+                    }
+                }
+                MouseEvent::Down(x, y) | MouseEvent::Double(x, y) => {
+                    self.press = b.at(x, y).map(|i| (i, y));
+                    ui.invalidate();
+                    return true;
+                }
+                MouseEvent::Up(x, y) => {
+                    let hit = self.press.filter(|d| b.at(x, y) == Some(d.0));
+                    let yes = hit.map(|d| b.is_yes(d.0));
+                    self.press = None;
+                    ui.invalidate();
+                    if let Some(yes) = yes {
+                        self.answer(yes);
+                    }
+                }
+                MouseEvent::Leave => {
+                    if self.btn_hover.take().is_some() {
+                        ui.invalidate();
+                    }
+                }
+            }
+            return false;
+        }
         if let Body::Prompt(_) = &self.body {
             let (w, _) = ui.size();
             let btns = self.prompt_buttons(w);
@@ -1588,7 +1854,7 @@ impl Handler for PopupWin {
                 MouseEvent::Up(x, y) => {
                     if let Some((i, _)) = self.press.take() {
                         if btns[i].contains(x, y) {
-                            self.commit(i == 0);
+                            self.commit(ui, i == 0);
                         }
                     }
                     ui.invalidate();
@@ -1708,7 +1974,9 @@ impl Handler for PopupWin {
         if active {
             return;
         }
-        if self.req.kind() == Kind::Prompt {
+        if matches!(self.req, PopupReq::Message(_)) {
+            // As a message box: it waits for its answer.
+        } else if self.req.kind() == Kind::Prompt {
             // Clicked away: cancel (after this call).
             if !self.done {
                 self.done = true;
@@ -1762,7 +2030,7 @@ impl Handler for PopupWin {
         }
         if matches!(self.body, Body::Prompt(_)) {
             if k.vk == VK_RETURN || k.vk == VK_ESCAPE {
-                self.commit(k.vk == VK_RETURN);
+                self.commit(ui, k.vk == VK_RETURN);
                 return true;
             }
             return false;
@@ -1770,7 +2038,63 @@ impl Handler for PopupWin {
         PopupWin::key(self, ui, k)
     }
 
+    fn event(&mut self, ui: &mut Ui, e: Event) {
+        // Its only widget is the name prompt's text field.
+        input::event(self, ui, &e);
+    }
+
     fn close(&mut self, _ui: &mut Ui) -> bool {
+        if matches!(self.body, Body::Message(_)) {
+            self.answer(false);
+            return false;
+        }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(kind: MessageKind, text: &str) -> MessageBody {
+        MessageBody::new(&Message {
+            kind,
+            text: text.into(),
+        })
+    }
+
+    #[test]
+    fn the_buttons_and_the_size_of_messages() {
+        let m = message(MessageKind::Question, "Delete it?");
+        assert_eq!(m.labels().len(), 2);
+        assert_eq!(m.focus, 1);
+        assert!(m.is_yes(0) && !m.is_yes(1));
+        let (yes, no) = (m.button(0), m.button(1));
+        assert!(yes.r < no.l && no.r < MessageBody::W && no.b < m.height());
+        assert_eq!(m.at(yes.cx(), yes.cy()), Some(0));
+        assert_eq!(m.at(no.cx(), no.cy()), Some(1));
+        assert_eq!(m.at(2.0, 2.0), None);
+
+        // A message has one, and grows with its text. (Not a test of its
+        // own: only one thread at a time should be the first to ask
+        // DirectWrite for a font, which Wine does not always survive.)
+        let one = message(MessageKind::Info, "Short.");
+        assert_eq!(one.labels().len(), 1);
+        assert!(!one.is_yes(0));
+        let two = message(MessageKind::Warning, "First line.\nSecond line.");
+        assert_eq!(two.height(), one.height() + 18.0);
+        let long = message(MessageKind::Info, &"many words in one line ".repeat(12));
+        assert!(long.height() > two.height());
+    }
+
+    #[test]
+    fn messages_and_the_tray_menu_are_not_menus_of_the_window() {
+        let m = PopupReq::Message(Message {
+            kind: MessageKind::Info,
+            text: String::new(),
+        });
+        // It takes the keyboard, as the other prompts do.
+        assert_eq!(m.kind(), Kind::Prompt);
+        assert_eq!(PopupReq::Tray.kind(), Kind::Context);
     }
 }

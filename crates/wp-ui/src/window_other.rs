@@ -114,3 +114,27 @@ pub(super) fn work_area(monitor: PxRect) -> PxRect {
 pub(super) fn shape_tip(win: &WinitWindow, _w: i32, _h: i32, _corner: i32) -> bool {
     win.set_cursor_hittest(false).is_ok()
 }
+
+// The window in front is not known here yet: nothing is ever reported.
+
+pub(super) fn watch_front(_on: bool) {}
+
+pub(super) fn watch_release(_on: bool) {}
+
+pub(super) fn front_window(_ours: &dyn Fn(u64) -> bool) -> super::FrontWindow {
+    super::FrontWindow::default()
+}
+
+pub(super) fn under_pointer() -> (Vec<u64>, bool) {
+    (Vec::new(), false)
+}
+
+pub(super) fn rect_of(_w: u64) -> Option<PxRect> {
+    None
+}
+
+pub(super) fn place_below(_w: &WinitWindow, _above: u64) {}
+
+pub(super) fn on_top_support() -> (bool, bool) {
+    (true, false)
+}

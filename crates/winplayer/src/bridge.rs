@@ -241,6 +241,13 @@ fn lib_index(lib: &Library, t: &TrackInfo) -> Option<usize> {
     lib.find_track(&t.path, if t.cue { t.start } else { 0.0 })
 }
 
+/// The file whose cover the screens show for a track: its album's in the
+/// library, else its own.
+#[cfg(not(windows))]
+pub(crate) fn cover_path_of(lib: &Library, t: &TrackInfo) -> String {
+    group_of(lib, t).cover_path
+}
+
 fn group_of(lib: &Library, t: &TrackInfo) -> GroupInfo {
     if let Some(a) = lib_index(lib, t)
         .and_then(|i| lib.album_of_track(i))
@@ -991,6 +998,7 @@ impl ViewModel for Bridge {
         self.read(|a| SettingsState {
             folders: a.folders().to_vec(),
             scanning: a.scan_status().scanning,
+            tray: a.has_tray(),
             close_to_tray: a.close_to_tray(),
             ask_close: a.close_action() == CloseAction::Ask,
             on_top: a.on_top(),

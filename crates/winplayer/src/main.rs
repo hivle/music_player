@@ -412,12 +412,6 @@ mod win {
 }
 
 /// The Linux app.
-///
-/// `cfg(wp_screens)` marks everything that needs `winplayer::ui::Screens`,
-/// which is not compiled on Linux yet. Until then the app runs without a
-/// window (tray, media keys, command line and second launches work). Once
-/// `ui/mod.rs` exports `Screens` on Linux: delete the `cfg(wp_screens)`
-/// attributes, the `cfg(not(wp_screens))` items and the line in `build.rs`.
 #[cfg(target_os = "linux")]
 mod linux {
     use std::cell::RefCell;
@@ -425,28 +419,10 @@ mod linux {
 
     use winplayer::app::unix::Sink;
     use winplayer::app::{App, AppConfig};
-    use winplayer::shell::instance_unix;
+    use winplayer::shell::{self, instance_unix};
     use wp_ui::window;
 
-    #[cfg(wp_screens)]
     use screens::Windows;
-
-    #[cfg(not(wp_screens))]
-    struct Windows;
-
-    #[cfg(not(wp_screens))]
-    impl Windows {
-        fn create(_sink: &Rc<Sink>, _app: &Rc<RefCell<App>>) -> Option<Windows> {
-            eprintln!("WinPlayer: this build has no window yet; it runs in the background");
-            Some(Windows)
-        }
-
-        fn main_id(&self) -> window::WinId {
-            window::WinId::from_raw(0)
-        }
-
-        fn destroy(&self) {}
-    }
 
     pub fn run() -> i32 {
         // Not `env::args`, which panics on an argument that is not valid
@@ -459,7 +435,12 @@ mod linux {
         if instance_unix::forward_to_existing_instance(&args) {
             return 0;
         }
+        wp_ui::gfx::preload();
         window::init();
+        // For taskbars that do not find the menu entry's icon.
+        if let Some(i) = shell::linux::icon::app_icons().pop() {
+            window::set_app_icon(i.rgba, i.width, i.height);
+        }
         if let Ok(f) = std::env::var("WP_LOG") {
             winplayer::ui::text::set_debug_log(Some(f));
         }
@@ -477,6 +458,7 @@ mod linux {
         };
         let app = Rc::new(RefCell::new(App::new(cfg, sink.host())));
         sink.attach(&app);
+        sink.save_on_exit();
 
         let Some(windows) = Windows::create(&sink, &app) else {
             eprintln!("WinPlayer: could not create the main window");
@@ -501,17 +483,16 @@ mod linux {
         code
     }
 
-    #[cfg(wp_screens)]
     mod screens {
         use std::cell::RefCell;
         use std::rc::{Rc, Weak};
 
-        use winplayer::app::unix::{ColorScheme, Sink, UiRequest};
+        use winplayer::app::unix::{ColorScheme, Confirm, ConfirmKind, Sink, UiRequest};
         use winplayer::app::{App, AppEvent, Command};
         use winplayer::bridge::{Bridge, Dialog, Shell};
         use winplayer::shell;
         use winplayer::ui::model::ViewModel;
-        use winplayer::ui::{metrics, text, Screens, StartOptions};
+        use winplayer::ui::{metrics, text, Message, MessageKind, Screens, StartOptions, TrayAct};
         use wp_ui::window::{self, WinId};
 
         // The main window's placement: the keys of the Windows app.
@@ -519,6 +500,9 @@ mod linux {
         const KEY_Y: &str = "window.main.y";
         const KEY_W: &str = "window.main.w";
         const KEY_H: &str = "window.main.h";
+        /// The desktop's preference as last heard: D-Bus tells it a moment
+        /// after the first frame, which would flash in the other colours.
+        const KEY_DARK: &str = "desktop.dark";
 
         /// What the bridge, the event subscriber and the sink's hooks share.
         struct Ctx {
@@ -626,10 +610,40 @@ mod linux {
             }
         }
 
-        fn follow_color_scheme(s: ColorScheme) {
-            if wp_ui::theme::set_system(s == ColorScheme::Dark, None) {
-                window::apply_theme();
-            }
+        fn follow_color_scheme(sink: &Sink, s: ColorScheme) {
+            let dark = s == ColorScheme::Dark;
+            window::set_system_dark(dark);
+            sink.with_app(|a| {
+                if a.settings().get_bool(KEY_DARK, false) != dark {
+                    a.settings_mut().set_bool(KEY_DARK, dark);
+                }
+            });
+        }
+
+        /// Shows a question or message of the sink.
+        fn show_confirm(screens: &Screens, c: Confirm) {
+            let kind = match c.kind {
+                ConfirmKind::Question => MessageKind::Question,
+                ConfirmKind::Info => MessageKind::Info,
+                ConfirmKind::Warning => MessageKind::Warning,
+            };
+            let text = c.text.clone();
+            screens.message(Message { kind, text }, move |yes| c.answer(yes));
+        }
+
+        fn show_tray_menu(screens: &Screens, sink: &Weak<Sink>, x: i32, y: i32) {
+            let sink = sink.clone();
+            screens.tray_menu(x, y, move |act| {
+                if let Some(s) = sink.upgrade() {
+                    s.command(match act {
+                        TrayAct::PlayPause => Command::PlayPause,
+                        TrayAct::Prev => Command::Prev,
+                        TrayAct::Next => Command::Next,
+                        TrayAct::Show => Command::ShowWindow,
+                        TrayAct::Exit => Command::Exit,
+                    });
+                }
+            });
         }
 
         /// The app's windows, connected to the App and the sink.
@@ -649,6 +663,7 @@ mod linux {
                 let opts = {
                     let a = app.borrow();
                     text::set_chinese(a.is_chinese());
+                    window::set_system_dark(a.settings().get_bool(KEY_DARK, false));
                     window::set_theme_mode(a.theme_mode());
                     start_options(&a)
                 };
@@ -698,18 +713,21 @@ mod linux {
                     }
                 });
 
-                let weak = Rc::downgrade(sink);
-                sink.set_ui(move |r| match r {
-                    // To do (U1): show the drawn popup and pass the user's
-                    // choice to `Confirm::answer`. Dropped: "no".
-                    UiRequest::Confirm(c) => drop(c),
-                    // To do (U1): the tray menu as a popup at x, y.
-                    UiRequest::TrayMenu { .. } => {
-                        if let Some(s) = weak.upgrade() {
-                            s.command(Command::ShowWindow);
+                let c = Rc::downgrade(&ctx);
+                sink.set_ui(move |r| {
+                    let Some((c, screens)) = c.upgrade().and_then(|c| c.screens().map(|s| (c, s)))
+                    else {
+                        return;
+                    };
+                    match r {
+                        UiRequest::Confirm(q) => show_confirm(&screens, q),
+                        UiRequest::TrayMenu { x, y } => show_tray_menu(&screens, &c.sink, x, y),
+                        UiRequest::ColorScheme(s) => {
+                            if let Some(sink) = c.sink.upgrade() {
+                                follow_color_scheme(&sink, s);
+                            }
                         }
                     }
-                    UiRequest::ColorScheme(s) => follow_color_scheme(s),
                 });
 
                 // Notifications are for when no window is on screen. Called

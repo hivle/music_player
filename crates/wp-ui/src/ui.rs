@@ -437,6 +437,14 @@ impl Ui {
         self.widgets.get(id.0 as usize)?.as_any().downcast_ref()
     }
 
+    /// The first widget of this type.
+    pub fn find<W: Widget>(&self) -> Option<WidgetId> {
+        self.widgets
+            .iter()
+            .position(|w| w.as_any().is::<W>())
+            .map(|i| WidgetId(i as u32))
+    }
+
     /// Changes a widget and repaints it (old and new bounds).
     pub fn update<W: Widget, R>(&mut self, id: WidgetId, f: impl FnOnce(&mut W) -> R) -> Option<R> {
         let w = self.widgets.get_mut(id.0 as usize)?;
@@ -1252,7 +1260,13 @@ impl Ui {
     /// the handler. True if used.
     pub(crate) fn key_down(&mut self, h: &mut dyn Handler, key: Key) -> bool {
         let mut used = false;
-        if key.vk == VK_TAB && !key.ctrl && !key.alt {
+        // A text field's Tab is the app's first (the search box hands the
+        // focus to the list), as with the native control on Windows.
+        #[cfg(not(windows))]
+        if key.vk == VK_TAB && self.focused_field().is_some() {
+            used = h.key(self, key);
+        }
+        if !used && key.vk == VK_TAB && !key.ctrl && !key.alt {
             self.set_show_focus(true);
             used = self.focus_next(key.shift);
         }

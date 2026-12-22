@@ -2653,3 +2653,34 @@ fn playing_albums_and_the_whole_library() {
         assert_eq!(titles(&h.app).len(), 2);
     }
 }
+
+#[test]
+#[cfg(not(windows))]
+fn folder_names_with_the_separator_come_back() {
+    let tmp = TempDir::new("app_bar_folder");
+    let (one, two) = (tmp.path("Live|1998"), tmp.path("Ends|"));
+    for d in [&one, &two] {
+        std::fs::create_dir_all(d).unwrap();
+        write_wav(&paths::join(d, "a.wav"), 0.05, 8000);
+    }
+    let data = tmp.path("data");
+    let mut h = Harness::new(&data, None);
+    h.app.start(&[]);
+    assert!(h.app.add_music_folder(&two));
+    assert!(h.app.add_music_folder(&one));
+    h.app.quit();
+    drop(h);
+    let mut h = Harness::new(&data, None);
+    assert_eq!(h.app.folders(), [two, one]);
+    h.app.start(&[]);
+    wait_scan(&mut h);
+    assert_eq!(h.app.library().tracks().len(), 2);
+    drop(h);
+    // As before for everything else.
+    assert_eq!(playlists::split_folders("|/a|/b|"), ["/a", "/b"]);
+    assert_eq!(playlists::split_folders("||/a||||/b"), ["/a||/b"]);
+    assert_eq!(
+        playlists::join_folders(&["/a".into(), "/b".into()]),
+        "/a|/b"
+    );
+}

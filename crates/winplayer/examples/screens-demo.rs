@@ -17,19 +17,10 @@
 // (Plain comments, not doc comments: a development shim include!s this
 // file.)
 
-#[cfg(not(windows))]
-fn main() {
-    eprintln!(
-        "screens-demo runs on Windows only (cross-build with --target x86_64-pc-windows-gnu)"
-    );
-}
-
-#[cfg(windows)]
 fn main() {
     demo::main();
 }
 
-#[cfg(windows)]
 mod demo {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -91,6 +82,7 @@ mod demo {
 
     /// Runs queued messages for a moment, so the main window is on screen
     /// and painted before a popup is opened over it.
+    #[cfg(windows)]
     fn settle() {
         use windows::Win32::UI::WindowsAndMessaging::{
             DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
@@ -109,6 +101,65 @@ mod demo {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    /// Runs `f` once the main window is on screen and painted, so a popup
+    /// opens where it belongs.
+    #[cfg(windows)]
+    fn when_settled(f: impl FnOnce() + 'static) {
+        settle();
+        f();
+    }
+
+    /// The loop must run for that here: `f` comes from it a moment later.
+    #[cfg(not(windows))]
+    fn when_settled(f: impl FnOnce() + 'static) {
+        thread_local! {
+            static NEXT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        }
+        NEXT.with(|n| *n.borrow_mut() = Some(Box::new(f)));
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            window::post(|| {
+                if let Some(f) = NEXT.with(|n| n.borrow_mut().take()) {
+                    f();
+                }
+            });
+        });
+    }
+
+    /// The mockup's pointer, selection and popup for each screen.
+    fn stage(screens: &Screens, screen: &str) {
+        match screen {
+            "playlist" | "menu" | "options" => {
+                screens.demo(Demo::Select(vec![6]));
+                screens.demo(Demo::HoverRow(8));
+            }
+            "picker" | "upnext" => screens.demo(Demo::Select(vec![6])),
+            "albums" => screens.demo(Demo::HoverRow(2)),
+            "songs" => {
+                screens.demo(Demo::ScrollTo(17));
+                screens.demo(Demo::FocusList);
+            }
+            "history" => screens.demo(Demo::HoverRow(1)),
+            "lyrics" => screens.demo(Demo::HoverLyric(3)),
+            _ => {}
+        }
+        match screen {
+            "menu" => screens.demo(Demo::SettingsMenu),
+            "options" => screens.demo(Demo::OptionsMenu),
+            "picker" => screens.demo(Demo::Picker),
+            "ask" => screens.demo(Demo::AskClose),
+            "upnext" => screens.demo(Demo::UpNext),
+            "songs" => screens.demo(Demo::ContextMenu(31)),
+            _ => {}
+        }
+        // The popup opens from the event loop (the screens' pump, deferred
+        // by `demo` above); what is deferred here runs right after it:
+        // the pointer goes over its item or, for "options", the submenu
+        // is asked for (and opens one turn later).
+        let s = screens.clone();
+        window::defer(move || s.demo_settle());
     }
 
     pub fn main() {
@@ -182,38 +233,7 @@ mod demo {
             eprintln!("screens-demo: could not create the window");
             return;
         };
-        settle();
-        // The mockup's pointer and selection for each screen.
-        match screen.as_str() {
-            "playlist" | "menu" | "options" => {
-                screens.demo(Demo::Select(vec![6]));
-                screens.demo(Demo::HoverRow(8));
-            }
-            "picker" | "upnext" => screens.demo(Demo::Select(vec![6])),
-            "albums" => screens.demo(Demo::HoverRow(2)),
-            "songs" => {
-                screens.demo(Demo::ScrollTo(17));
-                screens.demo(Demo::FocusList);
-            }
-            "history" => screens.demo(Demo::HoverRow(1)),
-            "lyrics" => screens.demo(Demo::HoverLyric(3)),
-            _ => {}
-        }
-        match screen.as_str() {
-            "menu" => screens.demo(Demo::SettingsMenu),
-            "options" => screens.demo(Demo::OptionsMenu),
-            "picker" => screens.demo(Demo::Picker),
-            "ask" => screens.demo(Demo::AskClose),
-            "upnext" => screens.demo(Demo::UpNext),
-            "songs" => screens.demo(Demo::ContextMenu(31)),
-            _ => {}
-        }
-        // The popup opens from the event loop (the screens' pump, deferred
-        // by `demo` above); what is deferred here runs right after it:
-        // the pointer goes over its item or, for "options", the submenu
-        // is asked for (and opens one turn later).
-        let s = screens.clone();
-        window::defer(move || s.demo_settle());
+        when_settled(move || stage(&screens, &screen));
         let code = window::run();
         wp_ui::gfx::shutdown();
         std::process::exit(code);

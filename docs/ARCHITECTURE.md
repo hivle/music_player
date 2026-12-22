@@ -51,9 +51,11 @@ New with the Rust app (no C++ counterpart), all in `crates/winplayer`:
 |---|---|---|
 | `app::notices` | tray notifications (a track started while no window is on screen; the one-time "still playing" hint) and the update reminder's schedule and state | `app/tests_notices.rs` (Linux) |
 | `shell::tray` (notifications), `shell::wheel` | `Shell_NotifyIcon` `NIF_INFO` on the tray icon; a `WH_MOUSE_LL` hook that exists only while the pointer is over the icon and turns the wheel into volume steps | in `shell/wheel.rs`, `app/win.rs` (Wine) |
-| `shell::front` | which window is in front and whether it is full screen: pure decisions (`classify`, `must_yield`, `AutoMini`) and, on Windows, `Watch` (`SetWinEventHook`, out of context; hooked only while "Always on top" or "Mini mode when I click away" needs it; no polling). Off Windows `Watch` never reports | `shell/front_tests.rs` (Linux) |
+| `shell::front` | which window is in front and whether it is full screen: pure decisions (`classify`, `must_yield`, `AutoMini`) and, on Windows, `Watch` (`SetWinEventHook`, out of context; hooked only while "Always on top" or "Mini mode when I click away" needs it; no polling). On X11 `Watch` hears of `_NET_ACTIVE_WINDOW` and `_NET_WM_STATE_FULLSCREEN` through `wp_ui::window::watch_front` (a thread asleep on the display connection); every full-screen window counts as borderless. `on_top_support` says which on-top options the window manager can carry out: the menu hides the others | `shell/front_tests.rs` (Linux) |
 | `app::unix` | the Linux host (`Sink`), the counterpart of `app::win`: wake-ups through `wp_ui::window::post`, timers on a thread that sleeps until one is due, D-Bus events, forwarded files, signals. File dialogs are asynchronous; questions go to the UI as a `Confirm` (`Sink::set_ui`) | `app/unix_tests.rs` (Linux); `examples/controller-smoke.rs` |
-| `shell::instance_unix`, `shell::signals` | single instance through a locked file and a Unix socket in `$XDG_RUNTIME_DIR`; SIGTERM / SIGINT / SIGHUP save and quit | in `shell/instance_unix.rs`, `app/unix_tests.rs` |
+| `ui::input` | the search box and the name prompt: the native EDIT on Windows, `wp_ui::textfield::TextField` elsewhere, with the same events | `wp-ui/src/textfield_tests.rs` |
+| `ui::popup` (`Message`, tray menu) | questions, messages and the tray menu drawn in the app's style, where there is no native one (`Screens::message`, `Screens::tray_menu`; Linux) | — |
+| `shell::instance_unix`, `shell::signals` | single instance through a locked file and a Unix socket in `$XDG_RUNTIME_DIR`; SIGTERM / SIGINT / SIGHUP save and quit; when the display server goes away Xlib ends the process, and `Sink::save_on_exit` saves then | in `shell/instance_unix.rs`, `app/unix_tests.rs` |
 | `update` | the update reminder's portable part (version file, numeric version compare, once-a-day rule, `Fetcher` trait) and the WinHTTP download (Windows). Inert unless `WP_UPDATE_URL` is set at build time | in `update.rs` (Linux) |
 
 The app makes no network request except that optional update check, and
@@ -142,7 +144,7 @@ formats for everything the user created, so switching the exe keeps it all.
 | data | location and format |
 |---|---|
 | data directory | `%APPDATA%\WinPlayer` on Windows; `$XDG_CONFIG_HOME/winplayer` or `~/.config/winplayer` on Linux; `~/Library/Application Support/WinPlayer` on macOS; the `WP_DATA_DIR` environment variable overrides all three |
-| settings | `settings.ini`: UTF-8 `key=value` lines, keys sorted on save, `#` comments, values escape `\\`, `\n`, `\r`; same key names as the C++ app |
+| settings | `settings.ini`: UTF-8 `key=value` lines, keys sorted on save, `#` comments, values escape `\\`, `\n`, `\r`; same key names as the C++ app. Off Windows a `|` in a music folder's own name is doubled in `library.folders` |
 | playlists | `playlists/<id>.m3u8` (+ settings keys `playlists.order`, `playlists.name.<id>`): M3U8 with `#EXTINF`, `#EXTALB`, `#WP-CUE` |
 | history | `history.m3u8`, most recent first, absolute paths |
 | session | `queue.m3u8` + `session.*` settings keys |
@@ -190,10 +192,8 @@ the system it was built on, so releases are built on Ubuntu 22.04 (glibc 2.35).
 Both scripts rewrite build paths (`scripts/release-lib.sh`) and fail if the
 result still holds one, or the repository's address.
 
-`packaging/linux/NOT-READY` keeps the CI from building and publishing the
-Linux package. Delete it once `crates/winplayer` opens a real window on Linux
-and `scripts/e2e-linux.sh` passes; nothing else has to change. That test
-expects the window to set `_NET_WM_PID` and accept `WM_DELETE_WINDOW` (winit
+The CI builds and publishes the Linux package too (a file
+`packaging/linux/NOT-READY` would stop it). `scripts/e2e-linux.sh` expects the window to set `_NET_WM_PID` and accept `WM_DELETE_WINDOW` (winit
 does both), and the menu entry expects the window class `winplayer`.
 
 ## Targets
