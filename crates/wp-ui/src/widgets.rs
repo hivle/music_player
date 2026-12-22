@@ -9,6 +9,7 @@
 
 use std::any::Any;
 
+use crate::bars::{self, Bars};
 use crate::geom::Rect;
 use crate::gfx::{self, TextStyle};
 use crate::icons::{self, Icon, Transport};
@@ -1509,8 +1510,9 @@ impl Widget for ListView {
 // LCD
 // ---------------------------------------------------------------------------
 
-/// The LCD: 7-segment elapsed time · `NEXT <title> ▾` · `/ total`.
-/// Clicking NEXT emits `Clicked` (opens Up next).
+/// The LCD: 7-segment elapsed time · `NEXT <title> ▾` · the jumping bars
+/// (if they are on) · `/ total`. Clicking NEXT emits `Clicked` (opens Up
+/// next).
 pub struct Lcd {
     /// Shared widget state.
     pub base: WidgetBase,
@@ -1528,12 +1530,17 @@ pub struct Lcd {
     /// wider LCD raises it by what it gained).
     pub next_room_max: f32,
     over_next: bool,
+    /// The jumping bars and what their place was worked out for; `None` =
+    /// off, and nothing of them is laid out or drawn.
+    bars: Option<Bars>,
 }
 
 const LCD_PAD: f32 = 7.0;
 const LCD_GAP: f32 = 7.0;
 const LCD_DIGIT_H: f32 = 15.0;
 const NEXT_ROOM_MAX: f32 = 102.0;
+const LCD_BARS_H: f32 = 20.0;
+const LCD_BARS_ROWS: usize = 7;
 
 impl Lcd {
     /// An LCD in `rect` (26 tall).
@@ -1547,7 +1554,43 @@ impl Lcd {
             next_tooltip: String::new(),
             next_room_max: NEXT_ROOM_MAX,
             over_next: false,
+            bars: None,
         }
+    }
+
+    /// Shows this many jumping bars (0 = none, and the LCD is as it was
+    /// without them). Call it again after changing `base.rect` or `total`:
+    /// it puts them in their place, which they keep whether or not
+    /// anything plays.
+    pub fn set_bars(&mut self, n: usize) {
+        if n == 0 {
+            self.bars = None;
+            return;
+        }
+        let r = self.base.rect;
+        // A total of up to 9:59 takes the same room as none at all, so the
+        // bars stand still from song to song.
+        let total = gfx::measure(&self.total, &Self::total_style()).0;
+        let least = gfx::measure("/ 0:00", &Self::total_style()).0;
+        let right = r.r - 1.0 - LCD_PAD - total.max(least) - LCD_GAP;
+        let top = r.cy() - LCD_BARS_H / 2.0;
+        let place = Rect::new(right - bars::width(n), top, right, top + LCD_BARS_H);
+        match &mut self.bars {
+            Some(b) => b.place(place, n),
+            None => self.bars = Some(Bars::new(place, n, LCD_BARS_ROWS)),
+        }
+    }
+
+    /// The jumping bars, if they are on.
+    pub fn bars(&self) -> Option<&Bars> {
+        self.bars.as_ref()
+    }
+
+    /// The jumping bars, to set their levels. What has to be repainted then
+    /// is what [`Bars::set`] returns, not the whole LCD: use
+    /// `Ui::update_quiet`.
+    pub fn bars_mut(&mut self) -> Option<&mut Bars> {
+        self.bars.as_mut()
     }
 
     fn label_style() -> TextStyle {
@@ -1567,7 +1610,10 @@ impl Lcd {
         let r = self.base.rect;
         let x0 = r.l + 1.0 + LCD_PAD + seg7::width_for_height(&self.elapsed, LCD_DIGIT_H) + LCD_GAP;
         let total_w = gfx::measure(&self.total, &Self::total_style()).0;
-        let total_l = r.r - 1.0 - LCD_PAD - total_w;
+        let total_l = match &self.bars {
+            Some(b) => b.rect().l,
+            None => r.r - 1.0 - LCD_PAD - total_w,
+        };
         let label_w = gfx::measure("NEXT", &Self::label_style()).0;
         let title_w = gfx::measure(&self.next, &Self::title_style()).0;
         // CSS: margin 0 -4px, 1px border, padding 0 4px, so the content
@@ -1598,6 +1644,15 @@ impl Widget for Lcd {
         let t = p.theme;
         let r = self.base.rect;
         skin::lcd_panel(p, r);
+        if let Some(b) = &self.bars {
+            b.paint(p);
+            // Between a step of the bars and the texts beside them is more
+            // than a pixel's margin: nothing else to lay out for it.
+            let (c, a) = (p.clip(), b.rect().inflate(2.5, 6.0));
+            if c.l >= a.l && c.r <= a.r && c.t >= a.t && c.b <= a.b {
+                return;
+            }
+        }
         let inner_t = r.t + 1.0;
         let inner_h = r.h() - 2.0;
         let sy = inner_t + (inner_h - LCD_DIGIT_H) / 2.0;

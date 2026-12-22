@@ -45,6 +45,7 @@ block2 = { workspace = true }
 objc2 = { workspace = true }
 objc2-core-foundation = { workspace = true }
 objc2-app-kit = { workspace = true, features = [
+    "NSAccessibility",
     "NSApplication",
     "NSButton",
     "NSControl",

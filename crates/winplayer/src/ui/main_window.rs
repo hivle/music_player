@@ -45,6 +45,7 @@ use wp_ui::window::{
 
 use crate::shell::front;
 
+use super::bars;
 use super::draw::{self, Frame};
 use super::input::{self, Input, InputEvent, InputKind, InputOwner};
 use super::list::{List, ListOut};
@@ -387,7 +388,12 @@ pub(super) struct MainWin {
     /// What the slim lyric line shows (lyrics identity, line, sung step),
     /// so a tick that changes nothing allocates nothing.
     lline_key: Option<(usize, usize, u32)>,
+    /// Moves the jumping bars of the LCD.
+    bars: bars::Runner,
 }
+
+/// The LCD's jumping bars.
+const LCD_BARS: bars::BarsOf<Lcd> = Lcd::bars_mut;
 
 fn caption_items() -> Vec<CapItem> {
     let item = |kind, w, tip: String| CapItem {
@@ -579,6 +585,7 @@ impl MainWin {
             top: 0.0,
             search_l: 131.0,
             lline_key: None,
+            bars: bars::Runner::default(),
         }
     }
 
@@ -1065,6 +1072,7 @@ impl MainWin {
             .snap
             .as_ref()
             .is_some_and(|s| s.settings.update.is_some());
+        let bars = self.snap.as_ref().is_some_and(|s| s.settings.bars);
         let top = metrics::banner_height(notice);
         if top != self.top {
             let dy = top - self.top;
@@ -1113,6 +1121,7 @@ impl MainWin {
             ui.update::<Lcd, _>(id, |l| {
                 l.base.rect = c(80.0, 72.0, 250.0 + x, 26.0);
                 l.next_room_max = 102.0 + x;
+                l.set_bars(if bars { metrics::lcd_bars(x) } else { 0 });
             });
         }
         if let Some(id) = ids.lline {
@@ -1299,11 +1308,20 @@ impl MainWin {
         self.schedule(ui, &p);
     }
 
-    /// Plans the next tick while playing: the frame rate only while a
-    /// karaoke sweep is moving; otherwise one tick when the next second,
-    /// seek-bar pixel or lyric line is due (a few wake-ups a second).
+    /// Plans the next tick while playing: the frame rate only while the
+    /// jumping bars or a karaoke sweep are moving; otherwise one tick when
+    /// the next second, seek-bar pixel or lyric line is due (a few wake-ups
+    /// a second).
     fn schedule(&mut self, ui: &mut Ui, p: &Player) {
         let s = self.snap();
+        if self.bars.wants(&s, p) {
+            // They move at every frame, and all else with them.
+            ui.start_animation();
+            return;
+        }
+        if let Some(id) = self.ids.lcd {
+            self.bars.rest(ui, &self.sh, id, LCD_BARS);
+        }
         if p.state != PlayState::Playing || s.now.is_none() {
             ui.stop_animation();
             return;
@@ -1429,6 +1447,13 @@ impl MainWin {
         if kind == ListKind::Playlist && !r.rows.is_empty() {
             self.sh.cmd(Command::Remove(r));
         }
+    }
+
+    /// Whether the point is on the LCD's jumping bars.
+    fn over_bars(&self, ui: &Ui, x: f32, y: f32) -> bool {
+        let lcd = self.ids.lcd.and_then(|id| ui.get::<Lcd>(id));
+        let bars = lcd.and_then(|l| l.bars());
+        bars.is_some_and(|b| b.rect().inflate(3.0, 3.0).contains(x, y))
     }
 
     fn context_menu_at(&mut self, ui: &mut Ui, x: f32, y: f32) {
@@ -1681,6 +1706,13 @@ impl Handler for MainWin {
     }
 
     fn paint(&mut self, ui: &Ui, p: &mut Painter) {
+        // A step of the jumping bars: all of it lies on the LCD.
+        if let Some(r) = self.ids.lcd.and_then(|id| ui.rect(id)) {
+            let (r, a) = (r.inset(2.0), p.clip());
+            if a.l >= r.l + 4.0 && a.r <= r.r - 4.0 && a.t >= r.t && a.b <= r.b {
+                return;
+            }
+        }
         let (w, h) = ui.size();
         let s = self.snap();
         let t = p.theme;
@@ -1886,6 +1918,9 @@ impl Handler for MainWin {
             let anchor = Anchor::at(Owner::Main, x, y);
             self.sh
                 .send(Do::Open(PopupReq::PlaylistMenu(id), anchor, 0));
+        } else if at.is_some() && self.over_bars(ui, x, y) {
+            let anchor = Anchor::at(Owner::Main, x, y);
+            self.sh.send(Do::Open(PopupReq::Bars, anchor, 0));
         } else if y < 132.0 + self.top && widget.is_none_or(|w| Some(w) == self.ids.cover) {
             let anchor = Anchor::at(Owner::Main, x, y);
             self.sh.send(Do::Open(PopupReq::Settings, anchor, 0));
@@ -1893,7 +1928,7 @@ impl Handler for MainWin {
         true
     }
 
-    fn tick(&mut self, ui: &mut Ui, _dt: f32) {
+    fn tick(&mut self, ui: &mut Ui, dt: f32) {
         let Some(p) = self.sh.player_now() else {
             // The model is busy (a dialog): look again shortly.
             ui.tick_after(100);
@@ -1911,6 +1946,9 @@ impl Handler for MainWin {
             }
         }
         let s = self.snap();
+        if let Some(id) = self.ids.lcd.filter(|_| self.bars.wants(&s, &p)) {
+            self.bars.step(ui, &self.sh, id, LCD_BARS, dt);
+        }
         if !s.view.lyrics {
             self.update_lyric_line(ui, p.position);
         }
@@ -1931,6 +1969,13 @@ impl Handler for MainWin {
             }
         }
         self.schedule(ui, &p);
+    }
+
+    fn animation(&mut self, ui: &mut Ui, running: bool) {
+        // Hidden or minimised, too: the bars come back from rest.
+        if let Some(id) = self.ids.lcd.filter(|_| !running) {
+            self.bars.rest(ui, &self.sh, id, LCD_BARS);
+        }
     }
 
     fn theme_changed(&mut self, ui: &mut Ui) {

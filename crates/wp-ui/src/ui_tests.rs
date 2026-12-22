@@ -71,6 +71,8 @@ struct Rec {
     menus: Vec<Menu>,
     capture: bool,
     hit: Option<Hit>,
+    /// What [`Handler::animation`] said.
+    ticks: Vec<bool>,
 }
 
 impl Handler for Rec {
@@ -87,6 +89,9 @@ impl Handler for Rec {
     fn key(&mut self, _ui: &mut Ui, k: Key) -> bool {
         self.keys.push(k.vk);
         true
+    }
+    fn animation(&mut self, _ui: &mut Ui, running: bool) {
+        self.ticks.push(running);
     }
     fn hit_test(&mut self, _ui: &Ui, _x: f32, _y: f32) -> Option<Hit> {
         self.hit
@@ -264,4 +269,72 @@ fn hit_areas_edges_first_then_widgets_then_the_handler() {
         ui.hit_area(&mut h, Resize::Both, true, (2, 2), wr),
         HitArea::Client
     );
+}
+
+/// Shows a tooltip on a part of the window that drags it.
+struct Sign(WidgetBase);
+
+impl Widget for Sign {
+    fn base(&self) -> &WidgetBase {
+        &self.0
+    }
+    fn base_mut(&mut self) -> &mut WidgetBase {
+        &mut self.0
+    }
+    fn paint(&self, _p: &mut Painter) {}
+    fn hit_test(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+    fn tip_only(&self, x: f32, y: f32) -> bool {
+        self.0.rect.contains(x, y)
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+#[test]
+fn a_tooltip_on_a_part_that_drags_the_window() {
+    let (mut ui, a, _) = ui_with_two();
+    let sign = ui.add(Sign(WidgetBase::new(Rect::xywh(100.0, 10.0, 50.0, 20.0))));
+    let mut h = Rec::default();
+    // It takes no clicks: the window is dragged there.
+    assert_eq!(ui.widget_at(120.0, 15.0), None);
+    let wr = PxRect {
+        left: 0,
+        top: 0,
+        right: 300,
+        bottom: 100,
+    };
+    let area = ui.hit_area(&mut h, Resize::None, false, (120, 15), wr);
+    assert_eq!(area, HitArea::Caption);
+    // But the pointer is over it, for the tooltip.
+    assert!(ui.caption_moved(&mut h, 120.0, 15.0));
+    assert_eq!(ui.hovered(), Some(sign));
+    assert!(!ui.caption_moved(&mut h, 200.0, 15.0));
+    assert_eq!(ui.hovered(), None);
+    assert!(ui.caption_moved(&mut h, 120.0, 15.0));
+    ui.pointer_moved(&mut h, 15.0, 15.0);
+    assert_eq!(ui.hovered(), Some(a));
+    // Not while something is held down.
+    ui.left_down(&mut h, 15.0, 15.0, false);
+    assert!(!ui.caption_moved(&mut h, 120.0, 15.0));
+    assert_eq!(ui.hovered(), Some(a));
+}
+
+#[test]
+fn the_handler_hears_when_its_ticks_begin_and_end() {
+    let (mut ui, _, _) = ui_with_two();
+    let mut h = Rec::default();
+    ui.dispatch_events(&mut h);
+    assert!(h.ticks.is_empty());
+    // (What `update_animation` finds out about a real window.)
+    for on in [true, true, false, false, true] {
+        ui.timer_on = on;
+        ui.dispatch_events(&mut h);
+    }
+    assert_eq!(h.ticks, [true, false, true]);
 }

@@ -88,6 +88,8 @@ pub(super) enum PopupReq {
     Options,
     /// Submenu: sort a playlist.
     SortBy(u64),
+    /// Right click on the jumping bars.
+    Bars,
     /// The name prompt.
     Prompt(PromptFor),
     /// The first close: "Keep playing in the tray, or exit?" (or "in the
@@ -105,7 +107,10 @@ impl PopupReq {
             PopupReq::Settings => Kind::Settings,
             PopupReq::Picker => Kind::Picker,
             PopupReq::UpNext => Kind::UpNext,
-            PopupReq::Context { .. } | PopupReq::PlaylistMenu(_) | PopupReq::Tray => Kind::Context,
+            PopupReq::Context { .. }
+            | PopupReq::PlaylistMenu(_)
+            | PopupReq::Bars
+            | PopupReq::Tray => Kind::Context,
             PopupReq::AddTo(_) | PopupReq::Folders | PopupReq::Options | PopupReq::SortBy(_) => {
                 Kind::Sub
             }
@@ -776,6 +781,13 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     ),
                     |e| e.mark = check(st.auto_mini),
                 ),
+                with(
+                    entry(
+                        tr("Jumping bars", "跳动频谱"),
+                        Act::Cmd(Command::SetBars(!st.bars)),
+                    ),
+                    |e| e.mark = check(st.bars),
+                ),
                 Item::Sep,
                 with(
                     entry(
@@ -847,6 +859,13 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 ),
             ]);
             menu(items, 284.0, true)
+        }
+        PopupReq::Bars => {
+            let items = vec![entry(
+                tr("Hide the bars", "隐藏跳动频谱"),
+                Act::Cmd(Command::SetBars(false)),
+            )];
+            menu(items, 150.0, true)
         }
         PopupReq::SortBy(id) => {
             let items = vec![

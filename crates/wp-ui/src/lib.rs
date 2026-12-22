@@ -13,6 +13,7 @@
 //! softbuffer, with the X11 requests winit lacks in `window_x11.rs` and the
 //! AppKit ones in `window_macos.rs`).
 
+pub mod bars;
 pub mod geom;
 pub mod icons;
 pub mod json;

@@ -535,8 +535,10 @@ pub(super) fn viewable(w: &WinitWindow) -> bool {
     native(w).is_some_and(|(_, n)| n.isVisible() && !n.isMiniaturized() && n.isOnActiveSpace())
 }
 
-pub(super) fn minimized(w: &WinitWindow) -> bool {
-    native(w).is_some_and(|(_, n)| n.isMiniaturized())
+/// Whether the window is in the Dock, and whether it is [`viewable`].
+pub(super) fn on_screen(w: &WinitWindow) -> (bool, bool) {
+    let minimized = native(w).is_some_and(|(_, n)| n.isMiniaturized());
+    (minimized, viewable(w))
 }
 
 /// Whether the window fills its screen's work area. (`isZoomed` does not

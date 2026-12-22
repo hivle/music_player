@@ -55,6 +55,15 @@ pub fn read_scheme(legacy: bool) -> Msg {
     .args(vec![Value::str(APPEARANCE), Value::str("color-scheme")])
 }
 
+/// The call that asks whether the desktop animates things: GNOME's
+/// setting, which the portals of GTK desktops hand out too.
+pub fn read_animations() -> Msg {
+    Msg::call(NAME, PATH, SETTINGS, "Read").args(vec![
+        Value::str("org.gnome.desktop.interface"),
+        Value::str("enable-animations"),
+    ])
+}
+
 /// Both cases of a glob (`*.mp3` → `*.mp3`, `*.MP3`).
 fn cased(globs: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(globs.len() * 2);

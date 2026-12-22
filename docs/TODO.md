@@ -75,6 +75,17 @@ Settings keys: `window.on_top`, `window.mini.on_top`,
 `window.over_borderless`, `window.auto_mini`; `general.close_to_tray`
 missing = never chosen.
 
+## Jumping bars
+
+Built (`docs/design/notes.md`, "Jumping bars"; `docs/ARCHITECTURE.md`, "The
+jumping bars"). Tested on a virtual display and under Wine. Still to check:
+
+- on real hardware: that they keep time with what is heard (Bluetooth
+  headphones above all), and at 125 % to 200 %;
+- on a Mac: nothing but the type check has seen them there;
+- KDE and other desktops without GNOME's `enable-animations` setting are not
+  asked whether they want less motion.
+
 ## Same close behaviour on every system
 
 Built for Windows and Linux. Closing the window asks once "Keep playing …, or

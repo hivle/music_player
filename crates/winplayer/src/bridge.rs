@@ -18,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
+use wp_audio::spectrum::Spectrum;
 use wp_core::library::Library;
 use wp_core::paths;
 use wp_core::track::TrackInfo;
@@ -120,6 +121,8 @@ pub struct Bridge {
     gen: Rc<Cell<u64>>,
     cache: RefCell<ListCache>,
     covers: RefCell<CoverIds>,
+    /// The jumping bars, once a window has shown them.
+    spectrum: RefCell<Option<Spectrum>>,
 }
 
 impl std::fmt::Debug for Bridge {
@@ -293,6 +296,7 @@ impl Bridge {
                 ..ListCache::default()
             }),
             covers: RefCell::new(CoverIds::default()),
+            spectrum: RefCell::new(None),
         }
     }
 
@@ -1007,6 +1011,7 @@ impl ViewModel for Bridge {
             mini_on_top: a.mini_on_top(),
             over_borderless: a.over_borderless(),
             auto_mini: a.auto_mini(),
+            bars: a.bars(),
             resume: a.resume_on_start(),
             language: match a.language() {
                 app::Language::Auto => Language::Auto,
@@ -1036,6 +1041,22 @@ impl ViewModel for Bridge {
             _ => None,
         })
         .flatten()
+    }
+
+    fn spectrum(&self, bands: usize, dt: f32, show: &mut dyn FnMut(&[f32], &[f32])) -> bool {
+        let mut bars = self.spectrum.borrow_mut();
+        let bars = bars.get_or_insert_with(|| Spectrum::new(bands));
+        bars.set_bands(bands);
+        let up = self.read_opt(|a| a.update_spectrum(bars, dt));
+        show(bars.levels(), bars.peaks());
+        up.unwrap_or_else(|| !bars.at_rest())
+    }
+
+    fn spectrum_off(&self) {
+        self.read(App::end_spectrum);
+        if let Some(bars) = self.spectrum.borrow_mut().as_mut() {
+            bars.reset();
+        }
     }
 
     fn command(&mut self, cmd: Command) {
@@ -1216,6 +1237,7 @@ impl ViewModel for Bridge {
             Command::SetOnTop(on) => self.call(|a| a.set_on_top(on)),
             Command::SetOverBorderless(on) => self.call(|a| a.set_over_borderless(on)),
             Command::SetAutoMini(on) => self.call(|a| a.set_auto_mini(on)),
+            Command::SetBars(on) => self.call(|a| a.set_bars(on)),
             Command::SetResume(on) => self.call(|a| a.set_resume_on_start(on)),
             Command::SetNotify(on) => self.call(|a| a.set_notify_on_track_change(on)),
             Command::SetUpdateCheck(on) => self.call(|a| a.set_update_check(on)),
@@ -3149,6 +3171,62 @@ mod tests {
         assert!(!f.b.settings().ask_close);
         f.b.command(Command::Close);
         assert!(f.app.borrow().is_quitting());
+    }
+
+    #[test]
+    fn the_jumping_bars_are_on_unless_less_motion_is_asked_for() {
+        let tmp = TempDir::new("bridge_bars");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        assert!(f.b.settings().bars, "on by default");
+        // The desktop's answer comes after the start (Linux), and is known
+        // at the next one.
+        f.app.borrow_mut().set_less_motion(true);
+        assert!(!f.b.settings().bars);
+        assert!(f.app.borrow().settings().has("desktop.less_motion"));
+        // The user's own choice counts more, either way.
+        f.b.command(Command::SetBars(true));
+        assert!(f.b.settings().bars);
+        assert!(f.app.borrow().settings().get_bool("window.bars", false));
+        f.app.borrow_mut().set_less_motion(false);
+        f.app.borrow_mut().set_less_motion(true);
+        assert!(f.b.settings().bars);
+        f.b.command(Command::SetBars(false));
+        f.app.borrow_mut().set_less_motion(false);
+        assert!(!f.b.settings().bars);
+
+        // Known before the start (Windows, macOS).
+        let tmp = TempDir::new("bridge_bars_still");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |c| c.less_motion = true);
+        assert!(!f.b.settings().bars);
+        f.b.command(Command::SetBars(true));
+        assert!(f.b.settings().bars);
+    }
+
+    #[test]
+    fn the_engine_measures_only_while_somebody_looks_at_the_bars() {
+        let tmp = TempDir::new("bridge_spectrum");
+        let f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let measures = || f.app.borrow().measures_spectrum();
+        assert!(!measures());
+        // Nothing plays: at rest, as many bars as asked for.
+        for n in [11, 14, 11] {
+            let mut seen = Vec::new();
+            let up = f.b.spectrum(n, 0.033, &mut |levels, caps| {
+                assert_eq!(levels.len(), caps.len());
+                assert!(levels.iter().chain(caps).all(|&v| v == 0.0));
+                seen.push(levels.len());
+            });
+            assert!(!up);
+            assert_eq!(seen, [n]);
+            assert!(measures());
+        }
+        f.b.spectrum_off();
+        assert!(!measures());
+        // (With the App busy or gone nothing breaks.)
+        let busy = f.app.borrow_mut();
+        f.b.spectrum(11, 0.033, &mut |_, _| {});
+        f.b.spectrum_off();
+        drop(busy);
     }
 
     #[test]

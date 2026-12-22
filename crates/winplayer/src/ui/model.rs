@@ -367,6 +367,8 @@ pub struct SettingsState {
     pub over_borderless: bool,
     /// Mini mode when another application is activated.
     pub auto_mini: bool,
+    /// The jumping bars (spectrum) in the LCD and the mini strip.
+    pub bars: bool,
     /// Resume the last song on start.
     pub resume: bool,
     /// UI language.
@@ -539,6 +541,8 @@ pub enum Command {
     SetOverBorderless(bool),
     /// "Mini mode when I click away" on / off.
     SetAutoMini(bool),
+    /// "Jumping bars" on / off.
+    SetBars(bool),
     /// Resume the last song on start.
     SetResume(bool),
     /// Tray notification on track change on / off.
@@ -583,6 +587,15 @@ pub trait ViewModel {
     /// yet (start decoding and call [`super::Screens::refresh`] when ready)
     /// or when there is none.
     fn cover(&self, id: CoverId, px: u32) -> Option<Rc<CoverImage>>;
+    /// Moves the jumping bars on by `dt` seconds, towards what is heard now:
+    /// calls `show` once with the levels of `bands` bars (low notes first)
+    /// and the caps over them, 0..=1 each. Returns whether any is still up.
+    /// Called at every frame while the bars move, and never otherwise.
+    fn spectrum(&self, bands: usize, dt: f32, show: &mut dyn FnMut(&[f32], &[f32])) -> bool;
+    /// Nobody sees the bars move any more: the player need not measure
+    /// anything until the next [`spectrum`](Self::spectrum), whose bars
+    /// start at rest.
+    fn spectrum_off(&self);
     /// Does what the user asked.
     fn command(&mut self, cmd: Command);
 }

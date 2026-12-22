@@ -7,11 +7,13 @@
 //                  [--theme light|dark|system] [--mode light|dark|system]
 //                  [--pos X,Y] [--width W] [--height H]
 //                  [--closing tray|minimise|dock|exit] [--no-sound]
-//                  [--live] [--zh] [--log FILE] [--update VERSION]
+//                  [--no-bars] [--paused] [--live] [--zh] [--log FILE] [--update VERSION]
 //
 // --screen puts the window in the state the matching mockup screen shows
 // (selection, hover, open popup); --closing says what closing the window
-// can do on this pretend desktop; --live lets the fake clock run; --update
+// can do on this pretend desktop; the jumping bars stand still at the
+// mockup's step 52 (--no-bars switches them off); --live lets the fake
+// clock run, and the bars move; --update
 // shows the update banner for that version under the title bar (and the
 // Options toggle).
 // Commands the screens send are printed on stderr.
@@ -65,6 +67,12 @@ mod demo {
         }
         fn cover(&self, id: CoverId, px: u32) -> Option<Rc<CoverImage>> {
             self.fake.cover(id, px)
+        }
+        fn spectrum(&self, n: usize, dt: f32, show: &mut dyn FnMut(&[f32], &[f32])) -> bool {
+            self.fake.spectrum(n, dt, show)
+        }
+        fn spectrum_off(&self) {
+            self.fake.spectrum_off();
         }
         fn command(&mut self, cmd: Command) {
             text::debug_log(&format!("command: {cmd:?}"));
@@ -221,6 +229,10 @@ mod demo {
         fake.apply(Command::SetAutoMini(
             args.iter().any(|a| a == "--auto-mini"),
         ));
+        fake.apply(Command::SetBars(!args.iter().any(|a| a == "--no-bars")));
+        if args.iter().any(|a| a == "--paused") {
+            fake.apply(Command::PlayPause);
+        }
         match screen.as_str() {
             "albums" => fake.apply(Command::SetTab(Tab::Albums)),
             "songs" => fake.apply(Command::SetTab(Tab::Songs)),

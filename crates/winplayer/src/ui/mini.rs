@@ -1,11 +1,14 @@
 //! Mini mode (360 × 64, on top unless switched off): cover, the LCD panel (title,
 //! artist, 7-segment elapsed time, a 3px progress line that seeks on
 //! click), the transport, volume and the two caption buttons (back to the
-//! full window, close). Right click opens the settings menu.
+//! full window, close). Right click opens the settings menu. While a song
+//! plays the jumping bars stand in the artist's place, and the tooltip
+//! names the artist.
 
 use std::any::Any;
 use std::rc::Rc;
 
+use wp_ui::bars::{self as wp_bars, Bars};
 use wp_ui::geom::Rect;
 use wp_ui::gfx::TextStyle;
 use wp_ui::icons::{Icon, Transport};
@@ -19,6 +22,7 @@ use wp_ui::window::{
     WidgetId, WinId,
 };
 
+use super::bars;
 use super::draw::{self, Frame};
 use super::main_window::{c, close_tooltip};
 use super::model::*;
@@ -34,9 +38,40 @@ struct MiniLcd {
     artist: String,
     elapsed: String,
     progress: f32,
+    /// The jumping bars, while they are shown instead of the artist.
+    bars: Option<Bars>,
 }
 
+/// The strip's jumping bars.
+const BARS: bars::BarsOf<MiniLcd> = |l| l.bars.as_mut();
+const BARS_N: usize = 14;
+const BARS_ROWS: usize = 4;
+const BARS_H: f32 = 12.0;
+
 impl MiniLcd {
+    /// The top of the title line and the left and right edge of the text.
+    fn text_box(&self) -> (f32, f32, f32) {
+        let r = self.base.rect;
+        (r.t + 1.0 + 5.0, r.l + 1.0 + 8.0, r.r - 1.0 - 7.0)
+    }
+
+    /// The artist's place is taken: the tooltip names them.
+    fn names_artist(&self) -> bool {
+        self.bars.is_some() && !self.artist.is_empty()
+    }
+
+    /// Shows the jumping bars, or the artist.
+    fn show_bars(&mut self, on: bool) {
+        if on == self.bars.is_some() {
+            return;
+        }
+        // They stand on the line the digits stand on.
+        let (top, l, _) = self.text_box();
+        let bottom = top + 18.0 + 11.0;
+        let place = Rect::new(l, bottom - BARS_H, l + wp_bars::width(BARS_N), bottom);
+        self.bars = on.then(|| Bars::new(place, BARS_N, BARS_ROWS));
+    }
+
     fn prog_rect(&self) -> Rect {
         let r = self.base.rect;
         let (l, rr) = (r.l + 1.0 + 8.0, r.r - 1.0 - 7.0);
@@ -62,8 +97,16 @@ impl Widget for MiniLcd {
         let t = p.theme;
         let lcd = self.base.rect;
         skin::lcd_panel(p, lcd);
-        let (l, r) = (lcd.l + 1.0 + 8.0, lcd.r - 1.0 - 7.0);
-        let top = lcd.t + 1.0 + 5.0;
+        let (top, l, r) = self.text_box();
+        if let Some(b) = &self.bars {
+            b.paint(p);
+            // Between a step of the bars and what is beside them is more
+            // than a pixel's margin.
+            let (c, a) = (p.clip(), b.rect().inflate(2.5, 1.0));
+            if c.l >= a.l && c.r <= a.r && c.t >= a.t + 1.0 && c.b <= a.b {
+                return;
+            }
+        }
         p.text(
             &self.title,
             Rect::new(l, top, r, top + 16.0),
@@ -71,12 +114,14 @@ impl Widget for MiniLcd {
             t.c(C::LcdText),
         );
         let segw = seg7::width_for_height(&self.elapsed, 11.0);
-        p.text(
-            &self.artist,
-            Rect::new(l, top + 16.0, r - segw - 6.0, top + 31.0),
-            &TextStyle::role(Font::MiniArtist),
-            t.c(C::LcdText2),
-        );
+        if self.bars.is_none() {
+            p.text(
+                &self.artist,
+                Rect::new(l, top + 16.0, r - segw - 6.0, top + 31.0),
+                &TextStyle::role(Font::MiniArtist),
+                t.c(C::LcdText2),
+            );
+        }
         skin::seven_seg(
             p,
             r - segw,
@@ -101,6 +146,15 @@ impl Widget for MiniLcd {
 
     fn hit_test(&self, x: f32, y: f32) -> bool {
         self.prog_rect().inflate(0.0, 4.0).contains(x, y)
+    }
+
+    fn tip_only(&self, x: f32, y: f32) -> bool {
+        self.names_artist() && self.base.rect.contains(x, y) && !self.hit_test(x, y)
+    }
+
+    fn tooltip(&self) -> Option<String> {
+        self.names_artist()
+            .then(|| format!("{} \u{2013} {}", self.title, self.artist))
     }
 
     fn mouse_up(&mut self, cx: &mut Cx, x: f32, _y: f32, inside: bool) {
@@ -133,6 +187,8 @@ pub(super) struct MiniWin {
     ids: Ids,
     snap: Option<Rc<Snap>>,
     secs: i64,
+    /// Moves the jumping bars.
+    bars: bars::Runner,
 }
 
 impl MiniWin {
@@ -143,6 +199,7 @@ impl MiniWin {
             ids: Ids::default(),
             snap: None,
             secs: -1,
+            bars: bars::Runner::default(),
         }
     }
 
@@ -171,6 +228,7 @@ impl MiniWin {
             artist: String::new(),
             elapsed: "--:--".into(),
             progress: 0.0,
+            bars: None,
         }));
         let mut prev = RoundButton::new(c(194.0, 18.0, 26.0, 26.0), Transport::Prev, false, 11.0);
         prev.base.tooltip = tr("Previous", "上一首").into();
@@ -221,6 +279,7 @@ impl MiniWin {
                 l.title = title;
                 l.artist = artist;
             });
+            self.show_bars(ui, s, p);
         }
         if let Some(id) = ids.caption {
             let tip = close_tooltip(&s.settings);
@@ -278,9 +337,32 @@ impl MiniWin {
         ui.invalidate();
     }
 
-    /// While playing, one tick when the next second or progress pixel is
-    /// due (nothing in mini mode moves continuously).
-    fn schedule(&self, ui: &mut Ui, p: &Player, loaded: bool) {
+    /// The jumping bars stand in the artist's place while they move.
+    fn show_bars(&self, ui: &mut Ui, s: &Snap, p: &Player) {
+        let on = self.bars.wants(s, p);
+        let Some(id) = self.ids.lcd else { return };
+        if ui
+            .get::<MiniLcd>(id)
+            .is_some_and(|l| l.bars.is_some() != on)
+        {
+            ui.update::<MiniLcd, _>(id, |l| l.show_bars(on));
+            ui.refresh_tooltip();
+        }
+    }
+
+    /// While playing, a tick at every frame for the jumping bars; without
+    /// them one when the next second or progress pixel is due (nothing else
+    /// in mini mode moves continuously).
+    fn schedule(&mut self, ui: &mut Ui, p: &Player, loaded: bool) {
+        let s = self.snap();
+        self.show_bars(ui, &s, p);
+        if self.bars.wants(&s, p) {
+            ui.start_animation();
+            return;
+        }
+        if let Some(id) = self.ids.lcd {
+            self.bars.rest(ui, &self.sh, id, BARS);
+        }
         if p.state != PlayState::Playing || !loaded {
             ui.stop_animation();
             return;
@@ -401,28 +483,46 @@ impl Handler for MiniWin {
 
     fn context_menu(
         &mut self,
-        _ui: &mut Ui,
+        ui: &mut Ui,
         _screen: (i32, i32),
         at: Option<(f32, f32)>,
         _widget: Option<WidgetId>,
     ) -> bool {
         let (x, y) = at.unwrap_or((8.0, 40.0));
+        let lcd = self.ids.lcd.and_then(|id| ui.get::<MiniLcd>(id));
+        let bars = lcd.and_then(|l| l.bars.as_ref()).map(Bars::rect);
+        let over = at.is_some() && bars.is_some_and(|r| r.inflate(3.0, 2.0).contains(x, y));
         self.sh.send(Do::Open(
-            PopupReq::Settings,
+            if over {
+                PopupReq::Bars
+            } else {
+                PopupReq::Settings
+            },
             Anchor::at(Owner::Mini, x, y),
             0,
         ));
         true
     }
 
-    fn tick(&mut self, ui: &mut Ui, _dt: f32) {
+    fn tick(&mut self, ui: &mut Ui, dt: f32) {
         let Some(p) = self.sh.player_now() else {
             ui.tick_after(100);
             return;
         };
         self.update_time(ui, p.position);
-        let loaded = self.snap().now.is_some();
+        let s = self.snap();
+        if let Some(id) = self.ids.lcd.filter(|_| self.bars.wants(&s, &p)) {
+            self.bars.step(ui, &self.sh, id, BARS, dt);
+        }
+        let loaded = s.now.is_some();
         self.schedule(ui, &p, loaded);
+    }
+
+    fn animation(&mut self, ui: &mut Ui, running: bool) {
+        // Hidden or minimised, too: the bars come back from rest.
+        if let Some(id) = self.ids.lcd.filter(|_| !running) {
+            self.bars.rest(ui, &self.sh, id, BARS);
+        }
     }
 
     fn close(&mut self, _ui: &mut Ui, by: CloseBy) -> bool {

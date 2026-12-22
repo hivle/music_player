@@ -245,6 +245,15 @@ pub fn system_language_is_chinese() -> bool {
     locale_is_chinese(&messages_locale(&process_env))
 }
 
+/// The system asks for less motion. (On Linux the desktop is asked over
+/// D-Bus and answers later: `Event::LessMotion`.)
+pub fn less_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    return super::macos::less_motion();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// Tells `wp_core::text` the legacy code page that goes with the locale, so
 /// old GBK / Big5 / Shift-JIS playlists and tags decode right.
 pub fn init_text_encoding() {

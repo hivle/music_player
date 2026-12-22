@@ -244,6 +244,8 @@ pub struct Painter<'a> {
     pub theme: Theme,
     clip: Rect,
     current: Xform,
+    /// Device pixels per DIP of the target.
+    scale: f32,
 }
 
 impl<'a> Painter<'a> {
@@ -256,13 +258,22 @@ impl<'a> Painter<'a> {
     ) -> Painter<'a> {
         canvas.stack.clear();
         canvas.clip_stack.clear();
+        let (mut dpi, mut dpi_y) = (96.0, 96.0);
+        // SAFETY: plain query with out-pointers to locals.
+        unsafe { rt.GetDpi(&mut dpi, &mut dpi_y) };
         Painter {
             rt,
             canvas,
             theme,
             clip,
             current: Xform::IDENTITY,
+            scale: dpi / 96.0,
         }
+    }
+
+    /// Device pixels per DIP of the target.
+    pub fn scale(&self) -> f32 {
+        self.scale
     }
 
     /// The render target.

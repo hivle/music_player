@@ -61,10 +61,10 @@ pub mod unix;
 #[cfg(windows)]
 pub mod wheel;
 
-// Linux and macOS: the same three questions, answered from the environment
+// Linux and macOS: the same questions, answered from the environment
 // or (macOS) the system settings.
 #[cfg(unix)]
-pub use unix::{init_text_encoding, music_folder, system_language_is_chinese};
+pub use unix::{init_text_encoding, less_motion, music_folder, system_language_is_chinese};
 
 /// Media-key mapping (portable part; hotkeys are registered by the sink).
 pub mod media_keys {
@@ -329,6 +329,26 @@ pub fn system_language_is_chinese() -> bool {
     // SAFETY: plain call.
     let lang = unsafe { GetUserDefaultUILanguage() };
     lang & 0x3FF == 0x04 // LANG_CHINESE
+}
+
+/// Windows' "Show animations in Windows" (Settings → Accessibility) is off.
+#[cfg(windows)]
+pub fn less_motion() -> bool {
+    use windows::core::BOOL;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut on = BOOL::from(true);
+    // SAFETY: the call writes one BOOL into the local it is given.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut on as *mut BOOL).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    ok.is_ok() && !on.as_bool()
 }
 
 /// Tells `wp_core::text` the system's legacy ANSI code page (the manifest

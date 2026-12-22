@@ -36,7 +36,17 @@ Every edge sits on x=8 and x=330. That now includes the lyric line, which has a 
   Windows' "full-screen optimizations" run many games that ask for exclusive mode as a borderless window. Windows then reports them as borderless, and WinPlayer cannot tell: with that option on, the window stays above such a game.
 - **Mini mode when I click away** (off by default): only another application's window counts. The desktop, the taskbar, Start, the task switcher, our own popups and dialogs do not, nor does minimising or closing to the tray. While a mouse button is held it waits for the release, so a file can be dragged from Explorer onto the window; a window a file was dropped on stays. The strip does not take the keyboard. Its taskbar button and the tray icon bring the full window back; a strip the user asked for stays a strip.
 - **The × question**: a 262px popup in the name prompt's style under the caption group: band "Close WinPlayer", "Keep playing in the tray, or exit?", a ticked "Remember my choice", **Keep in tray** (default button) and **Exit**. Tab, ←/→, Space and Enter work; Esc or a click elsewhere leaves the window open. The strip's × asks the same. Alt+F4, the taskbar's Close and `taskkill` never ask: without a choice they exit, as before. Without a tray icon × exits.
-- **Options** has three groups now (window; closing, notifications, start; import), then Language: 284px wide, 285px high with the update item, inside the smallest window's 480px.
+- **Options** has three groups now (window; closing, notifications, start; import), then Language: 284px wide, 307px high with the update item and "Jumping bars", inside the smallest window's 480px.
+
+## Jumping bars (added later: option A of four)
+Drawn in the mockup: `mock.html?bars=A&theme=dark&step=52`. Tokens: `colors.barsOn`, `barsOff`, `barsCap`, `layout … lcd.bars`.
+- **In the LCD**, between NEXT and the total: 11 bars of 7 blocks (43 × 20), each 3 wide with a gap of 1, blocks 2 high with a gap of 1. The lit blocks and the lighter (in light: darker) cap are the LCD's own colours; unlit blocks are always there, faint like the ghost segments.
+- Their place is kept while the option is on: paused, stopped and with no song it shows unlit blocks. It does not move from song to song either, because a total up to 9:59 takes the room of "/ 0:00". At 340 NEXT's title has about 52px left and ellipsizes; Up next and its tooltip show it in full.
+- A wider window gives them a quarter of what it adds, up to 20 bars; NEXT gets the rest.
+- **In the mini strip** they stand in the artist's place while the song plays: 14 bars of 4 blocks (55 × 12), on the line the digits stand on. When the song is paused and they have fallen, the artist returns. Meanwhile the tooltip over the strip's LCD reads "title – artist"; the strip can still be dragged there.
+- **Whole device pixels**: the pitch (4 and 3) is rounded, halves up, the gap is at least 1px and the bar or block gets the rest. At 125 % and 150 % six rows fit instead of seven.
+- They follow the music, not the volume: muted, they still move. After pause or stop the bars fall, the caps after them.
+- Options → **Jumping bars** (跳动频谱), under "Mini mode when I click away"; a right click on the bars offers **Hide the bars** (隐藏跳动频谱). Off gives back the LCD and the strip as they were, to the pixel. With High Contrast the unlit blocks are left out, as the ghost segments are.
 
 ## How the themes map (same role, two values)
 | role | light (Silver) | dark (Midnight) |

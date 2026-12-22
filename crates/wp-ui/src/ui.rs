@@ -286,6 +286,10 @@ pub trait Handler: Any {
     }
     /// Animation tick (when requested with [`Ui::start_animation`]).
     fn tick(&mut self, _ui: &mut Ui, _dt: f32) {}
+    /// The animation ticks began, or ended: because nobody wants them any
+    /// more, or because the window was hidden, minimised or cloaked (they
+    /// come back with it). For what must run only along with them.
+    fn animation(&mut self, _ui: &mut Ui, _running: bool) {}
     /// A timer set with [`Ui::set_timer`] fired.
     fn timer(&mut self, _ui: &mut Ui, _id: usize) {}
     /// The visible theme changed (already repainting).
@@ -372,6 +376,8 @@ pub struct Ui {
     /// Period the handler asked for ([`Ui::tick_after`]); 0 = frame rate.
     anim_ms: u32,
     timer_on: bool,
+    /// What the handler was told last ([`Handler::animation`]).
+    timer_told: bool,
     /// Period of the running animation timer.
     timer_ms: u32,
     probe_on: bool,
@@ -398,6 +404,7 @@ impl Ui {
             anim_requested: false,
             anim_ms: 0,
             timer_on: false,
+            timer_told: false,
             timer_ms: 0,
             probe_on: false,
             last_tick: Instant::now(),
@@ -1047,6 +1054,10 @@ impl Ui {
                 h.event(self, e);
             }
         }
+        if self.timer_told != self.timer_on {
+            self.timer_told = self.timer_on;
+            h.animation(self, self.timer_on);
+        }
     }
 
     /// The client area has a new size (px): lay out again, repaint all.
@@ -1163,6 +1174,19 @@ impl Ui {
                 h.mouse(self, MouseEvent::Leave);
             }
         }
+    }
+
+    /// The pointer moved over a part of the window that drags it (DIPs).
+    /// Returns whether a widget has a tooltip there: then `pointer_left`
+    /// must follow when the pointer leaves that part.
+    pub(crate) fn caption_moved(&mut self, h: &mut dyn Handler, x: f32, y: f32) -> bool {
+        let w = (self.widgets.iter()).rposition(|w| w.base().visible && w.tip_only(x, y));
+        let Some(i) = w.filter(|_| self.pressed.is_none() && !self.handler_capture) else {
+            self.pointer_left(h);
+            return false;
+        };
+        self.set_hover(Some(WidgetId(i as u32)));
+        true
     }
 
     /// The pointer left the window.

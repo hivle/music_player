@@ -63,6 +63,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use wp_audio::engine::{
     AudioEngine, Callbacks, EngineEvent, EngineOptions, EngineTrack, PlayState,
 };
+use wp_audio::spectrum::Spectrum;
 use wp_core::library::{AlbumSort, Library, INDEX_FILE_NAME};
 use wp_core::lrc::Lyrics;
 use wp_core::paths;
@@ -125,6 +126,12 @@ pub mod keys {
     /// Mini mode when another application is activated (default false). New
     /// with the Rust app.
     pub const AUTO_MINI: &str = "window.auto_mini";
+    /// The jumping bars in the LCD and the mini strip (default true, unless
+    /// the system asks for less motion). New with the Rust app.
+    pub const BARS: &str = "window.bars";
+    /// The desktop asked for less motion when it last told (Linux, where
+    /// the answer comes after the window).
+    pub const LESS_MOTION: &str = "desktop.less_motion";
     /// `en`, `zh`, empty = automatic.
     pub const LANGUAGE: &str = "ui.language";
     /// `light`, `dark`, `system` (default).
@@ -195,6 +202,9 @@ pub struct AppConfig {
     /// The Windows display language is Chinese (resolves
     /// [`Language::Auto`]).
     pub system_chinese: bool,
+    /// The system asks for less motion: the jumping bars start switched off
+    /// for a user who never chose.
+    pub less_motion: bool,
     /// The update reminder (`None` = this build has none: no request is
     /// ever made).
     pub update: Option<UpdateConfig>,
@@ -208,6 +218,7 @@ impl std::fmt::Debug for AppConfig {
             .field("default_music_folder", &self.default_music_folder)
             .field("covers", &self.covers.is_some())
             .field("system_chinese", &self.system_chinese)
+            .field("less_motion", &self.less_motion)
             .field("update", &self.update)
             .finish()
     }
@@ -222,6 +233,7 @@ impl AppConfig {
             default_music_folder: None,
             covers: None,
             system_chinese: false,
+            less_motion: false,
             update: None,
         }
     }
@@ -242,6 +254,7 @@ impl AppConfig {
             default_music_folder: crate::shell::music_folder(),
             covers: Some(crate::covers::wic_codec::factory()),
             system_chinese: crate::shell::system_language_is_chinese(),
+            less_motion: crate::shell::less_motion(),
             update: UpdateConfig::from_build(),
         })
     }
@@ -266,6 +279,7 @@ impl AppConfig {
             default_music_folder: crate::shell::music_folder(),
             covers: Some(crate::covers::soft_codec::factory()),
             system_chinese: crate::shell::system_language_is_chinese(),
+            less_motion: crate::shell::less_motion(),
             update: fetch::update_config(),
         })
     }
@@ -386,6 +400,7 @@ pub struct App {
     inbox: Arc<Inbox>,
     data_dir: String,
     system_chinese: bool,
+    less_motion: bool,
     settings: Settings,
     engine: Option<AudioEngine>,
     engine_error: Option<String>,
@@ -560,6 +575,7 @@ impl App {
             inbox,
             data_dir,
             system_chinese: cfg.system_chinese,
+            less_motion: cfg.less_motion,
             settings,
             engine,
             engine_error,
@@ -1304,6 +1320,55 @@ impl App {
     /// Sets "Mini mode when I click away".
     pub fn set_auto_mini(&mut self, on: bool) {
         self.set_flag(keys::AUTO_MINI, false, on);
+    }
+
+    /// "Jumping bars": as the user chose; else on, unless the system asks
+    /// for less motion.
+    pub fn bars(&self) -> bool {
+        self.settings.get_bool(keys::BARS, !self.less_motion())
+    }
+
+    /// Sets "Jumping bars".
+    pub fn set_bars(&mut self, on: bool) {
+        self.set_flag(keys::BARS, !self.less_motion(), on);
+    }
+
+    fn less_motion(&self) -> bool {
+        self.settings.get_bool(keys::LESS_MOTION, self.less_motion)
+    }
+
+    /// The desktop told whether it wants less motion. Kept for the next
+    /// start, which will know before it shows a window.
+    pub fn set_less_motion(&mut self, on: bool) {
+        self.set_flag(keys::LESS_MOTION, self.less_motion, on);
+    }
+
+    /// Moves the jumping bars `bars` on by `dt` seconds, towards what is
+    /// heard now. Returns whether any is still up. The engine measures from
+    /// the first call to [`end_spectrum`](Self::end_spectrum).
+    pub fn update_spectrum(&self, bars: &mut Spectrum, dt: f32) -> bool {
+        match &self.engine {
+            Some(e) => {
+                if !e.visual() {
+                    e.set_visual(true);
+                }
+                e.update_spectrum(bars, dt)
+            }
+            None => bars.update(&[], 48_000.0, dt),
+        }
+    }
+
+    /// Whether the engine measures for the bars now.
+    #[cfg(test)]
+    pub(crate) fn measures_spectrum(&self) -> bool {
+        self.engine.as_ref().is_some_and(AudioEngine::visual)
+    }
+
+    /// Nobody looks at the bars: the engine need not measure anything.
+    pub fn end_spectrum(&self) {
+        if let Some(e) = &self.engine {
+            e.set_visual(false);
+        }
     }
 
     /// "Resume where I left off".

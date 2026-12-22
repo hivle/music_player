@@ -25,6 +25,7 @@ struct Seen {
     menus: Vec<Menu>,
     drops: Vec<Vec<String>>,
     closes: Vec<CloseBy>,
+    ticks: Vec<bool>,
 }
 
 struct Rec(Rc<RefCell<Seen>>);
@@ -51,6 +52,9 @@ impl Handler for Rec {
     }
     fn files_dropped(&mut self, _ui: &mut Ui, paths: Vec<String>) {
         self.0.borrow_mut().drops.push(paths);
+    }
+    fn animation(&mut self, _ui: &mut Ui, running: bool) {
+        self.0.borrow_mut().ticks.push(running);
     }
     fn close(&mut self, _ui: &mut Ui, by: CloseBy) -> bool {
         self.0.borrow_mut().closes.push(by);
@@ -299,5 +303,36 @@ fn a_fixed_size_survives_minimising() {
         assert!(!w.is_minimized());
         assert_eq!(w.rect().unwrap(), before);
     }
+    w.destroy();
+}
+
+/// A window that is minimised or hidden does not tick, and says so.
+#[test]
+fn the_handler_hears_that_a_window_gone_from_sight_does_not_tick() {
+    let _one = alone();
+    let Some((w, seen)) = window(false) else {
+        return;
+    };
+    let ticks = || std::mem::take(&mut seen.borrow_mut().ticks);
+    w.show(true);
+    pump();
+    assert!(ticks().is_empty(), "nobody asked");
+    w.with::<Rec, _>(|_, ui| ui.start_animation());
+    assert_eq!(ticks(), [true]);
+    w.with::<Rec, _>(|_, ui| ui.minimize());
+    pump();
+    assert_eq!(ticks(), [false]);
+    w.restore_and_focus();
+    pump();
+    assert_eq!(ticks(), [true]);
+    w.hide();
+    pump();
+    assert_eq!(ticks(), [false]);
+    w.show(true);
+    pump();
+    assert_eq!(ticks(), [true]);
+    w.with::<Rec, _>(|_, ui| ui.stop_animation());
+    pump();
+    assert_eq!(ticks(), [false]);
     w.destroy();
 }

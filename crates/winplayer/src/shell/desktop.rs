@@ -37,6 +37,9 @@ pub enum Event {
     },
     /// The system's dark / light preference is now this.
     ColorScheme(ColorScheme),
+    /// Whether the desktop wants less motion (its animations are switched
+    /// off), once it has answered. Linux only.
+    LessMotion(bool),
     /// The dialog started with `Desktop::show_dialog(token, ..)` ended.
     Dialog {
         /// The caller's token.

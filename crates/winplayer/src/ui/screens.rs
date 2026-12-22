@@ -224,6 +224,25 @@ impl Shared {
         self.model.try_borrow().ok().map(|m| m.player())
     }
 
+    /// Moves the jumping bars on ([`ViewModel::spectrum`]); `None` if the
+    /// model is busy.
+    pub fn spectrum(
+        &self,
+        bands: usize,
+        dt: f32,
+        show: &mut dyn FnMut(&[f32], &[f32]),
+    ) -> Option<bool> {
+        let m = self.model.try_borrow().ok()?;
+        Some(m.spectrum(bands, dt, show))
+    }
+
+    /// Nobody sees the bars move any more.
+    pub fn spectrum_off(&self) {
+        if let Ok(m) = self.model.try_borrow() {
+            m.spectrum_off();
+        }
+    }
+
     /// A cover image near `px` pixels and a serial unique to that image
     /// (the bitmap cache key), or `None` (not decoded yet / no cover).
     pub fn cover(&self, id: CoverId, px: u32) -> Option<(Rc<CoverImage>, u64)> {

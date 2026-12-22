@@ -20,6 +20,7 @@ pub mod metrics;
 pub mod model;
 pub mod text;
 
+mod bars;
 mod draw;
 mod input;
 mod list;

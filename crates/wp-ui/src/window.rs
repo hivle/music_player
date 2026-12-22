@@ -752,6 +752,8 @@ struct State {
     gfx: Gfx,
     /// `TrackMouseEvent` is armed (a `WM_MOUSELEAVE` will come).
     tracking_leave: bool,
+    /// The same for the window's non-client parts (`WM_NCMOUSELEAVE`).
+    tracking_nc_leave: bool,
     handler: Box<dyn Handler>,
 }
 
@@ -875,6 +877,7 @@ impl Window {
                     full_paint: true,
                 },
                 tracking_leave: false,
+                tracking_nc_leave: false,
                 handler: Box::new(handler),
             }),
         });
@@ -1760,6 +1763,32 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 st.ui.pointer_left(st.handler.as_mut());
                 LRESULT(0)
             }
+            WM_NCMOUSEMOVE => {
+                let (x, y) = lparam_xy(lp);
+                let mut pt = POINT { x, y };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                let (x, y) = (pt.x as f32 / scale, pt.y as f32 / scale);
+                if wp.0 != HTCAPTION as usize {
+                    st.ui.pointer_left(st.handler.as_mut());
+                } else if st.ui.caption_moved(st.handler.as_mut(), x, y) && !st.tracking_nc_leave {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE | TME_NONCLIENT,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    st.tracking_nc_leave = TrackMouseEvent(&mut tme).is_ok();
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_NCMOUSELEAVE => {
+                st.tracking_nc_leave = false;
+                // (Not when the pointer went on to the client area.)
+                if !st.tracking_leave {
+                    st.ui.pointer_left(st.handler.as_mut());
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_MOUSEACTIVATE if s.no_activate => LRESULT(MA_NOACTIVATE as isize),
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 if msg == WM_LBUTTONDOWN {
@@ -1779,6 +1808,7 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 LRESULT(0)
             }
             WM_NCLBUTTONDOWN => {
+                st.ui.tip_hide();
                 st.handler.button_down(&mut st.ui, MouseButton::Left);
                 DefWindowProcW(hwnd, msg, wp, lp)
             }

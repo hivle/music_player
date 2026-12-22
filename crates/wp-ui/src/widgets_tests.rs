@@ -1071,6 +1071,7 @@ fn scene() -> Vec<Box<dyn Widget>> {
     lcd.elapsed = seg7::lcd_time(83);
     lcd.next = "An invented next song".into();
     lcd.total = format!("/ {}", seg7::duration(227));
+    lcd.set_bars(11);
     v.push(Box::new(lcd));
     v.push(Box::new(RoundButton::new(
         Rect::xywh(8.0, 6.0, 30.0, 30.0),
@@ -1354,4 +1355,81 @@ fn widget_changes_repaint_all_they_touch_on_gfx() {
             panic!("change {i}: pixel ({x}, {y}) is stale after repainting {dirty:?}");
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The jumping bars in the LCD
+// ---------------------------------------------------------------------------
+
+const LCD: Rect = Rect {
+    l: 20.0,
+    t: 120.0,
+    r: 270.0,
+    b: 146.0,
+};
+
+fn lcd(total: &str, bars: usize) -> Lcd {
+    let mut l = Lcd::new(LCD);
+    l.elapsed = seg7::lcd_time(83);
+    l.next = "An invented next song".into();
+    l.total = total.into();
+    l.set_bars(bars);
+    l
+}
+
+#[test]
+fn the_bars_have_a_place_of_their_own_in_the_lcd() {
+    on_gfx_thread(|| {
+        let place = |total| lcd(total, 11).bars().map(|b| b.rect());
+        let r = place("/ 3:47").expect("on");
+        assert_eq!((r.w(), r.h()), (43.0, 20.0));
+        assert!(r.t >= LCD.t && r.b <= LCD.b && r.r < LCD.r);
+        // The same from song to song, and with no song.
+        assert_eq!(place("/ -:--"), Some(r));
+        assert!(place("/ 12:34").is_some_and(|b| b.r < r.r));
+        // NEXT ends before them, its box is still a button, they are not.
+        let l = lcd("/ 3:47", 11);
+        assert!(!l.hit_test(r.cx(), r.cy()));
+        assert!(l.hit_test(r.l - 12.0, r.cy()));
+        // Off: as if they had never been.
+        let mut off = lcd("/ 3:47", 11);
+        off.set_bars(0);
+        assert!(off.bars().is_none() && off.hit_test(r.cx() - 10.0, r.cy()));
+    });
+}
+
+#[test]
+fn a_step_of_the_bars_repaints_all_that_changed() {
+    on_gfx_thread(a_step_of_the_bars_repaints_all_that_changed_on_gfx);
+}
+
+fn a_step_of_the_bars_repaints_all_that_changed_on_gfx() {
+    let (Some(mut full), Some(mut live)) = (Target::new(), Target::new()) else {
+        eprintln!("SKIPPED: no render target here (Wine needs a display)");
+        return;
+    };
+    let mut l = lcd("/ 3:47", 11);
+    live.frame(None, &[&l]);
+    let mut g = Rng::new(44);
+    let (mut painted, mut still) = (0, 0);
+    for i in 0..120 {
+        // Every other step hardly moves: most of those change no block.
+        let by = if i % 2 == 0 { 1.0 } else { 0.002 };
+        let v: Vec<f32> = (0..11).map(|_| g.unit() * by).collect();
+        let b = l.bars_mut().expect("on");
+        let caps: Vec<f32> = v.iter().map(|v| v.max(g.unit())).collect();
+        if let Some(area) = b.set(&v, if i % 3 == 0 { &caps } else { &v }, 1.0) {
+            let [x0, y0, x1, y1] = layout::px_rect(area, 1.0);
+            let dirty = Rect::new(x0 as f32, y0 as f32, x1 as f32, y1 as f32);
+            live.frame(Some(dirty), &[&l]);
+            painted += 1;
+        } else {
+            still += 1;
+        }
+        full.frame(None, &[&l]);
+        if let Some((x, y)) = first_difference(&full.pixels(), &live.pixels()) {
+            panic!("step {i}: pixel ({x}, {y}) is stale");
+        }
+    }
+    assert!(painted >= 60, "{painted} {still}");
 }

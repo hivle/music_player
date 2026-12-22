@@ -58,15 +58,34 @@ New with the Rust app (no C++ counterpart), all in `crates/winplayer`:
 | `shell::instance_unix`, `shell::signals` | single instance through a locked file and a Unix socket in `$XDG_RUNTIME_DIR`; SIGTERM / SIGINT / SIGHUP save and quit; when the display server goes away Xlib ends the process, and `Sink::save_on_exit` saves then | in `shell/instance_unix.rs`, `app/unix_tests.rs` |
 | `app::unix` again, `shell::macos` | the same host on macOS, over AppKit: menu-bar item, menu bar, notifications, media keys, file panels. What it shares with Linux (events, dialog requests, what is told about the player) is `shell::desktop`. Files opened from the Finder, the Dock icon and logging out arrive through `wp_ui::window::mac` | type-checked on Linux (`scripts/test.sh --mac`); `scripts/e2e-macos.sh` on a Mac |
 | `shell::diag` | what the app says about itself in the file `WP_LOG` names, off Windows: the steps of the start with their times, the App's events, what the desktop asked for, panics, every Objective-C exception as it is thrown, and `wp_ui::window::describe` after 0, 1, 5 and 15 s. Nothing is set up without it | — |
+| `wp_audio::tap`, `wp_audio::spectrum` | the jumping bars, sound side: a copy of what is being heard, and the FFT that turns it into levels and caps (`AudioEngine::set_visual`, `update_spectrum`) | `tap_tests.rs`, `spectrum_tests.rs` |
+| `wp_ui::bars`, `ui::bars` | the jumping bars, on screen: the blocks on whole device pixels, used by the LCD and the mini strip; and what moves them (below) | in `bars.rs`, `widgets_tests.rs` |
 | `update` | the update reminder's portable part (version file, numeric version compare, once-a-day rule, `Fetcher` trait) and the WinHTTP download (Windows). Inert unless `WP_UPDATE_URL` is set at build time | in `update.rs` (Linux) |
 
 The app makes no network request except that optional update check, and
 names no host anywhere in its source.
 
 **Dropped on purpose** (the lean UI never used them): the equalizer and the
-rest of `core/dsp.*`, the spectrum tap (`visual_samples`), balance, and the
-output-device picker (`list_devices` / `set_device`). The engine keeps volume,
+rest of `core/dsp.*`, balance, and the output-device picker (`list_devices` / `set_device`). The engine keeps volume,
 mute and following the system default device.
+
+### The jumping bars
+
+`ui::bars::Runner` moves the bars of a window from the tick that also moves
+the karaoke sweep, so there is one frame for both, about 30 a second. It asks
+`ViewModel::spectrum`, which the bridge answers with the App's engine; the
+screens know levels, not the engine. A step repaints the box around the
+blocks that changed, if any did.
+
+They cost something only while they are seen to move. The window ticks for
+them while a song plays and until the last cap has fallen, and never while it
+is hidden, minimised or on another desktop; `Handler::animation` tells the
+window that its ticks ended, and the engine stops copying samples
+(`ViewModel::spectrum_off`). The setting is `window.bars`. Without it they are
+on, unless the system asks for less motion: Windows' "Show animations", macOS'
+"Reduce motion", and GNOME's `enable-animations` through the desktop portal,
+which is kept as `desktop.less_motion` for the next start because the answer
+comes after the window.
 
 ## Porting rules
 
@@ -108,7 +127,8 @@ mute and following the system default device.
   or does I/O.
 * **Dependencies.** Versions live in the root `Cargo.toml`
   (`[workspace.dependencies]`). Approved on every system: `encoding_rs`,
-  `lofty`, `symphonia`, `rubato`, `rtrb`; on Windows also `windows` (and its
+  `lofty`, `symphonia`, `rubato`, `rtrb`, `realfft` (in the tree through
+  `rubato` already); on Windows also `windows` (and its
   own `windows-core`). Approved off Windows only:
 
   | crate | why |

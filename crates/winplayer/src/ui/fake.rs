@@ -303,6 +303,37 @@ struct Playlist {
     songs: Vec<Song>,
 }
 
+/// The jumping bars and their caps at one moment of the mockup's loop
+/// (`bars.js`, step 52): 20 of them, and the design's 11 and 14.
+const LEVELS: [f32; 20] = [
+    0.667, 0.710, 0.708, 0.816, 0.891, 0.816, 0.410, 0.515, 0.425, 0.333, //
+    0.391, 0.416, 0.384, 0.408, 0.325, 0.326, 0.376, 0.480, 0.599, 0.677,
+];
+const CAPS: [f32; 20] = [
+    0.667, 0.719, 0.778, 0.925, 1.0, 0.925, 0.517, 0.609, 0.510, 0.379, //
+    0.470, 0.416, 0.426, 0.408, 0.423, 0.359, 0.480, 0.589, 0.708, 0.787,
+];
+const SPECTRA: [(&[f32], &[f32]); 2] = [
+    (
+        &[
+            0.687, 0.723, 0.891, 0.636, 0.547, 0.367, 0.431, 0.414, 0.371, 0.469, 0.658,
+        ],
+        &[
+            0.687, 0.789, 1.0, 0.717, 0.642, 0.446, 0.431, 0.414, 0.425, 0.579, 0.767,
+        ],
+    ),
+    (
+        &[
+            0.677, 0.711, 0.820, 0.891, 0.509, 0.532, 0.353, 0.401, 0.434, 0.411, 0.349, 0.372,
+            0.497, 0.667,
+        ],
+        &[
+            0.677, 0.761, 0.929, 1.0, 0.621, 0.626, 0.446, 0.480, 0.434, 0.411, 0.445, 0.477,
+            0.606, 0.776,
+        ],
+    ),
+];
+
 /// The fake player state.
 pub struct FakeModel {
     view: ViewState,
@@ -405,6 +436,7 @@ impl FakeModel {
                 mini_on_top: true,
                 over_borderless: false,
                 auto_mini: false,
+                bars: true,
                 resume: true,
                 language: Language::Auto,
                 theme: wp_ui::theme::Mode::FollowWindows,
@@ -870,6 +902,33 @@ impl ViewModel for FakeModel {
         Some(img)
     }
 
+    fn spectrum(&self, bands: usize, _dt: f32, show: &mut dyn FnMut(&[f32], &[f32])) -> bool {
+        let playing = self.player.state == PlayState::Playing && self.playing.is_some();
+        // Live, the picture wanders through the bars.
+        let shift = match self.started {
+            Some((t, _)) if !self.frozen => t.elapsed().as_secs_f32() * 9.0,
+            _ => 0.0,
+        };
+        let row = |of: &[f32; 20]| -> Vec<f32> {
+            // (The design has a row of its own for the number of bars at
+            // its own width; the others are drawn from the longest one.)
+            let at = |i: usize| {
+                let x = i as f32 * 19.0 / (bands.max(2) - 1) as f32 + shift;
+                let (k, part) = (x as usize, x.fract());
+                of[k % 20] + (of[(k + 1) % 20] - of[k % 20]) * part
+            };
+            let up = if playing { 1.0 } else { 0.0 };
+            (0..bands).map(|i| at(i) * up).collect()
+        };
+        match SPECTRA.iter().find(|s| s.0.len() == bands && shift == 0.0) {
+            Some((levels, caps)) if playing => show(levels, caps),
+            _ => show(&row(&LEVELS), &row(&CAPS)),
+        }
+        playing
+    }
+
+    fn spectrum_off(&self) {}
+
     fn command(&mut self, cmd: Command) {
         self.log.push(cmd.clone());
         match cmd {
@@ -1146,6 +1205,7 @@ impl ViewModel for FakeModel {
             }
             Command::SetOverBorderless(on) => self.settings.over_borderless = on,
             Command::SetAutoMini(on) => self.settings.auto_mini = on,
+            Command::SetBars(on) => self.settings.bars = on,
             Command::SetResume(on) => self.settings.resume = on,
             Command::SetNotify(on) => self.settings.notify = on,
             Command::SetUpdateCheck(on) => {

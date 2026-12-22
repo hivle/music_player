@@ -292,6 +292,7 @@ fn hc_role_for(name: &str) -> HcRole {
         || has("HoverLo")
         || name == "etchLight"
         || name == "lcdSegOff"
+        || name == "barsOff"
         || name == "menuGutterLight"
     {
         return HcRole::None;
@@ -311,6 +312,7 @@ fn hc_role_for(name: &str) -> HcRole {
         || has("playing")
         || has("karaoke")
         || name == "lcdSegOn"
+        || name == "barsOn"
         || has("Checked")
         || name == "lyricStamp"
     {

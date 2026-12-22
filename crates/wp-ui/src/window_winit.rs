@@ -1435,9 +1435,12 @@ impl Shared {
                 minimized: false,
                 viewable: false,
             },
-            |w| OnScreen {
-                minimized: native::minimized(&w),
-                viewable: native::viewable(&w),
+            |w| {
+                let (minimized, viewable) = native::on_screen(&w);
+                OnScreen {
+                    minimized,
+                    viewable,
+                }
             },
         );
         self.on_screen.set(Some(o));
@@ -2521,6 +2524,10 @@ fn pointer_moved(s: &Rc<Shared>) {
             ui.pointer_moved(h, x, y);
             text = ui.over_field(x, y);
         });
+    } else if a == HitArea::Caption {
+        let mut tip = false;
+        dispatch(s, |ui, h| tip = ui.caption_moved(h, x, y));
+        s.inside.set(tip);
     } else {
         pointer_left(s);
     }
@@ -2557,7 +2564,10 @@ fn left_down(s: &Rc<Shared>) {
         let ((ox, oy), (x, y)) = (s.origin(), s.pointer.get());
         let from = (ox + x.floor() as i32, oy + y.floor() as i32);
         s.pressed_frame.set(Some((a, from)));
-        return dispatch(s, |ui, h| h.button_down(ui, MouseButton::Left));
+        return dispatch(s, |ui, h| {
+            ui.tip_hide();
+            h.button_down(ui, MouseButton::Left);
+        });
     }
     let dbl = CLICKS.with(|c| {
         c.borrow_mut()

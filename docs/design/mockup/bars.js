@@ -64,7 +64,7 @@
     return (cache[N] = out);
   }
 
-  /* DIP → device pixels for a block or a gap: never 0, halves go up */
+  /* DIP → device pixels: never 0, halves go up */
   const S = () => window.devicePixelRatio || 1;
   const px = d => Math.max(1, Math.floor(d * S() + .5));
   /* o: { bw, bg: band width and gap; rows; ch: block height 2, cg: block gap 1; on, off (ghost, may be null), cap; grade: [[from row share, colour]…] }
@@ -74,7 +74,8 @@
     const W = Math.round(box.width * s), H = Math.round(box.height * s);
     const L = Math.round(box.left * s), T = Math.round(box.top * s);
     cv.width = W; cv.height = H; cv.style.cssText = `position:absolute;left:${L / s - box.left}px;top:${T / s - box.top}px;width:${W / s}px;height:${H / s}px`;
-    const g = cv.getContext('2d'), bw = px(o.bw), bg = px(o.bg), ch = px(o.ch || 2), cg = px(o.cg || 1);
+    /* the pitch is rounded, the gap too, and the bar or block gets the rest: at 150 % both would round up and the bars would not fit */
+    const g = cv.getContext('2d'), DH = o.ch || 2, DG = o.cg || 1, bg = px(o.bg), bw = px(o.bw + o.bg) - bg, cg = px(DG), ch = px(DH + DG) - cg;
     const N = o.n || Math.floor((W + bg) / (bw + bg)), rows = Math.min(o.rows || 99, Math.floor((H + cg) / (ch + cg)));
     const x0 = Math.floor((W - (N * (bw + bg) - bg)) * .5), y1 = H - Math.floor((H - (rows * (ch + cg) - cg)) / 2);
     const f = levels(N)[((step % STEPS) + STEPS) % STEPS];

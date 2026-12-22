@@ -338,10 +338,22 @@ pub(super) fn viewable(w: &WinitWindow) -> bool {
     .unwrap_or(false)
 }
 
-/// Whether the window manager has the window minimised.
-pub(super) fn minimized(w: &WinitWindow) -> bool {
+/// Whether the window manager has the window minimised, and whether it is
+/// [`viewable`]. Both questions go out before either answer is waited for:
+/// an animation asks at every frame.
+pub(super) fn on_screen(w: &WinitWindow) -> (bool, bool) {
     let id = xid(w);
-    x(|x| Some(x.prop32(id, x.a.WM_STATE).first() == Some(&ICONIC))).unwrap_or(false)
+    x(|x| {
+        let state = (x.c).get_property(false, id, x.a.WM_STATE, AtomEnum::ANY, 0, 1);
+        let mapped = x.c.get_window_attributes(id);
+        let state = state.ok().and_then(|c| c.reply().ok());
+        let mapped = mapped.ok().and_then(|c| c.reply().ok());
+        Some((
+            state.is_some_and(|r| r.value32().and_then(|mut v| v.next()) == Some(ICONIC)),
+            mapped.is_some_and(|r| r.map_state == MapState::VIEWABLE),
+        ))
+    })
+    .unwrap_or_default()
 }
 
 /// Whether the window manager has the window maximised.

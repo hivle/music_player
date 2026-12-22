@@ -18,6 +18,9 @@ const MAX_SAVED: f32 = 4000.0;
 const ARTIST_W: f32 = 84.0;
 /// Widest the artist column grows.
 const ARTIST_MAX_W: f32 = 240.0;
+/// Jumping bars in the LCD at the design width, and at most.
+const LCD_BARS: usize = 11;
+const LCD_BARS_MAX: usize = 20;
 /// Widest box of a line in the Lyrics view.
 const LYRIC_MAX_W: f32 = 520.0;
 
@@ -146,6 +149,14 @@ pub fn artist_column(stretch: f32) -> f32 {
     (ARTIST_W + (stretch.max(0.0) * 0.4).round()).min(ARTIST_MAX_W)
 }
 
+/// How many jumping bars stand in the LCD of a window `stretch` wider than
+/// the design: they take a quarter of the extra width (NEXT takes the
+/// rest), up to a limit.
+pub fn lcd_bars(stretch: f32) -> usize {
+    let more = (stretch.max(0.0) * 0.25 / 4.0) as usize;
+    (LCD_BARS + more).min(LCD_BARS_MAX)
+}
+
 /// Width of a line's box in a Lyrics view `view_w` wide: 8 of margin each
 /// side, up to a limit (the lines stay a centred column in a wide window).
 pub fn lyric_line(view_w: f32) -> f32 {
@@ -183,6 +194,21 @@ mod tests {
         assert_eq!(plain_line(f64::NAN, 200.0, 50), 0);
         assert_eq!(plain_line(-5.0, 200.0, 50), 0);
         assert_eq!(plain_line(5.0, 200.0, 0), 0);
+    }
+
+    #[test]
+    fn the_bars_get_a_little_of_a_wider_lcd() {
+        assert_eq!(lcd_bars(0.0), 11);
+        assert_eq!(lcd_bars(-20.0), 11);
+        assert_eq!(lcd_bars(15.0), 11);
+        assert_eq!(lcd_bars(16.0), 12);
+        assert_eq!(lcd_bars(144.0), 20);
+        assert_eq!(lcd_bars(3000.0), 20);
+        for x in 0..600 {
+            let (bars, x) = (lcd_bars(x as f32), x as f32);
+            let more = wp_ui::bars::width(bars) - wp_ui::bars::width(11);
+            assert!(more <= x * 0.25, "NEXT gets three quarters: {x} {more}");
+        }
     }
 
     #[test]

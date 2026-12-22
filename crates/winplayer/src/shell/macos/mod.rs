@@ -103,6 +103,11 @@ pub fn preferred_languages() -> Vec<String> {
         .collect()
 }
 
+/// System Settings → Accessibility → Display → Reduce motion.
+pub fn less_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 /// The locale of the region settings (`en_CN`: English in China).
 pub fn region_locale() -> String {
     NSLocale::currentLocale().localeIdentifier().to_string()

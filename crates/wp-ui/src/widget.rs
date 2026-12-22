@@ -210,6 +210,12 @@ pub trait Widget: Any {
     /// The widget got or lost the keyboard focus inside its window
     /// (`base().focused` is already set).
     fn focus_changed(&mut self, _cx: &mut Cx, _focused: bool) {}
+    /// Whether the widget only shows its tooltip at this point (outside
+    /// [`hit_test`](Widget::hit_test)), and the window can still be dragged
+    /// there.
+    fn tip_only(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
     /// Tooltip text now (`None` = no tooltip).
     fn tooltip(&self) -> Option<String> {
         let t = &self.base().tooltip;

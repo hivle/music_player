@@ -659,6 +659,9 @@ impl Inner {
             Event::ColorScheme(s) => {
                 self.ask_ui(UiRequest::ColorScheme(s));
             }
+            Event::LessMotion(on) => {
+                self.with_app(|a| a.set_less_motion(on));
+            }
             Event::Dialog { token, result } => {
                 let Some((_, job, owner)) = self.dialog.take().filter(|d| d.0 == token) else {
                     return;

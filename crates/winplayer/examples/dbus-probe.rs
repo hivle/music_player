@@ -143,6 +143,8 @@ mod probe {
         next_id: u32,
         read_one: bool,
         scheme: u32,
+        /// GNOME's `enable-animations`, if this desktop has it.
+        animations: Option<bool>,
         chooser: Chooser,
         chooser_calls: Vec<Msg>,
         closed_requests: Vec<String>,
@@ -180,6 +182,7 @@ mod probe {
                 next_id: 77,
                 read_one: false,
                 scheme: 1,
+                animations: None,
                 chooser: Chooser::Manual,
                 chooser_calls: Vec::new(),
                 closed_requests: Vec::new(),
@@ -229,6 +232,13 @@ mod probe {
                     w.closed_notes
                         .push(m.arg(0).and_then(Value::as_u32).unwrap_or(0));
                     Some(m.reply(vec![]))
+                }
+                ("org.freedesktop.portal.Settings", "Read")
+                    if m.arg_str(1) == "enable-animations" =>
+                {
+                    Some(w.animations.map_or_else(unknown, |on| {
+                        m.reply(vec![Value::variant(Value::variant(Value::Bool(on)))])
+                    }))
                 }
                 ("org.freedesktop.portal.Settings", "ReadOne") if w.read_one => {
                     Some(m.reply(vec![Value::variant(Value::U32(w.scheme))]))
@@ -1003,6 +1013,14 @@ mod probe {
             matches!(next_event(ev), Some(Event::ColorScheme(_))),
             "a new portal is read again",
         );
+        mock.disown(PORTAL);
+        mock.world.update(|w| w.animations = Some(false));
+        mock.own(PORTAL);
+        check(
+            matches!(next_event(ev), Some(Event::LessMotion(true))),
+            "GNOME's animations are off: less motion",
+        );
+        mock.world.update(|w| w.animations = None);
     }
 
     fn file_manager(d: &Desktop, mock: &Mock) {

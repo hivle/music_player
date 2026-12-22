@@ -134,6 +134,7 @@ enum Tag {
     NoteCaps(u32),
     Notified(u32),
     Scheme { legacy: bool },
+    Animations,
 }
 
 /// What handling one message or one host call produced. Sent after the
@@ -369,6 +370,12 @@ impl Shared {
                 }
                 Err(_) => {}
             },
+            Tag::Animations => {
+                let v = res.as_ref().ok().and_then(|m| m.arg(0));
+                if let Some(on) = v.and_then(Value::as_bool) {
+                    out.event(Event::LessMotion(!on));
+                }
+            }
         });
     }
 
@@ -384,6 +391,7 @@ impl Shared {
                         st.waiter = None;
                         if !new_owner.is_empty() {
                             out.call(portal::read_scheme(false), Tag::Scheme { legacy: false });
+                            out.call(portal::read_animations(), Tag::Animations);
                         }
                     }
                     _ => {}
@@ -463,6 +471,7 @@ impl Shared {
             st.tray.register(conn.name(), out);
             st.notes.set_online(out);
             out.call(portal::read_scheme(false), Tag::Scheme { legacy: false });
+            out.call(portal::read_animations(), Tag::Animations);
         });
         conn.run(incoming, |c, m| self.on_message(c, m));
         // The bus is gone: so is the tray, and no dialog will answer.
