@@ -4,14 +4,19 @@ Planned work, not started. Newest requests at the bottom.
 
 ## Linux version
 
-In progress. Audio output is done (cpal). Next: a second drawing and window backend for wp-ui, then the app shell (tray, notifications, media keys).
+Released as a preview. Still open:
 
-- Replace the Windows-only layers behind the existing crate boundaries:
-  audio output (WASAPI -> a cross-platform backend), window and drawing
-  (Direct2D/DirectWrite -> a cross-platform 2D renderer), tray, media keys,
-  file dialogs.
-- `wp-core` and the decoders in `wp-audio` are already portable.
-- macOS is a possible third target, best effort (cannot be tested here).
+- Try it on real desktops: GNOME, KDE and Xfce trays, Wayland (through
+  XWayland), HiDPI, Chinese and Japanese input methods, real sound hardware.
+- `.wma`, `.opus` and `.ac3` do not play (Windows decodes them itself).
+- The search box has no right-click Cut / Copy / Paste menu; the drawn tray
+  menu does not close with Esc.
+
+## macOS version
+
+The code is written and compiles; next it is merged, built and started on
+GitHub's Mac machines. Sound, media keys and the menu-bar icon need a person
+at a real Mac.
 
 ## Update reminder
 

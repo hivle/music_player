@@ -43,6 +43,14 @@ Get `WinPlayer.exe` from the [Releases page](../../releases). It is a single fil
 
 Windows may show a "Windows protected your PC" warning because the file is not signed; choose **More info**, then **Run anyway**.
 
+### Linux (preview)
+
+The same releases carry `winplayer-<version>-linux-x86_64.tar.gz`, for 64-bit Ubuntu 22.04 or newer and similar systems. Unpack it, then run `./winplayer`, or `./install.sh` to add it to your menu (no root needed; `./uninstall.sh` removes it). There is also an AppImage: make it executable and run it.
+
+It looks and works like the Windows version. `.wma`, `.opus` and `.ac3` files do not play there, and a plain GNOME desktop needs the AppIndicator extension for the tray icon. It has been tested on a virtual display, not yet on real desktops.
+
+![WinPlayer on Linux](docs/screenshots/linux.png)
+
 ## Build from source
 
 Cross-compile on Linux with MinGW-w64:
@@ -70,6 +78,8 @@ sudo apt install gcc-mingw-w64-x86-64 && rustup target add x86_64-pc-windows-gnu
 scripts/build-win.sh        # creates target/x86_64-pc-windows-gnu/release/WinPlayer.exe
 scripts/test.sh             # format check, lints and unit tests
 scripts/e2e-wine.sh         # launches the real exe under Wine and checks the saved data
+scripts/build-linux.sh      # the Linux package (needs libasound2-dev)
+scripts/e2e-linux.sh        # the same end-to-end check for the Linux program
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the layout, [docs/design](docs/design) for the design, and [docs/TODO.md](docs/TODO.md) for planned work.
