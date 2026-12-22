@@ -10,7 +10,8 @@
 //! the logic of a window ([`ui`]: widgets, hover / press / focus,
 //! tooltips, timers) — except the native windows themselves ([`window`]:
 //! `window.rs` on Windows; elsewhere `window_winit.rs`, on winit and
-//! softbuffer, with the X11 requests winit lacks in `window_x11.rs`).
+//! softbuffer, with the X11 requests winit lacks in `window_x11.rs` and the
+//! AppKit ones in `window_macos.rs`).
 
 pub mod geom;
 pub mod icons;

@@ -19,8 +19,10 @@
 //! Off Windows, [`unix`] answers what the app asks the system at start-up
 //! (Music folder, language, legacy code page), gives [`local_time`] its time
 //! zone and shows a file in the file manager. On Linux, `linux` is the
-//! desktop integration over D-Bus, `instance_unix` the single instance and
-//! `signals` SIGTERM and its like; the host is `crate::app::unix`.
+//! desktop integration over D-Bus, on macOS `macos` the one over AppKit
+//! (what both have in common is in `desktop`); `instance_unix` is the single
+//! instance and `signals` SIGTERM and its like; the host is
+//! `crate::app::unix`.
 //!
 //! The controller's sink window (`crate::app::win`) owns the tray, SMTC and
 //! hotkeys and routes their messages to the [`App`](crate::app::App). The
@@ -31,6 +33,10 @@ use wp_core::track::TrackInfo;
 
 use crate::app::Command;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod desktop;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod diag;
 #[cfg(windows)]
 pub mod dialogs;
 pub mod front;
@@ -38,11 +44,13 @@ pub mod front;
 pub mod icon;
 #[cfg(windows)]
 pub mod instance;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod instance_unix;
 #[cfg(target_os = "linux")]
 pub mod linux;
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod signals;
 #[cfg(windows)]
 pub mod smtc;
@@ -53,7 +61,8 @@ pub mod unix;
 #[cfg(windows)]
 pub mod wheel;
 
-// Linux and macOS: the same three questions, answered from the environment.
+// Linux and macOS: the same three questions, answered from the environment
+// or (macOS) the system settings.
 #[cfg(unix)]
 pub use unix::{init_text_encoding, music_folder, system_language_is_chinese};
 

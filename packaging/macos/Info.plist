@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>WinPlayer</string>
+	<key>CFBundleDisplayName</key>
+	<string>WinPlayer</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.winplayer.WinPlayer</string>
+	<key>CFBundleExecutable</key>
+	<string>WinPlayer</string>
+	<key>CFBundleIconFile</key>
+	<string>WinPlayer</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+		<string>zh-Hant</string>
+	</array>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.music</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>@MINIMUM@</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticTermination</key>
+	<false/>
+	<key>NSSupportsSuddenTermination</key>
+	<false/>
+	<!-- Shown when the system asks for access to a music folder in one of these places. -->
+	<key>NSAppleMusicUsageDescription</key>
+	<string>WinPlayer plays the music files in your Music folder.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>WinPlayer plays the music files you keep here.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>WinPlayer plays the music files you keep here.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>WinPlayer plays the music files you keep here.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>WinPlayer plays the music files you keep here.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>WinPlayer plays the music files you keep here.</string>
+	<!-- "Open With": what can be played on a Mac. A test (shell/unix.rs) compares
+	     the extensions with the list in wp_core::formats. The system ignores
+	     the extensions of an entry with content types, and not every file
+	     has a type it knows (.ogg, .cue): so there are entries of both kinds. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Audio file</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.mp3</string>
+				<string>public.mpeg-4-audio</string>
+				<string>com.apple.m4a-audio</string>
+				<string>public.aac-audio</string>
+				<string>public.aiff-audio</string>
+				<string>com.microsoft.waveform-audio</string>
+				<string>org.xiph.flac</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Audio file</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>aac</string>
+				<string>aif</string>
+				<string>aiff</string>
+				<string>alac</string>
+				<string>flac</string>
+				<string>m4a</string>
+				<string>m4b</string>
+				<string>mp3</string>
+				<string>mp4</string>
+				<string>oga</string>
+				<string>ogg</string>
+				<string>wav</string>
+				<string>wave</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Playlist</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.m3u-playlist</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Playlist</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>m3u</string>
+				<string>m3u8</string>
+				<string>cue</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Folder</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>None</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

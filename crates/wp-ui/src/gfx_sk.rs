@@ -188,6 +188,12 @@ impl State {
             .any(|f| f.families.iter().any(|(n, _)| n == name))
     }
 
+    /// Installed, and (macOS) with outlines we can draw: the system's
+    /// newest fonts have theirs in a table only Apple's text engine reads.
+    fn usable(&mut self, name: &str) -> bool {
+        self.installed(name) && (cfg!(not(target_os = "macos")) || self.query(name, 400).is_some())
+    }
+
     fn ui_font(&mut self) -> String {
         if let Some(f) = &self.family {
             return f.clone();
@@ -199,7 +205,7 @@ impl State {
             Some(v) if self.installed(&v) => v,
             _ => UI_FONTS
                 .iter()
-                .find(|c| self.installed(c))
+                .find(|c| self.usable(c))
                 .map_or(UI_FONTS[0], |c| *c)
                 .to_string(),
         };
@@ -258,11 +264,23 @@ impl State {
         if let Some(f) = self.face_ids.get(&(id, weight)) {
             return *f;
         }
-        let f = self.load_face(id, weight);
+        let f = if cfg!(target_os = "macos") && !self.has_outlines(id) {
+            None
+        } else {
+            self.load_face(id, weight)
+        };
         if f.is_none() {
             self.face_ids.insert((id, 0), None);
         }
         f
+    }
+
+    fn has_outlines(&mut self, id: fontdb::ID) -> bool {
+        self.db()
+            .with_face_data(id, |data, index| {
+                skrifa::raw::FontRef::from_index(data, index).is_ok_and(|f| any_outlines(&f))
+            })
+            .unwrap_or(false)
     }
 
     fn chain(&mut self, family: Option<&'static str>, weight: u16) -> usize {
@@ -362,10 +380,7 @@ impl State {
                 .with_face_data(info.id, |data, index| {
                     let font = skrifa::raw::FontRef::from_index(data, index).ok()?;
                     let glyph = skrifa::charmap::Charmap::new(&font).map(c)?;
-                    let outlines = [b"glyf", b"CFF ", b"CFF2"]
-                        .iter()
-                        .any(|t| font.table_data(Tag::new(t)).is_some());
-                    (glyph.to_u32() != 0).then_some(outlines)
+                    (glyph.to_u32() != 0).then_some(any_outlines(&font))
                 })
                 .flatten();
             if let Some(outlines) = has {
@@ -459,6 +474,13 @@ pub fn set_ui_font(family: Option<&str>) {
 // ---------------------------------------------------------------------------
 // Shaping and line layout
 // ---------------------------------------------------------------------------
+
+/// Whether the font has outlines of a kind skrifa reads.
+fn any_outlines(font: &skrifa::raw::FontRef) -> bool {
+    [b"glyf", b"CFF ", b"CFF2"]
+        .iter()
+        .any(|t| font.table_data(Tag::new(t)).is_some())
+}
 
 /// Characters that stay in the run of the character before them.
 fn joins_previous(c: char) -> bool {

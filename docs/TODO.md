@@ -13,9 +13,10 @@ Released as a preview. Still open:
 
 ## macOS version
 
-The code is written and compiles; next it is merged, built and started on
-GitHub's Mac machines. Sound, media keys and the menu-bar icon need a person
-at a real Mac.
+The code is written, joined with the app and compiles; it has not run yet.
+Next: start the "Build WinPlayer (Rust)" workflow by hand on a branch and read
+the artifacts `macos-report` and `macos-unit-tests`. Sound, media keys and the
+menu-bar icon need a person at a real Mac.
 
 ## Update reminder
 
@@ -94,10 +95,8 @@ here and now, and the wording follows it (`ui::text::closing`):
 - A window hidden in a tray that goes comes back: on Linux at once; on Windows
   nothing says that Explorer is gone, so when it is back and does not take the
   icon again.
-- Still to do on macOS: return `Background::Dock` from the host's
-  `background`, bring the window back on a click on the Dock icon, let Cmd+W
-  close the window as its red button does (`CloseBy::User`), and Cmd+Q exit
-  without asking.
+- macOS: built (Cmd+W closes as × does, Cmd+Q always quits), not yet tried on
+  a Mac.
 - Still to check on real desktops: which window managers can minimise is
   read from what they announce (`_NET_WM_ACTION_MINIMIZE`; driven only with
   Openbox so far); the taskbar's Close on Windows 10 and 11.

@@ -3,6 +3,7 @@
 
 /// CJK families tried, in order, for characters the UI font lacks: the
 /// Windows UI fonts first, then fonts Wine setups commonly have.
+#[cfg(not(target_os = "macos"))]
 pub const CJK_FALLBACK: &[&str] = &[
     "Microsoft YaHei UI",
     "Microsoft JhengHei UI",
@@ -15,6 +16,19 @@ pub const CJK_FALLBACK: &[&str] = &[
     "WenQuanYi Micro Hei",
     "IPAGothic",
     "Unifont",
+];
+/// CJK families tried, in order, for characters the UI font lacks. PingFang
+/// is the system's own, but newer systems keep it where only their text
+/// engine finds it; the others are plain font files on every Mac.
+#[cfg(target_os = "macos")]
+pub const CJK_FALLBACK: &[&str] = &[
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Heiti SC",
+    "Hiragino Sans",
+    "Apple SD Gothic Neo",
+    "Heiti TC",
+    "Arial Unicode MS",
 ];
 
 /// The code points drawn with the CJK fallback chain when the UI font
@@ -38,6 +52,7 @@ pub const CJK_RANGES: &[(u32, u32)] = &[
 ];
 
 /// UI font candidates when `WP_FONT` is not set (first installed wins).
+#[cfg(not(target_os = "macos"))]
 pub const UI_FONTS: &[&str] = &[
     "Segoe UI",
     "Microsoft YaHei UI",
@@ -45,6 +60,17 @@ pub const UI_FONTS: &[&str] = &[
     "Noto Sans",
     "DejaVu Sans",
     "Liberation Sans",
+    "Arial",
+];
+/// UI font candidates when `WP_FONT` is not set (first usable one wins).
+/// The first two are the names the system's font (San Francisco) has in its
+/// file.
+#[cfg(target_os = "macos")]
+pub const UI_FONTS: &[&str] = &[
+    "System Font",
+    ".SF NS",
+    "Helvetica Neue",
+    "Lucida Grande",
     "Arial",
 ];
 

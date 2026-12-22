@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn the_body_is_returned() {
-        let _one = crate::shell::linux::conn::lock(&crate::shell::linux::SCRIPT_LOCK);
+        let _one = super::super::script_lock();
         let (f, dir) = fake("ok", "printf 'version=2.1.0\\n'");
         assert_eq!(f.fetch(URL).as_deref(), Some(&b"version=2.1.0\n"[..]));
         let _ = std::fs::remove_dir_all(dir);
@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn the_arguments_reach_curl() {
-        let _one = crate::shell::linux::conn::lock(&crate::shell::linux::SCRIPT_LOCK);
+        let _one = super::super::script_lock();
         let (f, dir) = fake(
             "args",
             "for a; do last=$a; done\n[ \"$1\" = -q ] && printf '%s' \"$last\"",
@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn failures_are_silent() {
-        let _one = crate::shell::linux::conn::lock(&crate::shell::linux::SCRIPT_LOCK);
+        let _one = super::super::script_lock();
         // Not https: curl is not even started.
         let (f, dir) = fake("never", "printf x");
         assert_eq!(f.fetch("http://example.invalid/v"), None);
@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn a_large_file_is_refused_without_reading_it_all() {
-        let _one = crate::shell::linux::conn::lock(&crate::shell::linux::SCRIPT_LOCK);
+        let _one = super::super::script_lock();
         let (f, dir) = fake("big", "head -c 4096 /dev/zero");
         assert_eq!(f.fetch(URL).map(|b| b.len()), Some(4096));
         let _ = std::fs::remove_dir_all(dir);

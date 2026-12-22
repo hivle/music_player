@@ -109,7 +109,7 @@ impl Fx {
     }
 
     /// As if the desktop had sent it (from its thread).
-    fn desktop(&self, e: linux::Event) {
+    fn desktop(&self, e: platform::Event) {
         self.sink.inner.remote.send(Msg::Desktop(e));
     }
 
@@ -117,10 +117,13 @@ impl Fx {
     fn quiet_shell(&self) {
         self.sink.init_shell_with(
             WinId::from_raw(0),
-            linux::Config {
+            platform::Config {
                 tray: false,
+                #[cfg(target_os = "linux")]
                 mpris: false,
-                ..linux::Config::default()
+                #[cfg(target_os = "macos")]
+                media: false,
+                ..platform::Config::default()
             },
         );
     }
@@ -278,7 +281,7 @@ fn a_message_while_the_app_is_busy_is_retried() {
     {
         let _busy = f.app.borrow_mut();
         f.sink.command(Command::VolumeDown);
-        f.desktop(linux::Event::Command(Command::Mute));
+        f.desktop(platform::Event::Command(Command::Mute));
         assert!(f.sink.with_app(|a| a.volume()).is_none());
         f.pump_for(60);
         assert!(f.batches.borrow().is_empty());
@@ -296,7 +299,7 @@ fn a_message_while_the_app_is_busy_is_retried() {
 
 #[test]
 fn desktop_events_reach_the_app() {
-    use linux::Event;
+    use platform::Event;
     let tmp = TempDir::new("usink_desktop");
     let m = songs(&tmp);
     let f = fixture(&tmp.path("data"), None);
@@ -332,7 +335,7 @@ fn desktop_events_reach_the_app() {
 /// user can still reach is left alone.
 #[test]
 fn a_lost_tray_brings_the_window_back() {
-    use linux::Event;
+    use platform::Event;
     let tmp = TempDir::new("usink_tray");
     let f = fixture(&tmp.path("data"), None);
     f.start(&[]);
@@ -452,7 +455,7 @@ fn questions_wait_for_the_answer() {
 /// `shell::linux::portal`).
 #[test]
 fn file_dialog_answers_are_applied() {
-    use linux::Event;
+    use platform::Event;
     let tmp = TempDir::new("usink_files");
     let m = songs(&tmp);
     let f = fixture(&tmp.path("data"), None);
@@ -631,9 +634,9 @@ fn quit_reaches_the_subscribers_once_and_ends_the_loop() {
     let f = fixture(&tmp.path("data"), Some(&m));
     f.start(&[]); // a scan is running
     f.quiet_shell();
-    f.desktop(linux::Event::Command(Command::Exit));
-    f.desktop(linux::Event::Command(Command::Exit));
-    f.desktop(linux::Event::Command(Command::ShowWindow));
+    f.desktop(platform::Event::Command(Command::Exit));
+    f.desktop(platform::Event::Command(Command::Exit));
+    f.desktop(platform::Event::Command(Command::ShowWindow));
     assert_eq!(f.pump_for(10_000), Some(0));
     // Messages still on their way do nothing.
     lock(&f.lp.q).quit = None;

@@ -10,6 +10,15 @@
 #
 # TO TURN ON THE LINUX PACKAGE: delete packaging/linux/NOT-READY. While that
 # file exists the linux-package job is skipped and only the exe is published.
+#
+# THE MAC APP: the macos-app job builds it, starts it in several ways and keeps
+# it, with pictures, logs and crash reports, as artifacts of the run (names
+# starting with "macos-"). It is not published, and its failure neither fails
+# the run nor stops the release. A file packaging/macos/NOT-READY turns the Mac
+# jobs off.
+#
+# Started by hand (workflow_dispatch) on another branch than main, a run
+# builds and tests everything and publishes nothing.
 name: Build WinPlayer (Rust)
 
 on:
@@ -135,22 +144,25 @@ jobs:
           path: WinPlayer.exe
           if-no-files-found: error
 
-  linux-ready:
-    name: Is the Linux app ready?
+  ready:
+    name: Which apps are ready?
     runs-on: ubuntu-24.04
     outputs:
-      ready: ${{ steps.marker.outputs.ready }}
+      linux: ${{ steps.marker.outputs.linux }}
+      macos: ${{ steps.marker.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
       - id: marker
         run: |
-          if [ -e packaging/linux/NOT-READY ]; then ready=false; else ready=true; fi
-          echo "ready=$ready" | tee -a "$GITHUB_OUTPUT"
+          for os in linux macos; do
+            if [ -e "packaging/$os/NOT-READY" ]; then ready=false; else ready=true; fi
+            echo "$os=$ready" | tee -a "$GITHUB_OUTPUT"
+          done
 
   linux-package:
     name: Linux package
-    needs: linux-ready
-    if: needs.linux-ready.outputs.ready == 'true'
+    needs: ready
+    if: needs.ready.outputs.linux == 'true'
     # The oldest runner there is: a program runs only on systems whose glibc
     # is at least as new as the one it was built with (2.35 here).
     runs-on: ubuntu-22.04
@@ -198,9 +210,12 @@ jobs:
             target/dist/*.AppImage
           if-no-files-found: error
 
-  macos-check:
-    name: macOS compile check (may fail)
-    runs-on: macos-latest
+  macos-tests:
+    name: Unit tests (macOS, may fail)
+    needs: ready
+    if: needs.ready.outputs.macos == 'true'
+    runs-on: macos-15
+    timeout-minutes: 75
     # Best effort: a failure here neither fails the run nor stops the release.
     continue-on-error: true
     steps:
@@ -211,26 +226,198 @@ jobs:
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
 
-      - name: Cache cargo
-        uses: actions/cache@v4
+      # Saved below also after a failure (`actions/cache` does not): the
+      # next try is then quicker.
+      - name: Fetch the cache
+        id: cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: rust-macos-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: rust-macos-${{ env.RUST }}-
+          key: rust-macos-tests-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-macos-tests-${{ env.RUST }}-
 
-      - name: Check the libraries
-        run: cargo check --locked --lib -p wp-core -p wp-audio -p wp-ui -p winplayer
+      - name: Build the tests
+        timeout-minutes: 30
+        run: cargo test --workspace --locked --no-run
+
+      - name: Save the cache
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-macos-tests-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Run the unit tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          # The usual one is too long for the path of a socket in a test.
+          TMPDIR: /private/tmp
+          RUST_BACKTRACE: 1
+        run: |
+          set -o pipefail
+          mkdir -p report
+          cargo test --workspace --locked --no-fail-fast -- --show-output 2>&1 | tee report/unit-tests.txt
+
+      - name: Crash reports
+        if: ${{ always() }}
+        run: |
+          mkdir -p report/crashes
+          sleep 15
+          find ~/Library/Logs/DiagnosticReports -name '*.ips' -newer Cargo.lock -exec cp {} report/crashes/ \; || true
+          grep -E '^test .*FAILED|^test result|panicked at|running for over' report/unit-tests.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload the report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-unit-tests
+          path: report
+
+  macos-app:
+    name: Mac app (may fail)
+    needs: ready
+    if: needs.ready.outputs.macos == 'true'
+    # The oldest Apple silicon runner GitHub has. The app is for macOS 11 on.
+    runs-on: macos-15
+    # (More than all steps together, so that each comes to its own end and the
+    # report is uploaded.)
+    timeout-minutes: 150
+    # Best effort: a failure here neither fails the run nor stops the release.
+    continue-on-error: true
+    env:
+      WP_REPORT: report
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup default "$RUST"
+
+      # Saved below also after a failure (`actions/cache` does not): the
+      # next try is then quicker.
+      - name: Fetch the cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-macos-app-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-macos-app-${{ env.RUST }}-
+
+      - name: Build the app
+        timeout-minutes: 40
+        run: |
+          rm -rf target/dist # (from the cache)
+          scripts/build-macos.sh
+
+      - name: Build it for debugging, and the demos
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          cargo build --locked -p winplayer --bin WinPlayer --example screens-demo
+          cargo build --locked -p wp-ui --example ui-demo
+
+      - name: Save the cache
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-macos-app-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Upload the app
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-app
+          path: target/dist/*-macos.zip
+          if-no-files-found: warn
+
+      # From here on every step stands alone: one that fails does not keep
+      # the others from running, and all of them mark the job. The page of
+      # the run lists what was found; the pictures, logs and samples are in
+      # the artifact "macos-report".
+      - name: Prepare the report
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          sudo DevToolsSecurity -enable || true
+          scripts/report-macos.sh setup
+
+      - name: Start the bundle as the Finder does
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: scripts/report-macos.sh bundle
+
+      - name: Start the program itself and use it
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: scripts/report-macos.sh direct
+
+      - name: Start with other settings
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: scripts/report-macos.sh settings
+
+      - name: Start the debug build
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: scripts/report-macos.sh debug
+
+      - name: Start it in the debugger
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: scripts/report-macos.sh lldb
+
+      - name: Pictures of every screen
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: scripts/report-macos.sh demos
+
+      - name: End-to-end test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        env:
+          WP_E2E_SHOTS: report/e2e
+        run: scripts/e2e-macos.sh
+
+      - name: Crash reports and the system's log
+        if: ${{ always() }}
+        timeout-minutes: 5
+        run: scripts/report-macos.sh collect
+
+      - name: Upload the report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-report
+          path: report
 
   publish:
     name: Publish pre-release
     needs: [tests, dbus, windows, linux-package]
+    # Only from the main branch: a run started by hand on another one builds
+    # and tests, and publishes nothing.
     # linux-package may be skipped (see NOT-READY above) but not fail.
     if: >-
-      !cancelled() && needs.tests.result == 'success' && needs.dbus.result == 'success'
+      !cancelled() && github.ref == 'refs/heads/main' && needs.tests.result == 'success' && needs.dbus.result == 'success'
       && needs.windows.result == 'success'
       && (needs.linux-package.result == 'success' || needs.linux-package.result == 'skipped')
     runs-on: ubuntu-24.04

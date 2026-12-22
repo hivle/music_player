@@ -13,10 +13,9 @@
 use std::time::Instant;
 
 use wp_audio::engine::PlayState;
-use wp_core::track::TrackInfo;
 
 use super::wire::{Msg, Value};
-use super::{file_uri, path_from_uri, Event, Fail, Out};
+use super::{file_uri, path_from_uri, Event, Fail, NowPlaying, Out};
 use crate::app::Command;
 
 /// The bus name.
@@ -28,84 +27,6 @@ const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 /// A position this far (seconds) from where playback should be by now is a
 /// seek.
 const SEEK_JUMP: f64 = 2.0;
-
-/// The track shown to the desktop.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct TrackMeta {
-    /// Title (never empty for a real track: the file name stands in).
-    pub title: String,
-    /// Artist; may be empty.
-    pub artist: String,
-    /// Album; may be empty.
-    pub album: String,
-    /// Length in seconds; 0 = unknown.
-    pub length: f64,
-    /// Absolute path of the audio file.
-    pub path: String,
-    /// Absolute path of a cover image file (a cached thumbnail), if any.
-    pub art: Option<String>,
-}
-
-impl TrackMeta {
-    /// The fields as the tray tooltip and the Windows media flyout show
-    /// them (title tag or file name; track artist or album artist).
-    pub fn from_track(t: &TrackInfo, art: Option<String>) -> TrackMeta {
-        TrackMeta {
-            title: crate::shell::display_title(t),
-            artist: crate::shell::display_artist(t).trim().to_owned(),
-            album: t.album.trim().to_owned(),
-            length: t.duration.max(0.0),
-            path: t.path.clone(),
-            art,
-        }
-    }
-
-    /// "Title – Artist", the tray tooltip.
-    pub fn tooltip(&self) -> String {
-        if self.artist.is_empty() {
-            self.title.clone()
-        } else {
-            format!("{} \u{2013} {}", self.title, self.artist)
-        }
-    }
-
-    /// Everything but the cover: a change means another track.
-    fn same_track(&self, o: &TrackMeta) -> bool {
-        (&self.path, &self.title, &self.artist, &self.album)
-            == (&o.path, &o.title, &o.artist, &o.album)
-            && self.length == o.length
-    }
-}
-
-/// What is playing, as the host knows it now.
-#[derive(Debug, Clone, PartialEq)]
-pub struct NowPlaying {
-    /// The loaded track; `None` = nothing loaded.
-    pub track: Option<TrackMeta>,
-    /// Playing, paused or stopped.
-    pub state: PlayState,
-    /// The position in the track now, seconds.
-    pub position: f64,
-    /// The volume, 0 … 1.
-    pub volume: f32,
-    /// "Next" would do something.
-    pub can_next: bool,
-    /// "Previous" would do something.
-    pub can_prev: bool,
-}
-
-impl Default for NowPlaying {
-    fn default() -> Self {
-        NowPlaying {
-            track: None,
-            state: PlayState::Stopped,
-            position: 0.0,
-            volume: 1.0,
-            can_next: false,
-            can_prev: false,
-        }
-    }
-}
 
 /// The MPRIS player object's state.
 #[derive(Debug)]
@@ -419,6 +340,7 @@ pub const XML: &str = r#"<interface name="org.mpris.MediaPlayer2">
 
 #[cfg(test)]
 mod tests {
+    use super::super::TrackMeta;
     use super::*;
 
     fn song() -> NowPlaying {

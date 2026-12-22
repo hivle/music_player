@@ -55,6 +55,46 @@ softbuffer = { workspace = true, features = ["x11", "x11-dlopen"] }
 winit = { workspace = true, features = ["x11"] }
 x11rb = { workspace = true }
 
+# AppKit calls winit has none for (window_macos.rs). softbuffer, arboard and
+# cpal bring all of these in the same versions already; only features are
+# added.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { workspace = true }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = [
+    "NSAppearance",
+    "NSApplication",
+    "NSColor",
+    "NSEvent",
+    "NSGraphics",
+    "NSMenu",
+    "NSPasteboard",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSTrackingArea",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+    "block2",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+] }
+objc2-foundation = { workspace = true, features = [
+    "NSArray",
+    "NSDictionary",
+    "NSGeometry",
+    "NSNotification",
+    "NSOperation",
+    "NSString",
+    "NSURL",
+    "NSUserDefaults",
+    "NSValue",
+    "block2",
+    "objc2-core-foundation",
+] }
+objc2-quartz-core = { workspace = true, features = ["CALayer", "objc2-core-foundation"] }
+
 [[example]]
 name = "ui-demo"
 path = "examples/ui-demo.rs"

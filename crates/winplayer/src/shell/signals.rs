@@ -25,7 +25,10 @@ extern "C" fn on_signal(sig: libc::c_int) {
     // pipe already holds a signal). errno is this thread's own and is put
     // back for the code that was interrupted.
     unsafe {
+        #[cfg(target_os = "linux")]
         let errno = libc::__errno_location();
+        #[cfg(target_os = "macos")]
+        let errno = libc::__error();
         let saved = *errno;
         let _ = libc::write(
             PIPE.load(Ordering::Relaxed),

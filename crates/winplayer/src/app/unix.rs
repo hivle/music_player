@@ -1,6 +1,7 @@
-//! The controller's Linux host: a [`Sink`] that receives the controller's
+//! The controller's host on Linux and macOS: a [`Sink`] that receives the controller's
 //! wake-ups, timers, the desktop's requests (tray, media keys,
-//! notifications, file dialogs: [`crate::shell::linux`]), files forwarded
+//! notifications, file dialogs: `crate::shell::linux` or
+//! `crate::shell::macos`, here `platform`), files forwarded
 //! by a second instance and termination signals, and turns them into calls
 //! on the [`App`]. The counterpart of the hidden window of `app::win`, with
 //! the same methods and the same rules.
@@ -18,7 +19,7 @@
 //! // ... create the main window ...
 //! sink.set_ui_hidden_probe(..);
 //! sink.watch_signals();                                   // SIGTERM & co. → quit
-//! sink.init_shell(main_id, true);                         // D-Bus, second instances
+//! sink.init_shell(main_id, true);                         // D-Bus or AppKit, second instances
 //! sink.with_app(|a| a.start(&args));
 //! window::run();
 //! ```
@@ -45,7 +46,7 @@
 //! # Dialogs
 //!
 //! File dialogs run in another process (the desktop portal, `zenity`,
-//! `kdialog`): the `*_dialog` methods return at once and the answer is
+//! `kdialog`) or beside the event loop (macOS): the `*_dialog` methods return at once and the answer is
 //! applied when it comes. One can be open at a time; a request for a second
 //! is ignored. Questions and messages have no native form here: they go to
 //! the UI as a [`Confirm`] ([`Sink::set_ui`]).
@@ -69,11 +70,15 @@ use super::{
 };
 use crate::bridge::cover_path_of;
 use crate::covers;
+use crate::shell::desktop::{DialogRequest, DialogResult, NowPlaying, TrackMeta};
 use crate::shell::instance_unix::{self, Instance, Request, Server};
-use crate::shell::linux::{self, Desktop, DialogRequest, DialogResult, NowPlaying, TrackMeta};
-use crate::shell::{front, signals, unix};
+#[cfg(target_os = "linux")]
+use crate::shell::linux::{self as platform, Desktop};
+#[cfg(target_os = "macos")]
+use crate::shell::macos::{self as platform, Desktop};
+use crate::shell::{diag, front, signals, unix};
 
-pub use crate::shell::linux::ColorScheme;
+pub use crate::shell::desktop::ColorScheme;
 
 /// Merges the one-file-per-process launches of a multi-select.
 const OPEN_DELAY: Duration = Duration::from_millis(200);
@@ -200,7 +205,7 @@ impl HeadlessLoop {
 enum Msg {
     Wake(Wake),
     Timer(TimerKey, u64),
-    Desktop(linux::Event),
+    Desktop(platform::Event),
     Launch(Request),
     Signal,
 }
@@ -539,7 +544,10 @@ impl Host for Inner {
     }
 
     fn background(&self) -> Option<Background> {
-        if self.has_tray() {
+        if cfg!(target_os = "macos") {
+            // The Dock icon is always there, whatever the menu bar shows.
+            Some(Background::Dock)
+        } else if self.has_tray() {
             Some(Background::Tray)
         } else {
             wp_ui::window::can_minimize().then_some(Background::Minimise)
@@ -613,18 +621,23 @@ impl Inner {
             Msg::Desktop(e) => self.on_desktop(e),
             Msg::Launch(r) => {
                 if let Some(paths) = r.accept() {
+                    diag::step(format_args!("a second launch hands over {paths:?}"));
                     self.open_paths.borrow_mut().extend(paths);
                     // Open a moment later, so files arriving together
                     // become one queue.
                     self.timers.set(TimerKey::Open, Some(OPEN_DELAY));
                 }
             }
-            Msg::Signal => self.deliver(Pending::Command(Command::Exit)),
+            Msg::Signal => {
+                diag::step("a signal asks to end");
+                self.deliver(Pending::Command(Command::Exit));
+            }
         }
     }
 
-    fn on_desktop(self: &Rc<Self>, e: linux::Event) {
-        use linux::Event;
+    fn on_desktop(self: &Rc<Self>, e: platform::Event) {
+        use platform::Event;
+        diag::step(format_args!("from the desktop: {e:?}"));
         match e {
             Event::Command(c) => self.deliver(Pending::Command(c)),
             Event::SeekTo(s) => self.deliver(Pending::Seek(s)),
@@ -1052,21 +1065,21 @@ impl Sink {
     pub fn init_shell(&self, main: WinId, tray: bool) {
         self.init_shell_with(
             main,
-            linux::Config {
+            platform::Config {
                 tray,
-                ..linux::Config::default()
+                ..platform::Config::default()
             },
         );
     }
 
     /// [`init_shell`](Self::init_shell) with the desktop integration's
     /// configuration (its language is set here).
-    pub fn init_shell_with(&self, _main: WinId, config: linux::Config) {
+    pub fn init_shell_with(&self, _main: WinId, config: platform::Config) {
         if self.inner.shell_up.replace(true) {
             return;
         }
         let remote = self.inner.remote.clone();
-        let config = linux::Config {
+        let config = platform::Config {
             chinese: self.inner.zh(),
             ..config
         };
@@ -1119,7 +1132,7 @@ impl Sink {
         if !self.inner.has_tray() {
             self.inner
                 .remote
-                .send(Msg::Desktop(linux::Event::TrayChanged(false)));
+                .send(Msg::Desktop(platform::Event::TrayChanged(false)));
         }
     }
 

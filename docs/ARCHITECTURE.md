@@ -57,6 +57,8 @@ New with the Rust app (no C++ counterpart), all in `crates/winplayer`:
 | `ui::input` | the search box and the name prompt: the native EDIT on Windows, `wp_ui::textfield::TextField` elsewhere, with the same events | `wp-ui/src/textfield_tests.rs` |
 | `ui::popup` (`Message`, tray menu) | questions, messages and the tray menu drawn in the app's style, where there is no native one (`Screens::message`, `Screens::tray_menu`; Linux). A menu with no active window of ours under it (the tray's) takes the keyboard while it is open (`watch_keys` in `window_x11.rs`) | — |
 | `shell::instance_unix`, `shell::signals` | single instance through a locked file and a Unix socket in `$XDG_RUNTIME_DIR`; SIGTERM / SIGINT / SIGHUP save and quit; when the display server goes away Xlib ends the process, and `Sink::save_on_exit` saves then | in `shell/instance_unix.rs`, `app/unix_tests.rs` |
+| `app::unix` again, `shell::macos` | the same host on macOS, over AppKit: menu-bar item, menu bar, notifications, media keys, file panels. What it shares with Linux (events, dialog requests, what is told about the player) is `shell::desktop`. Files opened from the Finder, the Dock icon and logging out arrive through `wp_ui::window::mac` | type-checked on Linux (`scripts/test.sh --mac`); `scripts/e2e-macos.sh` on a Mac |
+| `shell::diag` | what the app says about itself in the file `WP_LOG` names, off Windows: the steps of the start with their times, the App's events, what the desktop asked for, panics, every Objective-C exception as it is thrown, and `wp_ui::window::describe` after 0, 1, 5 and 15 s. Nothing is set up without it | — |
 | `update` | the update reminder's portable part (version file, numeric version compare, once-a-day rule, `Fetcher` trait) and the WinHTTP download (Windows). Inert unless `WP_UPDATE_URL` is set at build time | in `update.rs` (Linux) |
 
 The app makes no network request except that optional update check, and
@@ -121,6 +123,7 @@ mute and following the system default device.
   | `libc` | local time (`localtime_r`), worker priority |
   | `winit` | windows, input and input methods (X11; Cocoa on macOS) |
   | `softbuffer` | puts the finished pixels into the window, without a GPU stack |
+  | `objc2`, `block2`, `objc2-*` | macOS only: bindings to AppKit, Foundation and QuartzCore (in the tree already through `softbuffer`, `arboard` and `cpal`), MediaPlayer (media keys, Now Playing) and UserNotifications |
 
   **The cfg rule:** a crate from this table is declared only under
   `[target.'cfg(not(windows))'.dependencies]` (or narrower), and nothing
@@ -169,8 +172,11 @@ formats for everything the user created, so switching the exe keeps it all.
   * `scripts/test.sh --win` — also clippy for Windows and the portable tests
     under Wine (`cargo test --target x86_64-pc-windows-gnu` uses
     `scripts/wine-runner.sh`). Path handling differs on Windows; run this.
-  * `scripts/e2e-wine.sh`, `scripts/e2e-linux.sh` — the whole app: play a file
+  * `scripts/test.sh --mac` — also clippy for both kinds of Mac; works on Linux.
+  * `scripts/e2e-wine.sh`, `scripts/e2e-linux.sh`, `scripts/e2e-macos.sh` — the whole app: play a file
     from the command line, hand over to a running instance, close, resume.
+  * `scripts/report-macos.sh` — not a test: finds out what goes wrong with the
+    app on a Mac nobody sits at (the CI's).
   * `scripts/test-dbus.sh` — the Linux desktop integration on a private bus.
   * When several people build at once, use a private
     `CARGO_TARGET_DIR` to avoid waiting on the build lock.
@@ -190,8 +196,21 @@ from `crates/winplayer/res/app.svg` by `icons/render.sh`. The program may link
 only to glibc, libgcc and ALSA (the script checks), and it needs the glibc of
 the system it was built on, so releases are built on Ubuntu 22.04 (glibc 2.35).
 
-Both scripts rewrite build paths (`scripts/release-lib.sh`) and fail if the
+The scripts rewrite build paths (`scripts/release-lib.sh`) and fail if the
 result still holds one, or the repository's address.
+
+`scripts/build-macos.sh` builds the Mac app on a Mac:
+`target/dist/winplayer-<version>-macos.zip`, a `WinPlayer.app` for Apple
+silicon and Intel (macOS 11 or newer) with a README that explains the first
+start, because the app is signed ad hoc only. The parts are in
+`packaging/macos/`; its icon and the menu-bar picture are rendered by
+`icons/render.sh`. The CI
+jobs `macos-tests` and `macos-app` (off while a file
+`packaging/macos/NOT-READY` exists) run the unit tests, build the app, run
+`scripts/e2e-macos.sh`, and start the app in every way with
+`scripts/report-macos.sh`, which keeps pictures, window lists, logs, samples
+and crash reports as the artifact `macos-report`. They publish nothing and may
+fail. A run started by hand on a branch publishes nothing at all.
 
 The CI builds and publishes the Linux package too (a file
 `packaging/linux/NOT-READY` would stop it). `scripts/e2e-linux.sh` expects the window to set `_NET_WM_PID` and accept `WM_DELETE_WINDOW` (winit
