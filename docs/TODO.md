@@ -68,3 +68,22 @@ check on a real Windows PC:
 Settings keys: `window.on_top`, `window.mini.on_top`,
 `window.over_borderless`, `window.auto_mini`; `general.close_to_tray`
 missing = never chosen.
+
+## Same close behaviour on every system
+
+Next, once the Linux screens and the macOS layer are merged. The music must
+be able to go on after the window is closed, whether or not there is a tray:
+
+| System | Close button, "keep playing" | Way back |
+|---|---|---|
+| Windows, Linux with a tray | hides to the tray | tray icon |
+| Linux without a tray (GNOME without the extension) | minimises | dock or window list, starting WinPlayer again, the desktop's media controls |
+| macOS | hides the window | Dock icon, menu-bar icon |
+
+- Today Linux without a tray exits on close, without asking. It should ask
+  the same first-time question, worded without "tray" ("Keep playing in the
+  background, or exit?"), and the option should be shown there too.
+- If the tray disappears while the window is hidden, the window comes back.
+- Alt+F4 asks the same first-time question as the close button (today it
+  exits). Exit in the menus, shutdown and task managers never ask.
+  On macOS Cmd+W closes the window like the button, and Cmd+Q always quits.
