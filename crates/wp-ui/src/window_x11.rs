@@ -3,25 +3,29 @@
 //! properties a window manager reads before a window appears, popups'
 //! shapes, moving a window, and who has the keyboard.
 //!
-//! It has a connection of its own, in safe Rust (no pointers shared with
+//! It has a connection of its own (and a second one with a thread for the
+//! presses that close menus, [`watch_presses`]), in safe Rust (no pointers shared with
 //! winit's Xlib): it only asks and requests, and receives no events, so it
 //! never wakes the loop. Requests on it are followed by a round trip where
 //! what winit does next depends on them, because the server keeps the
 //! order only within one connection. Every function answers `None` / does
 //! nothing when there is no server or the window is gone.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
+use std::sync::Arc;
 
 use winit::platform::x11::{WindowAttributesExtX11, WindowType};
 use winit::window::{Window as WinitWindow, WindowAttributes};
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
+use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ClientMessageEvent, ClipOrdering, ConfigureWindowAux, ConnectionExt as _,
     EventMask, InputFocus, MapState, PropMode, Rectangle, StackMode, UnmapNotifyEvent,
     UNMAP_NOTIFY_EVENT,
 };
+use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::CURRENT_TIME;
@@ -356,6 +360,80 @@ pub(super) fn drag(w: &WinitWindow, area: HitArea) -> bool {
     match super::resize_direction(area) {
         Some(d) => w.drag_resize_window(d).is_ok(),
         None => w.drag_window().is_ok(),
+    }
+}
+
+/// Presses anywhere on the screen, heard on a connection of its own: a
+/// thread waits on it, started with the first menu. While no menu is open
+/// the server is told to send nothing, so the thread sleeps.
+struct Presses {
+    c: Arc<RustConnection>,
+    root: u32,
+}
+
+impl Presses {
+    fn start() -> Option<Presses> {
+        let (c, screen) = x11rb::connect(None).ok()?;
+        let root = c.setup().roots.get(screen)?.root;
+        // Raw events come during grabs too, from version 2.1 on.
+        let v = c.xinput_xi_query_version(2, 2).ok()?.reply().ok()?;
+        if (v.major_version, v.minor_version) < (2, 1) {
+            return None;
+        }
+        let c = Arc::new(c);
+        let theirs = c.clone();
+        std::thread::Builder::new()
+            .name("menu-presses".into())
+            .stack_size(128 * 1024)
+            .spawn(move || listen(&theirs, root))
+            .ok()?;
+        Some(Presses { c, root })
+    }
+
+    fn listen_to(&self, on: bool) -> Option<()> {
+        let mask = xinput::EventMask {
+            deviceid: xinput::Device::ALL_MASTER.into(),
+            mask: vec![if on {
+                XIEventMask::RAW_BUTTON_PRESS
+            } else {
+                XIEventMask::from(0u32)
+            }],
+        };
+        self.c.xinput_xi_select_events(self.root, &[mask]).ok()?;
+        self.c.flush().ok()
+    }
+}
+
+/// The thread of [`Presses`]; ends with the connection.
+fn listen(c: &RustConnection, root: u32) {
+    while let Ok(e) = c.wait_for_event() {
+        // Buttons 4 to 7 are the wheel.
+        let Event::XinputRawButtonPress(e) = e else {
+            continue;
+        };
+        if (4..=7).contains(&e.detail) {
+            continue;
+        }
+        let at = c.query_pointer(root).ok().and_then(|q| q.reply().ok());
+        if let Some(p) = at {
+            let (x, y) = (p.root_x as i32, p.root_y as i32);
+            super::post(move || super::pressed_at(x, y));
+        }
+    }
+}
+
+/// Calls [`super::pressed_at`] for every press on the screen, or stops.
+pub(super) fn watch_presses(on: bool) {
+    thread_local! {
+        static ON: Cell<bool> = const { Cell::new(false) };
+        static PRESSES: OnceCell<Option<Presses>> = const { OnceCell::new() };
+    }
+    if ON.with(|o| o.replace(on)) != on {
+        PRESSES.with(|p| {
+            p.get_or_init(Presses::start)
+                .as_ref()
+                .and_then(|p| p.listen_to(on))
+        });
     }
 }
 

@@ -1271,7 +1271,7 @@ impl Ui {
 
     /// The focused widget, if it is a text field that takes input.
     #[cfg(not(windows))]
-    fn focused_field(&self) -> Option<WidgetId> {
+    pub(crate) fn focused_field(&self) -> Option<WidgetId> {
         let id = self.focus?;
         let f = self.get::<TextField>(id)?;
         (f.base.visible && f.base.enabled).then_some(id)

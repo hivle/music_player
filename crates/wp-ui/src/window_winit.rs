@@ -102,6 +102,14 @@ const VK_MENU: u16 = 0x12;
 const VK_APPS: u16 = 0x5D;
 const VK_F1: u16 = 0x70;
 
+/// Asks who has the keyboard focus ([`Shared::focus_ms`]); no timer of the
+/// app or of `Ui` has this id.
+const FOCUS_TIMER: usize = usize::MAX;
+/// The first wait for that. Each one after it is twice as long, up to the
+/// last, about 6 s after the first: nothing wakes for it any more then.
+const FOCUS_FIRST_MS: u32 = 50;
+const FOCUS_LAST_MS: u32 = 3200;
+
 /// Message numbers in the wake-up trace, as Windows has them.
 const TRACE_TIMER: u32 = 0x113;
 /// Pseudo message: the loop woke up.
@@ -201,6 +209,7 @@ impl PlatformWin {
             s.shown.set(true);
             s.want_focus.set(activate);
             s.pending_shown.set(true);
+            watch_presses();
             flush_pending(s);
         });
     }
@@ -215,6 +224,7 @@ impl PlatformWin {
             s.on_screen.set(None);
             s.gone_from_screen();
             s.pending_shown.set(true);
+            watch_presses();
             flush_pending(s);
         });
     }
@@ -1159,6 +1169,10 @@ struct Shared {
     on_screen: Cell<Option<OnScreen>>,
     /// Focus it once it is on the screen.
     want_focus: Cell<bool>,
+    /// What winit said about the focus is not what the display says, or
+    /// may change unsaid: how long to wait before asking again (0 = all is
+    /// well; see [`focused`]).
+    focus_ms: Cell<u32>,
     dirty: RefCell<Dirty>,
     /// The display lost the picture.
     exposed: Cell<bool>,
@@ -1311,6 +1325,43 @@ impl Shared {
     }
 }
 
+/// Whether it is a menu on the screen: owned, never active.
+fn is_open_menu(s: &Shared) -> bool {
+    s.shown.get() && s.opts.no_activate && s.opts.owner.is_some()
+}
+
+/// A click on the desktop or a panel closes a menu, but need not move the
+/// focus, so nothing would say so: while a menu is open, presses anywhere
+/// on the screen are watched ([`pressed_at`]).
+fn watch_presses() {
+    native::watch_presses(windows().iter().any(|s| is_open_menu(s)));
+}
+
+/// A button went down at this screen point while a menu was open. Outside
+/// our windows that is what Windows calls losing the activation, and the
+/// menus' owners are told so (the keyboard stays where it is).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn pressed_at(x: i32, y: i32) {
+    let all = windows();
+    let hit = |s: &Rc<Shared>| s.shown.get() && PlatformWin(s.id.get()).rect().contains(x, y);
+    if all.iter().any(hit) {
+        return;
+    }
+    let mut owners: Vec<WinId> = Vec::new();
+    for o in all
+        .iter()
+        .filter(|s| is_open_menu(s))
+        .filter_map(|s| s.opts.owner)
+    {
+        if !owners.contains(&o) {
+            owners.push(o);
+        }
+    }
+    for s in owners.iter().filter_map(|o| find(o.raw())) {
+        dispatch(&s, |ui, h| h.activation(ui, false, None));
+    }
+}
+
 /// Runs `f` on the window's state, delivers the events that makes, and
 /// does what was asked of the window meanwhile. Nothing if it is busy.
 fn dispatch(s: &Rc<Shared>, f: impl FnOnce(&mut Ui, &mut dyn Handler)) {
@@ -1392,6 +1443,7 @@ fn destroy(s: &Rc<Shared>) {
     }
     s.gone_from_screen();
     s.shown.set(false);
+    watch_presses();
     if let Ok(mut st) = s.state.try_borrow_mut() {
         let st = &mut *st;
         st.ui.destroying(st.handler.as_mut());
@@ -1522,6 +1574,7 @@ impl Window {
             origin_stub: Cell::new(None),
             on_screen: Cell::new(None),
             want_focus: Cell::new(false),
+            focus_ms: Cell::new(0),
             dirty: RefCell::default(),
             exposed: Cell::new(false),
             timers: RefCell::default(),
@@ -1726,11 +1779,13 @@ impl ApplicationHandler<()> for App {
             paint(&s);
         }
         tooltip::paint();
+        // Painting may have asked for more (as a WM_PAINT handler may).
+        let more = windows().iter().any(|s| needs_paint(s));
         if QUIT.with(Cell::get).is_some() {
             el.exit();
             return;
         }
-        let again = DEFERRED.with(|q| !q.borrow().is_empty());
+        let again = more || DEFERRED.with(|q| !q.borrow().is_empty());
         el.set_control_flow(if again {
             ControlFlow::Poll
         } else {
@@ -1759,6 +1814,10 @@ fn fire_timers() {
             if fires {
                 if trace::on() {
                     trace::record(TRACE_TIMER, id as u32);
+                }
+                if id == FOCUS_TIMER {
+                    check_focus(&s);
+                    continue;
                 }
                 dispatch(&s, |ui, h| ui.timer_fired(h, id));
             }
@@ -1809,6 +1868,14 @@ fn place_ime(s: &Rc<Shared>) {
             PhysicalSize::new(r.width() as u32, r.height() as u32),
         );
     }
+}
+
+/// Whether something has to be repainted that can be.
+fn needs_paint(s: &Shared) -> bool {
+    s.shown.get()
+        && !s.dirty.borrow().is_empty()
+        && s.on_screen().viewable
+        && s.state.try_borrow().is_ok_and(|st| st.target.is_some())
 }
 
 /// Repaints what changed.
@@ -1969,16 +2036,76 @@ fn notches(d: MouseScrollDelta, scale: f32) -> f32 {
     }
 }
 
+/// winit says the window got or lost the focus. Both can be wrong:
+///
+/// - Lost is also said when a program grabs the keyboard: the window
+///   manager for a drag of the window or for a shortcut (volume, input
+///   language). The focus stays, and Windows would say nothing; only an
+///   open menu closes. But if it moves during the grab, nobody says so.
+/// - Got is also said when the focus went to the desktop while the pointer
+///   is over the window, as when its minimise button is clicked. winit
+///   then takes the window for focused and does not say when it really is.
+///
+/// So the display is asked, and asked again for a short while.
 fn focused(s: &Rc<Shared>, on: bool) {
+    let really = has_focus(s);
     // winit also says it when the window appears on the screen.
     if s.want_focus.get() && s.shown.get() {
         s.want_focus.set(false);
-        if let Some(w) = s.win().filter(|_| !on) {
+        if let Some(w) = s.win().filter(|_| !(on && really)) {
             native::activate(&w);
         }
     }
-    let id = s.id.get();
-    let was = s.state.try_borrow().is_ok_and(|st| st.ui.active);
+    stop_focus_checks(s);
+    let grab = !on
+        && native::focused() == Some(s.id.get())
+        && really
+        && is_active(s)
+        && !windows().iter().any(|s| is_open_menu(s));
+    if !grab {
+        set_active(s, on && really);
+    }
+    if grab || (on && !really && !s.opts.no_activate) {
+        check_focus_in(s, FOCUS_FIRST_MS);
+    }
+}
+
+fn is_active(s: &Shared) -> bool {
+    s.state.try_borrow().is_ok_and(|st| st.ui.active)
+}
+
+/// Whether the display has the keyboard focus on the window, whoever may
+/// have grabbed the keyboard.
+fn has_focus(s: &Shared) -> bool {
+    native::focused().is_none_or(|f| f == s.id.get()) && !s.on_screen().minimized
+}
+
+fn check_focus_in(s: &Shared, ms: u32) {
+    s.focus_ms.set(ms);
+    PlatformWin(s.id.get()).set_timer(FOCUS_TIMER, ms, ms / 2);
+}
+
+fn stop_focus_checks(s: &Shared) -> u32 {
+    PlatformWin(s.id.get()).kill_timer(FOCUS_TIMER);
+    s.focus_ms.replace(0)
+}
+
+fn check_focus(s: &Rc<Shared>) {
+    let ms = stop_focus_checks(s);
+    let (is, was) = (has_focus(s), is_active(s));
+    if is != was {
+        set_active(s, is);
+    } else if ms < FOCUS_LAST_MS {
+        check_focus_in(s, ms * 2);
+    } else if was {
+        // The keyboard has been grabbed for long (a locked screen, say).
+        set_active(s, false);
+    }
+}
+
+/// The window is active or inactive now.
+fn set_active(s: &Rc<Shared>, on: bool) {
+    let (id, was) = (s.id.get(), is_active(s));
     let minimized = !on && PlatformWin(id).is_minimized();
     if on == was {
         // It appeared, or was minimised or restored without the focus.
@@ -2036,6 +2163,10 @@ fn key(s: &Rc<Shared>, e: &KeyEvent) {
         }
         return;
     }
+    if !is_active(s) && has_focus(s) {
+        stop_focus_checks(s);
+        set_active(s, true);
+    }
     let m = modifiers();
     let k = Key {
         vk,
@@ -2044,6 +2175,14 @@ fn key(s: &Rc<Shared>, e: &KeyEvent) {
         alt: m.alt,
         repeat: e.repeat,
     };
+    key_pressed(s, k, e.text.as_deref());
+}
+
+/// A key went down, which types `text`.
+fn key_pressed(s: &Rc<Shared>, k: Key, text: Option<&str>) {
+    let (vk, m) = (k.vk, modifiers());
+    let field = |s: &Shared| (s.state.try_borrow().ok()).and_then(|st| st.ui.focused_field());
+    let before = field(s);
     let mut used = false;
     if vk != 0 {
         dispatch(s, |ui, h| {
@@ -2061,10 +2200,11 @@ fn key(s: &Rc<Shared>, e: &KeyEvent) {
         // Alt+F4: here only when no window manager takes it.
         close(s);
     }
-    // Like WM_CHAR: after the key, to whatever has the focus by then.
+    // Like WM_CHAR: after the key, to what had the focus when it went
+    // down (Space on a button that opens a field types no space there).
     // Text with Ctrl or Alt is a shortcut (AltGr is neither of them).
-    if let Some(t) = e.text.as_ref().filter(|_| !m.ctrl && !m.alt) {
-        if t.chars().any(|c| !c.is_control()) {
+    if let Some(t) = text.filter(|_| !m.ctrl && !m.alt) {
+        if before.is_some() && before == field(s) && t.chars().any(|c| !c.is_control()) {
             dispatch(s, |ui, _| {
                 ui.text_input(t);
             });
@@ -2153,13 +2293,11 @@ fn pointer_left(s: &Rc<Shared>) {
 }
 
 fn left_down(s: &Rc<Shared>) {
-    if !s.opts.no_activate
-        && !s.state.try_borrow().is_ok_and(|st| st.ui.active)
-        && !native::has_wm()
-    {
-        if let Some(w) = s.win() {
+    if !s.opts.no_activate && !is_active(s) {
+        if let Some(w) = s.win().filter(|_| !native::has_wm()) {
             native::activate(&w);
         }
+        check_focus_in(s, FOCUS_FIRST_MS);
     }
     let a = hit(s);
     if a != HitArea::Client {

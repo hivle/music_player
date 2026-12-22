@@ -239,6 +239,40 @@ impl Handler for Rec {
     }
 }
 
+/// Asks for another frame while it paints, twice; its button gives the
+/// focus to its text field.
+#[derive(Default)]
+struct Asks {
+    paints: u32,
+    ids: Option<(WidgetId, WidgetId)>,
+    told: Vec<(bool, bool)>,
+}
+
+impl Handler for Asks {
+    fn layout(&mut self, ui: &mut Ui, _w: f32, _h: f32) {
+        self.ids.get_or_insert_with(|| {
+            let r = Rect::xywh(0.0, 0.0, 50.0, 20.0);
+            let f = crate::textfield::TextField::search(r.offset(60.0, 0.0), "");
+            let b = crate::widgets::Button::new(r, None, "Search");
+            (ui.add(b), ui.add(f))
+        });
+    }
+    fn paint(&mut self, ui: &Ui, _p: &mut Painter) {
+        self.paints += 1;
+        if self.paints < 3 {
+            ui.invalidate();
+        }
+    }
+    fn event(&mut self, ui: &mut Ui, e: Event) {
+        if let Some((_, f)) = self.ids.filter(|i| i.0 == e.id) {
+            ui.set_focus(Some(f));
+        }
+    }
+    fn activation(&mut self, _ui: &mut Ui, on: bool, other: Option<WinId>) {
+        self.told.push((on, other.is_some()));
+    }
+}
+
 fn window(opts: WindowOptions) -> Option<(Window, Log)> {
     let log = Log::default();
     let rec = Rec {
@@ -345,6 +379,55 @@ fn windows_live_through_a_loop() {
     send(&w, WindowEvent::DroppedFile("/music/第二.mp3".into()));
     log.take();
 
+    // Space on a button that opens a field does not type into it; the next
+    // one does.
+    let asks = Window::create(base(), Asks::default()).expect("one more window");
+    let space = Key {
+        vk: VK_SPACE,
+        ctrl: false,
+        shift: false,
+        alt: false,
+        repeat: false,
+    };
+    let text = |w: &Window| {
+        w.with::<Asks, _>(|h, ui| {
+            let f = h
+                .ids
+                .and_then(|i| ui.get::<crate::textfield::TextField>(i.1));
+            f.map(|f| f.text().to_string())
+        })
+        .flatten()
+    };
+    asks.with::<Asks, _>(|h, ui| ui.set_focus(h.ids.map(|i| i.0)));
+    key_pressed(&asks.shared, space, Some(" "));
+    assert_eq!(text(&asks).as_deref(), Some(""));
+    key_pressed(&asks.shared, space, Some(" "));
+    assert_eq!(text(&asks).as_deref(), Some(" "));
+
+    // A press outside every window closes menus: their owner is told, if
+    // one is open.
+    let told = |w: &Window| w.with::<Asks, _>(|h, _| std::mem::take(&mut h.told));
+    pressed_at(900, 900);
+    assert_eq!(told(&asks), Some(vec![]));
+    let (tip, _) = window(WindowOptions {
+        owner: Some(asks.id()),
+        no_activate: true,
+        ..base()
+    })
+    .expect("a menu");
+    tip.show(false);
+    pressed_at(35, 45);
+    assert_eq!(told(&asks), Some(vec![]));
+    pressed_at(900, 900);
+    assert_eq!(told(&asks), Some(vec![(false, false)]));
+    tip.destroy();
+    asks.show(false);
+
+    // winit may say a window has the focus when it does not.
+    send(&asks, WindowEvent::Focused(true));
+    assert_eq!(told(&asks), Some(vec![]));
+    assert_eq!(asks.shared.focus_ms.get(), FOCUS_FIRST_MS);
+
     // The loop: a timer whose handler destroys its own window, deferred
     // closures in order, a close request, and the end.
     let (v, vlog) = window(base()).expect("a third window");
@@ -372,6 +455,9 @@ fn windows_live_through_a_loop() {
     });
     defer(move || main.with::<Rec, _>(|_, ui| ui.close()).unwrap_or(()));
     assert_eq!(run(), 7);
+    // What a paint asks for is painted, without another event.
+    assert_eq!(asks.with::<Asks, _>(|h, _| h.paints), Some(3));
+    asks.destroy();
     assert!(started.elapsed() >= 100 * MS);
     assert_eq!(rx.try_iter().collect::<Vec<_>>(), [0, 1, 2]);
     assert_eq!(order.take(), ["0", "1", "2", "later"]);

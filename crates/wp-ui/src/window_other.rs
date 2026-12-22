@@ -90,6 +90,8 @@ pub(super) fn activate(w: &WinitWindow) {
     w.focus_window();
 }
 
+pub(super) fn watch_presses(_on: bool) {}
+
 pub(super) fn focused() -> Option<u64> {
     None
 }

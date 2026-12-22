@@ -29,7 +29,7 @@ zeno = "0.3"                 # off Windows: shape and glyph rasteriser (wp-ui)
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }   # off Windows: windows, input, IME (wp-ui)
 softbuffer = { version = "0.4", default-features = false }   # off Windows: pixels to a window (wp-ui)
 arboard = { version = "3", default-features = false }        # off Windows: text clipboard (wp-ui)
-x11rb = { version = "0.13", default-features = false, features = ["randr", "shape"] }   # Linux: the X11 requests winit has no call for (wp-ui)
+x11rb = { version = "0.13", default-features = false, features = ["randr", "shape", "xinput"] }   # Linux: the X11 requests winit has no call for (wp-ui)
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
