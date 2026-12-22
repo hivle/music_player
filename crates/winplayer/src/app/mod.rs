@@ -370,6 +370,10 @@ pub struct App {
     /// The id of the engine's last `TrackFailed` since the App last told
     /// it what to play (0 = none).
     engine_failed: u64,
+    /// The row asked for by the last `play()` until the engine reports it
+    /// started or failed (0 = none): starts of other rows seen meanwhile
+    /// were sent before that `play()` and are ignored.
+    engine_awaited: u64,
     lyrics: Option<Rc<Lyrics>>,
     lyrics_gen: u64,
     lyrics_loading: bool,
@@ -531,6 +535,7 @@ impl App {
             announced_id: 0,
             engine_last: 0,
             engine_failed: 0,
+            engine_awaited: 0,
             lyrics: None,
             lyrics_gen: 0,
             lyrics_loading: false,
@@ -1450,7 +1455,10 @@ impl App {
         self.update_upcoming(); // before play(): the decode thread may ask at once
         self.engine_failed = 0;
         match &self.engine {
-            Some(e) => e.play(t, offset),
+            Some(e) => {
+                self.engine_awaited = id;
+                e.play(t, offset);
+            }
             None => {
                 let msg = self.engine_error.clone().unwrap_or_default();
                 self.emit(AppEvent::DeviceError(msg));
@@ -1607,6 +1615,7 @@ impl App {
     /// Stops (the current track stays selected).
     pub fn stop(&mut self) {
         self.resume = None;
+        self.engine_awaited = 0;
         if let Some(e) = &self.engine {
             e.stop();
         }
@@ -1753,6 +1762,10 @@ impl App {
     fn on_engine_event(&mut self, e: EngineEvent) {
         match e {
             EngineEvent::TrackStarted { id } => {
+                if self.engine_awaited != 0 && self.engine_awaited != id {
+                    return; // sent before the user skipped on
+                }
+                self.engine_awaited = 0;
                 self.engine_last = id;
                 if self.queue.list().find(id).is_some() {
                     self.resume = None;
@@ -1788,6 +1801,9 @@ impl App {
             EngineEvent::TrackFailed { id, message } => {
                 self.engine_last = id;
                 self.engine_failed = id;
+                if self.engine_awaited == id {
+                    self.engine_awaited = 0; // the engine moves on by itself
+                }
                 if let Some(t) = self.queue.list().find(id) {
                     let path = t.path.clone();
                     self.queue.list_mut().set_state(id, TrackState::Unplayable);
@@ -1805,6 +1821,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|e| e.state() == PlayState::Stopped);
                 if stopped {
+                    self.engine_awaited = 0;
                     if let Some(from) = self.continue_from(stalled) {
                         self.queue.set_current(from);
                         if let Some(nx) = self.queue.advance(self.modes, false) {

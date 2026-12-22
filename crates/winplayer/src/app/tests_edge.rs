@@ -872,6 +872,43 @@ fn position_timer_follows_state_and_visibility() {
     assert!(h.host.timers.borrow().is_empty());
 }
 
+/// A "track started" the engine sent just before the user pressed Next, and
+/// that the UI thread sees only afterwards, must not bring the skipped track
+/// back: a second Next would land on the same track again.
+#[test]
+fn a_late_start_of_a_skipped_track_is_ignored() {
+    let tmp = TempDir::new("edge_late_start");
+    let files: Vec<String> = ["a.wav", "b.wav", "c.wav"]
+        .iter()
+        .map(|n| {
+            let p = tmp.path(n);
+            write_wav(&p, 0.5, 8000);
+            p
+        })
+        .collect();
+    let mut h = Harness::new(&tmp.path("data"), None);
+    h.app.start(&[]);
+    h.app.open_paths(&files);
+    let first = h.app.queue.current_id();
+    h.app.next();
+    // The order is forced: the old track's start is handled after Next.
+    h.app
+        .on_engine_event(EngineEvent::TrackStarted { id: first });
+    assert_eq!(now_path(&h.app), Some(files[1].clone()));
+    assert!(h.app.history().list().is_empty(), "never really played");
+    h.app.next();
+    assert_eq!(now_path(&h.app), Some(files[2].clone()));
+    // The track asked for does start, and is recorded.
+    h.render(0.1);
+    assert_eq!(now_path(&h.app), Some(files[2].clone()));
+    assert_eq!(h.app.history().list().len(), 1);
+    // Going back to the skipped one still works.
+    h.app.play_id(first, 0.0);
+    h.render(0.1);
+    assert_eq!(now_path(&h.app), Some(files[0].clone()));
+    assert_eq!(h.app.history().list().len(), 2);
+}
+
 /// Lyrics found for a track the user has already skipped past are not shown
 /// for the next one.
 #[test]
