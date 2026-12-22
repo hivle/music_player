@@ -347,6 +347,11 @@ impl Shared {
     }
 
     fn reread(self: &Rc<Self>) {
+        if self.main_id().is_none() {
+            // Exiting (the command just run was it): a strip that is gone
+            // must not be opened again.
+            return;
+        }
         let snap = match self.model.try_borrow() {
             Ok(m) => Rc::new(Snap::read(&*m)),
             Err(_) => return,
@@ -458,11 +463,10 @@ impl Shared {
 
     fn open_mini(self: &Rc<Self>) {
         self.close_popups(0, false);
+        // The main window goes: it has to be active again before the next
+        // click away counts, however the strip was opened and closed.
+        self.auto.set(AutoMini::default());
         let auto = self.auto_strip.get();
-        let under = self
-            .main_id()
-            .and_then(|m| self.yields_to(m))
-            .filter(|_| auto);
         let pos = self.mini_pos.get().or_else(|| {
             // Default: the main window's top-left.
             let r = self.main.borrow().clone()?.rect()?;
@@ -472,8 +476,9 @@ impl Shared {
             title: "WinPlayer".into(),
             size: (360.0, 64.0),
             pos,
-            // Not over the full-screen window the user went to.
-            topmost: self.snap().settings.mini_on_top && under.is_none(),
+            // Not over a full-screen window the user went to (`sync_on_top`
+            // follows and knows the strip's own monitor).
+            topmost: self.snap().settings.mini_on_top && self.cover.get().is_none(),
             ..WindowOptions::default()
         };
         if let Some(w) = Window::create(opts, MiniWin::new(self.clone())) {
@@ -481,7 +486,7 @@ impl Shared {
             w.with::<MiniWin, _>(|h, ui| h.sync(ui, &snap));
             // The user is at another window: do not take the keyboard.
             w.show(!auto);
-            if let Some(f) = under {
+            if let Some(f) = self.yields_to(w.id()) {
                 front::place_below(w.id(), f);
             }
             *self.mini.borrow_mut() = Some(w);
@@ -536,11 +541,9 @@ impl Shared {
         } else {
             st.on_top
         };
-        self.watch.set(Want {
-            front: st.auto_mini,
-            cover: on_top,
-        });
-        if !on_top {
+        let watched = Want::of(on_top, st.auto_mini);
+        self.watch.set(watched);
+        if !watched.cover {
             self.cover.set(None);
         }
         for (owner, want) in [(Owner::Main, st.on_top), (Owner::Mini, st.mini_on_top)] {
@@ -806,6 +809,7 @@ impl Screens {
 
     /// Destroys every window of the screens.
     pub fn destroy(&self) {
+        self.sh.watch.set(Want::default());
         self.sh.close_popups(0, false);
         for w in [
             self.sh.mini.borrow_mut().take(),

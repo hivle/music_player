@@ -9,10 +9,9 @@
 //! The decisions are pure functions of plain facts, tested on every
 //! platform. The facts come from [`Watch`], which on Windows is a
 //! `SetWinEventHook` on `EVENT_SYSTEM_FOREGROUND` — out of context, so no
-//! DLL enters another process — plus, only while an on-top window of ours
-//! is on screen, `EVENT_OBJECT_LOCATIONCHANGE` of the foreground window's
-//! own thread (a browser going full screen with F11 stays the foreground
-//! window). Nothing polls, and with neither feature in use nothing is
+//! DLL enters another process — plus `EVENT_OBJECT_LOCATIONCHANGE` of the
+//! foreground window's own thread (a browser going full screen with F11
+//! stays the foreground window). Nothing polls, and with neither feature in use nothing is
 //! hooked at all. Off Windows [`Watch`] never reports anything: the window
 //! manager keeps full-screen windows above the others there.
 //!
@@ -146,9 +145,15 @@ pub fn classify(f: &Facts) -> Cover {
     }
 }
 
+/// Whether a full-screen window is on our window's monitor. `same`: the
+/// system says that both are on the same one; a window across several
+/// monitors is said to be on one of them, but covers `monitor` (ours) too.
+pub fn shares_monitor(same: bool, monitor: Option<PxRect>, full_screen: Option<PxRect>) -> bool {
+    same || matches!((full_screen, monitor), (Some(r), Some(m)) if covers(r, m))
+}
+
 /// Whether an on-top window of ours has to go under a foreground window
-/// that covers the screen this way. `same_monitor`: both are on the same
-/// one; `over_borderless`: the option "Stay on top of borderless full
+/// that covers the screen this way. `same_monitor`: [`shares_monitor`]; `over_borderless`: the option "Stay on top of borderless full
 /// screen".
 pub fn must_yield(cover: Cover, same_monitor: bool, over_borderless: bool) -> bool {
     match cover {
@@ -252,6 +257,18 @@ pub struct Want {
     pub cover: bool,
 }
 
+impl Want {
+    /// What the settings need. `on_top`: the window on screen is to stay on
+    /// top. Mini mode by itself needs to know about full-screen windows
+    /// before the strip exists: it must not appear over one.
+    pub fn of(on_top: bool, auto_mini: bool) -> Want {
+        Want {
+            front: auto_mini,
+            cover: on_top || auto_mini,
+        }
+    }
+}
+
 #[cfg(windows)]
 pub use win::{
     exclusive_full_screen, is_enabled, is_moving, is_topmost, place_below, same_monitor, Watch,
@@ -287,7 +304,7 @@ mod none {
     /// Nothing to do here.
     pub fn place_below(_w: WinId, _above: WinId) {}
     /// Unknown here.
-    pub fn same_monitor(_a: WinId, _b: WinId) -> bool {
+    pub fn same_monitor(_w: WinId, _full_screen: WinId) -> bool {
         false
     }
     /// Unknown here.
@@ -481,6 +498,7 @@ mod win {
             unhook(self.front_hook.replace(HWINEVENTHOOK::default()));
             self.follow(0, 0);
             self.settle(false);
+            self.seen.set(0);
             self.covering.set(0);
             self.front.set(0);
             self.held.set(false);
@@ -894,13 +912,14 @@ mod win {
         }
     }
 
-    /// Whether two windows are on the same monitor.
-    pub fn same_monitor(a: WinId, b: WinId) -> bool {
+    /// Whether the full-screen window is on the monitor of our window `w`.
+    pub fn same_monitor(w: WinId, full_screen: WinId) -> bool {
         // SAFETY: plain queries.
-        unsafe {
-            MonitorFromWindow(a.hwnd(), MONITOR_DEFAULTTONEAREST)
-                == MonitorFromWindow(b.hwnd(), MONITOR_DEFAULTTONEAREST)
-        }
+        let same = unsafe {
+            MonitorFromWindow(w.hwnd(), MONITOR_DEFAULTTONEAREST)
+                == MonitorFromWindow(full_screen.hwnd(), MONITOR_DEFAULTTONEAREST)
+        };
+        shares_monitor(same, monitor_of(w.hwnd()), rect_of(full_screen.hwnd()))
     }
 
     /// Whether the window takes input (no modal dialog is open over it).

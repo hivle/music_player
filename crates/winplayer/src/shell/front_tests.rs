@@ -223,6 +223,35 @@ fn who_yields_to_what() {
     );
 }
 
+#[test]
+fn a_game_across_two_monitors_is_on_both() {
+    let second = rc(1920, 0, 3840, 1080);
+    let both = Some(rc(0, 0, 3840, 1080));
+    // The system says it is on the first; our window is on the second.
+    assert!(shares_monitor(false, Some(second), both));
+    assert!(!shares_monitor(false, Some(second), Some(FIRST)));
+    assert!(!shares_monitor(
+        false,
+        Some(second),
+        Some(rc(-8, -8, 1928, 1088))
+    ));
+    assert!(shares_monitor(true, None, None));
+    assert!(!shares_monitor(false, None, both));
+}
+
+#[test]
+fn what_is_watched_follows_the_settings() {
+    assert_eq!(Want::of(false, false), Want::default(), "costs nothing");
+    let cover_only = Want {
+        front: false,
+        cover: true,
+    };
+    assert_eq!(Want::of(true, false), cover_only);
+    // Also with the main window not pinned: the strip that comes by itself
+    // must not come over a game.
+    assert!(Want::of(false, true).cover && Want::of(false, true).front);
+}
+
 // ---- mini mode when I click away ----
 
 fn main_id() -> WinId {
