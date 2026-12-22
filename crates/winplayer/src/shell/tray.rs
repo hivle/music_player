@@ -20,10 +20,10 @@ use windows::Win32::UI::Shell::{
     NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetSystemMetrics, PostMessageW, SetForegroundWindow,
-    SetMenuDefaultItem, TrackPopupMenuEx, MF_SEPARATOR, MF_STRING, SM_CXICON, SM_MENUDROPALIGNMENT,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
-    WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GetSystemMetrics, PostMessageW,
+    SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenuEx, MF_SEPARATOR, MF_STRING, SM_CXICON,
+    SM_MENUDROPALIGNMENT, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTALIGN, TPM_RIGHTBUTTON, WM_NULL,
 };
 
 use super::icon::{self, Icon};
@@ -97,9 +97,11 @@ impl Tray {
         true
     }
 
-    /// The icon is in the notification area.
+    /// The icon is in the notification area. (Not while Explorer is gone:
+    /// it takes the notification area with it and says nothing.)
     pub fn is_added(&self) -> bool {
-        self.added
+        // SAFETY: plain query for a window by its class.
+        self.added && unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok()
     }
 
     /// Explorer restarted (`TaskbarCreated`) or the DPI changed: re-render

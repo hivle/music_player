@@ -1796,7 +1796,7 @@ impl Handler for MainWin {
                     ui.minimize();
                     self.sh.cmd(Command::Minimized);
                 }
-                _ => self.sh.send(Do::CloseButton(Owner::Main)),
+                _ => self.sh.send(Do::CloseButton),
             },
             EventKind::Custom(_) if is(ids.list) => self.list_out(ui),
             EventKind::Custom(1) if is(ids.lyrics) => {
@@ -1944,7 +1944,7 @@ impl Handler for MainWin {
     }
 
     fn close(&mut self, _ui: &mut Ui, by: CloseBy) -> bool {
-        self.sh.send(Do::closing(by, Owner::Main));
+        self.sh.send(Do::closing(by));
         false
     }
 

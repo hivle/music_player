@@ -24,6 +24,7 @@ struct Seen {
     activations: Vec<(bool, Option<WinId>)>,
     menus: Vec<Menu>,
     drops: Vec<Vec<String>>,
+    closes: Vec<CloseBy>,
 }
 
 struct Rec(Rc<RefCell<Seen>>);
@@ -50,6 +51,10 @@ impl Handler for Rec {
     }
     fn files_dropped(&mut self, _ui: &mut Ui, paths: Vec<String>) {
         self.0.borrow_mut().drops.push(paths);
+    }
+    fn close(&mut self, _ui: &mut Ui, by: CloseBy) -> bool {
+        self.0.borrow_mut().closes.push(by);
+        false
     }
 }
 
@@ -236,4 +241,63 @@ fn deferred_and_posted_closures_run_from_the_loop_in_order() {
     assert!(rx.try_recv().is_err());
     pump();
     assert_eq!(rx.try_iter().collect::<Vec<_>>(), [0, 1, 2]);
+}
+
+/// The user (Alt+F4, the taskbar) and a program (`taskkill`) are told apart,
+/// also when they come while the window is busy (it is being dragged, its
+/// system menu is open): the handler decides then too, once.
+#[test]
+fn closing_asks_the_handler_and_says_who_wants_it() {
+    let _one = alone();
+    let Some((w, seen)) = window(false) else {
+        return;
+    };
+    let closes = || std::mem::take(&mut seen.borrow_mut().closes);
+    send(&w, WM_SYSCOMMAND, SC_CLOSE as usize, 0);
+    send(&w, WM_CLOSE, 0, 0);
+    assert_eq!(closes(), [CloseBy::User, CloseBy::Program]);
+
+    let busy = |msgs: &[(u32, usize)]| {
+        w.with::<Rec, _>(|_, _| {
+            for &(msg, wp) in msgs {
+                send(&w, msg, wp, 0);
+            }
+            assert!(seen.borrow().closes.is_empty(), "not while it is busy");
+        });
+        assert!(w.alive());
+        closes()
+    };
+    let user = (WM_SYSCOMMAND, SC_CLOSE as usize);
+    let program = (WM_CLOSE, 0);
+    assert_eq!(busy(&[user, user]), [CloseBy::User]);
+    assert_eq!(busy(&[program]), [CloseBy::Program]);
+    // With both, nobody may be there to answer a question.
+    assert_eq!(busy(&[program, user]), [CloseBy::Program]);
+    assert_eq!(busy(&[user, program]), [CloseBy::Program]);
+    pump();
+    assert!(closes().is_empty(), "and only once");
+    w.destroy();
+}
+
+/// Minimised and restored, a window of fixed size (the mini strip) has the
+/// size it had.
+#[test]
+fn a_fixed_size_survives_minimising() {
+    let _one = alone();
+    let Some((w, _)) = window(false) else {
+        return;
+    };
+    w.show(true);
+    pump();
+    let before = w.rect().unwrap();
+    for _ in 0..2 {
+        w.with::<Rec, _>(|_, ui| ui.minimize());
+        pump();
+        assert!(w.is_minimized());
+        w.restore_and_focus();
+        pump();
+        assert!(!w.is_minimized());
+        assert_eq!(w.rect().unwrap(), before);
+    }
+    w.destroy();
 }

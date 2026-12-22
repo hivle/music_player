@@ -371,7 +371,7 @@ impl Handler for MiniWin {
         match e.kind {
             EventKind::Custom(0) if is(ids.caption) => self.sh.cmd(Command::SetMini(false)),
             EventKind::Custom(_) if is(ids.caption) => {
-                self.sh.send(Do::CloseButton(Owner::Mini));
+                self.sh.send(Do::CloseButton);
             }
             EventKind::Changed { value, .. } if is(ids.lcd) => {
                 if s.player.duration > 0.0 {
@@ -426,7 +426,7 @@ impl Handler for MiniWin {
     }
 
     fn close(&mut self, _ui: &mut Ui, by: CloseBy) -> bool {
-        self.sh.send(Do::closing(by, Owner::Mini));
+        self.sh.send(Do::closing(by));
         false
     }
 

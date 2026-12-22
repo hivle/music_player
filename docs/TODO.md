@@ -85,11 +85,15 @@ here and now, and the wording follows it (`ui::text::closing`):
 |---|---|---|
 | Windows, Linux with a tray | `Tray`: hides | tray icon |
 | Linux without a tray (GNOME without the extension) | `Minimise` | dock or window list, starting WinPlayer again, the desktop's media controls |
+| Windows while Explorer is gone (it crashed, another shell) | `Minimise` | starting WinPlayer again, Alt+Tab |
 | Linux with neither (no window manager, a tiling one) | none: closing exits, nothing is asked | — |
 | macOS | `Dock`: hides | Dock icon, menu-bar icon |
 
 - Asked: ×, Alt+F4, the taskbar, the window manager (`CloseBy::User`).
   Never asked: Exit in the menus, `taskkill`, shutdown, SIGTERM.
+- A window hidden in a tray that goes comes back: on Linux at once; on Windows
+  nothing says that Explorer is gone, so when it is back and does not take the
+  icon again.
 - Still to do on macOS: return `Background::Dock` from the host's
   `background`, bring the window back on a click on the Dock icon, let Cmd+W
   close the window as its red button does (`CloseBy::User`), and Cmd+Q exit

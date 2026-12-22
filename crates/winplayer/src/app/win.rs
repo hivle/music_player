@@ -144,6 +144,8 @@ struct Inner {
     taskbar_created: Cell<u32>,
     open_paths: RefCell<Vec<String>>,
     shell_up: Cell<bool>,
+    /// The close button hid the window in the tray.
+    hidden_to_tray: Cell<bool>,
     /// "No window is on screen" (set by the UI; must not borrow the App).
     ui_hidden: RefCell<Option<Box<dyn Fn() -> bool>>>,
 }
@@ -272,6 +274,9 @@ impl Inner {
         let mut subs = std::mem::take(&mut *self.subscribers.borrow_mut());
         let mut batch = events;
         loop {
+            if batch.contains(&AppEvent::ShowWindow) {
+                self.hidden_to_tray.set(false);
+            }
             for s in subs.iter_mut() {
                 s(&batch);
             }
@@ -335,6 +340,16 @@ impl Inner {
             }
         }
         self.shell_up.set(false);
+    }
+
+    /// The tray icon may have come or gone.
+    fn tray_changed(&self) {
+        // The way back to a hidden window is gone.
+        if self.hidden_to_tray.get() && !self.has_tray() {
+            self.deliver(Pending::Command(Command::ShowWindow));
+        }
+        // What × does and the option for it depend on the tray.
+        self.dispatch(vec![AppEvent::SettingsChanged]);
     }
 
     fn tray_event(&self, event: u32, wp: WPARAM) {
@@ -561,6 +576,7 @@ extern "system" fn sink_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             if let Some(t) = inner.tray.borrow_mut().as_mut() {
                 t.readd();
             }
+            inner.tray_changed();
             LRESULT(0)
         }
         // SAFETY: default handling.
@@ -676,6 +692,7 @@ impl Sink {
             taskbar_created: Cell::new(0),
             open_paths: RefCell::new(Vec::new()),
             shell_up: Cell::new(false),
+            hidden_to_tray: Cell::new(false),
             ui_hidden: RefCell::new(None),
         });
         store_userdata(h, &inner);
@@ -781,6 +798,13 @@ impl Sink {
     /// not borrow the App. Without a probe nothing is ever notified.
     pub fn set_ui_hidden_probe(&self, f: impl Fn() -> bool + 'static) {
         *self.inner.ui_hidden.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// The UI has just hidden its windows in the tray. If the icon cannot
+    /// be put back after Explorer restarted, [`AppEvent::ShowWindow`] brings
+    /// them back.
+    pub fn note_hidden_to_tray(&self) {
+        self.inner.hidden_to_tray.set(true);
     }
 
     /// SMTC is active (else media-key hotkeys are used).
@@ -1402,8 +1426,19 @@ mod tests {
         if !shell::wheel::is_installed() {
             assert_eq!(f.app.borrow().volume(), v0);
         }
-        // Removing the tray removes the hook, whatever happened.
+        // Explorer restarted while the window was in the tray: it stays
+        // there if the icon could be put back, else it returns.
+        f.batches.borrow_mut().clear();
+        f.sink.note_hidden_to_tray();
+        f.post_lp(f.sink.inner.taskbar_created.get(), 0, 0);
+        f.pump_until("the new tray", |f| f.saw(&AppEvent::SettingsChanged));
+        assert_eq!(f.saw(&AppEvent::ShowWindow), !has_tray);
+        // Removing the tray removes the hook, whatever happened. Without
+        // the icon the window comes back.
         f.sink.shutdown_shell();
+        f.sink.note_hidden_to_tray();
+        f.post_lp(f.sink.inner.taskbar_created.get(), 0, 0);
+        f.pump_until("the window", |f| f.saw(&AppEvent::ShowWindow));
         assert!(!shell::wheel::is_installed());
         assert!(!f.sink.host().ui_hidden());
     }

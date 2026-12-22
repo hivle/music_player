@@ -81,9 +81,9 @@ pub(super) enum Do {
     Theme(Mode),
     /// The skin button: flip Light ↔ Dark, tell the model.
     FlipTheme,
-    /// The user closes this window (its ×, Alt+F4, the taskbar): asks the
+    /// The user closes the window (its ×, Alt+F4, the taskbar): asks the
     /// first time, else closes.
-    CloseButton(Owner),
+    CloseButton,
     /// The answer to the message on screen: hand it over, close it.
     Answer(bool),
     /// Show the next message, if none is on screen.
@@ -95,9 +95,9 @@ pub(super) enum Do {
 impl Do {
     /// A window was asked to close: its user may be asked back, a program
     /// (`taskkill`) not.
-    pub fn closing(by: CloseBy, owner: Owner) -> Do {
+    pub fn closing(by: CloseBy) -> Do {
         match by {
-            CloseBy::User => Do::CloseButton(owner),
+            CloseBy::User => Do::CloseButton,
             CloseBy::Program => Do::Cmd(Command::Close),
         }
     }
@@ -419,7 +419,7 @@ impl Shared {
                     }
                     model_changed = true;
                 }
-                Do::CloseButton(owner) => self.close_button(owner),
+                Do::CloseButton => self.close_button(),
                 Do::Close(level) => self.close_popups(level, false),
                 Do::Answer(yes) => {
                     let done = self.messages.borrow_mut().pop_front();
@@ -467,33 +467,42 @@ impl Shared {
         }
     }
 
-    /// The user closes a window: with nothing chosen yet, asks.
-    fn close_button(self: &Rc<Self>, owner: Owner) {
+    /// The user closes the window: with nothing chosen yet, asks.
+    fn close_button(self: &Rc<Self>) {
         // Asked now: the tray icon may have come or gone since the last
         // re-read.
         let ask = self
             .model
             .try_borrow()
             .is_ok_and(|m| m.settings().ask_close);
-        let win = self.owner_win(owner);
-        let right = win.as_ref().and_then(|w| match owner {
-            Owner::Main => w.with::<MainWin, _>(|_, ui| ui.size().0 - 9.0),
-            Owner::Mini => w.with::<MiniWin, _>(|_, ui| ui.size().0 - 7.0),
-        });
-        let (Some(win), Some(right), true) = (win, right, ask) else {
+        if !ask {
             return self.cmd(Command::Close);
-        };
+        }
         let open = self.popups.borrow().first().cloned();
         if let Some((PopupReq::AskClose, w)) = open.filter(|(_, w)| w.alive()) {
             // The question waits already: once is enough.
             return w.restore_and_focus();
         }
+        // Over the window that is there now: mini mode may have been turned
+        // on or off just before.
+        self.reread();
+        let (owner, margin) = match self.owner_id(Owner::Mini) {
+            Some(_) => (Owner::Mini, 7.0),
+            None => (Owner::Main, 9.0),
+        };
+        let Some(win) = self.owner_win(owner) else {
+            return;
+        };
         if win.is_minimized() {
             // Closed from the taskbar: the question needs its window.
             win.restore_and_focus();
         }
-        self.reread();
-        self.open(PopupReq::AskClose, Anchor::ask_close(owner, right), 0);
+        let width = win.rect().map_or(0, |r| r.width()) as f32 / win.scale();
+        self.open(
+            PopupReq::AskClose,
+            Anchor::ask_close(owner, width - margin),
+            0,
+        );
     }
 
     fn reread(self: &Rc<Self>) {
@@ -739,7 +748,13 @@ impl Shared {
         if mini.is_some() {
             // The taskbar button of a strip that came by itself brings the
             // app back as the user left it.
-            if r.from_taskbar && self.auto_strip.get() && r.window == mini {
+            // (Not while it asks something: closed from the taskbar, it has
+            // just come back for the question.)
+            if r.from_taskbar
+                && self.auto_strip.get()
+                && r.window == mini
+                && self.popup_open() != Some(popup::Kind::Prompt)
+            {
                 self.cmd(Command::SetMini(false));
             }
             return;
@@ -1048,7 +1063,7 @@ impl Screens {
                 // menu exists (`demo_settle`).
                 DEMO_SUB.with(|d| d.set(true));
             }
-            Demo::AskClose => sh.send(Do::CloseButton(Owner::Main)),
+            Demo::AskClose => sh.send(Do::CloseButton),
             Demo::Picker => {
                 let top = main.with::<MainWin, _>(|h, _| h.top()).unwrap_or(0.0);
                 sh.send(Do::Open(PopupReq::Picker, Anchor::picker(top), 0));
@@ -1134,12 +1149,9 @@ mod tests {
 
     #[test]
     fn only_the_user_is_asked_before_closing() {
+        assert!(matches!(Do::closing(CloseBy::User), Do::CloseButton));
         assert!(matches!(
-            Do::closing(CloseBy::User, Owner::Mini),
-            Do::CloseButton(Owner::Mini)
-        ));
-        assert!(matches!(
-            Do::closing(CloseBy::Program, Owner::Main),
+            Do::closing(CloseBy::Program),
             Do::Cmd(Command::Close)
         ));
     }

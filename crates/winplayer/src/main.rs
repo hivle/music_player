@@ -234,6 +234,9 @@ mod win {
             if let Some(s) = c.screens() {
                 s.to_background(how);
             }
+            if how == Background::Tray {
+                c.sink.note_hidden_to_tray();
+            }
             c.update_visibility();
         }
 

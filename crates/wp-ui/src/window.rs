@@ -772,6 +772,8 @@ struct Shared {
     pending_capture: Cell<bool>,
     pending_paint: Cell<bool>,
     pending_theme: Cell<bool>,
+    /// Asked to close while the state was busy.
+    pending_close: Cell<Option<CloseBy>>,
     state: RefCell<State>,
 }
 
@@ -863,6 +865,7 @@ impl Window {
             pending_layout: Cell::new(false),
             pending_capture: Cell::new(false),
             pending_paint: Cell::new(false),
+            pending_close: Cell::new(None),
             pending_theme: Cell::new(false),
             state: RefCell::new(State {
                 ui: Ui::new(),
@@ -1142,7 +1145,7 @@ fn flush_pending(s: &Rc<Shared>) {
             || s.pending_paint.get()
             || s.pending_theme.get();
         if !any {
-            return;
+            break;
         }
         let Ok(mut st) = s.state.try_borrow_mut() else {
             return;
@@ -1172,6 +1175,26 @@ fn flush_pending(s: &Rc<Shared>) {
             st.ui.invalidate();
         }
         st.ui.dispatch_events(st.handler.as_mut());
+    }
+    let hwnd = s.hwnd.get();
+    if s.pending_close.get().is_none() || hwnd.is_invalid() {
+        return;
+    }
+    let Ok(mut st) = s.state.try_borrow_mut() else {
+        return;
+    };
+    let Some(by) = s.pending_close.take() else {
+        return;
+    };
+    let state = &mut *st;
+    let yes = state.handler.close(&mut state.ui, by);
+    state.ui.dispatch_events(state.handler.as_mut());
+    drop(st);
+    if yes {
+        // SAFETY: destroys our own window.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }
 
@@ -1445,6 +1468,18 @@ fn reentrant(s: &Shared, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
+            // The default would destroy the window without asking the
+            // handler: it is asked once we are free.
+            WM_CLOSE => {
+                s.pending_close.set(Some(CloseBy::Program));
+                LRESULT(0)
+            }
+            WM_SYSCOMMAND if (wp.0 & 0xFFF0) as u32 == SC_CLOSE => {
+                if s.pending_close.get().is_none() && IsWindowEnabled(hwnd).as_bool() {
+                    s.pending_close.set(Some(CloseBy::User));
+                }
+                LRESULT(0)
+            }
             // A child control's notification (e.g. EN_KILLFOCUS while we
             // move the focus): deliver it again once we are free.
             WM_COMMAND => {
@@ -1483,7 +1518,9 @@ fn keep_fixed_size(s: &Shared, hwnd: HWND, lp: LPARAM) {
         }
         let mut wr = RECT::default();
         let _ = GetWindowRect(hwnd, &mut wr);
-        if wr.right > wr.left && wr.bottom > wr.top {
+        // (Coming back from minimised it is still where that puts a window,
+        // and as small.)
+        if wr.right > wr.left && wr.bottom > wr.top && wr.left > -32000 {
             p.cx = wr.right - wr.left;
             p.cy = wr.bottom - wr.top;
         }
