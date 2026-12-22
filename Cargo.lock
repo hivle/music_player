@@ -2667,6 +2667,7 @@ name = "wp-audio"
 version = "2.0.0"
 dependencies = [
  "cpal",
+ "realfft",
  "rtrb",
  "rubato",
  "symphonia",

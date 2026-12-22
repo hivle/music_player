@@ -129,6 +129,24 @@
 //!    bumps the command sequence before it changes the state), so it starts
 //!    with the audio of the latest `play()` or `resume()`.
 //!
+//! ## The bars (spectrum analyser)
+//!
+//! What a UI needs, cheap enough to call 25 to 30 times a second:
+//!
+//! | call | what it does |
+//! |---|---|
+//! | [`AudioEngine::set_visual`] | turns the tap in the callback on / off (off at first) |
+//! | [`AudioEngine::update_spectrum`] | feeds a [`Spectrum`] with what is heard now; says whether anything still moves |
+//! | [`Spectrum::levels`], [`Spectrum::peaks`] | bars and peak caps, 0..=1 |
+//! | [`AudioEngine::visual_samples`], [`AudioEngine::visual_rate`] | the samples themselves (an oscilloscope, another analysis) |
+//!
+//! With the tap on, the callback copies what it rendered, mixed to mono and
+//! before volume and mute, into a lock-free ring (`tap.rs`) together with
+//! the time it will be heard, which the backend tells through
+//! [`Renderer::set_ahead`]. All analysis runs in the caller's thread. Off,
+//! the callback does one relaxed load, and nothing is allocated before the
+//! first `set_visual(true)`.
+//!
 //! ## Efficiency
 //!
 //! The decode thread blocks with no timeout while the ring is full or
@@ -149,6 +167,8 @@ use std::time::{Duration, Instant};
 use crate::decoder::{self, Decoder, DecoderInfo};
 use crate::output::{lock, OfflineOutput, OfflineSlot, Output, OutputError, StartError};
 use crate::resample::{Converter, OUT_CHANNELS};
+use crate::spectrum::Spectrum;
+use crate::tap::{tap_rate, Tap, TapWriter};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -620,6 +640,8 @@ pub(crate) struct Shared {
     volume: AtomicU32,
     muted: AtomicBool,
     out_rate: AtomicU32,
+    /// What the bars look at.
+    tap: Tap,
 
     // Published by the consumer.
     audible_seq: AtomicU64,
@@ -669,6 +691,7 @@ impl Shared {
             volume: AtomicU32::new(1f32.to_bits()),
             muted: AtomicBool::new(false),
             out_rate: AtomicU32::new(rate),
+            tap: Tap::new(),
             audible_seq: AtomicU64::new(0),
             read_pos: AtomicU64::new(0),
             faded: AtomicBool::new(true),
@@ -891,6 +914,21 @@ impl Renderer {
     pub fn render(&mut self, out: &mut [f32]) {
         self.st.render(out);
     }
+
+    /// Whether [`set_ahead`](Renderer::set_ahead) is of use now (the bars
+    /// are on). One relaxed atomic load; ask before measuring.
+    pub fn wants_ahead(&self) -> bool {
+        self.st.shared.tap.on()
+    }
+
+    /// Before [`render`](Renderer::render): how long from now until the
+    /// first frame it writes is heard, that is the audio queued before it
+    /// plus the delay of the device. It lets the bars move with the sound,
+    /// not with the callback. A backend that cannot tell does not call it
+    /// (50 ms are assumed then). Real-time safe.
+    pub fn set_ahead(&mut self, ahead: Duration) {
+        self.st.tap.set_ahead(self.st.shared.now_ns(), ahead);
+    }
 }
 
 /// The consumer state behind a [`Renderer`].
@@ -917,6 +955,7 @@ struct RenderState {
     ramp_left: u32,
     last_vol: f32,
     last_muted: bool,
+    tap: TapWriter,
 }
 
 impl RenderState {
@@ -1055,9 +1094,16 @@ impl RenderState {
             self.shared.faded.store(false, Ordering::Release);
         }
 
-        self.apply_gain(out);
-
         let now = if self.clock { self.shared.now_ns() } else { 0 };
+        // Before volume and mute: the bars move at any volume.
+        if self.shared.tap.on() {
+            let clock = self.clock.then_some(now);
+            self.tap.write(&self.shared.tap, out, self.rate, clock);
+        } else {
+            self.tap.interrupt();
+        }
+
+        self.apply_gain(out);
         self.publish_clock(rp, content, now);
     }
 
@@ -1235,6 +1281,7 @@ fn new_pipeline(
         ramp_left: 0,
         last_vol: -1.0,
         last_muted: false,
+        tap: TapWriter::default(),
     };
     r.set_rate(rate);
     (
@@ -1642,6 +1689,7 @@ impl Worker {
         }
         if let Some(r) = self.renderer.as_mut() {
             r.st.c_fade = 0.0;
+            r.st.tap.interrupt();
             // Publish the exact position now that the clock is not running.
             r.st.publish_clock(r.st.rp, 0, 0);
         }
@@ -3037,6 +3085,89 @@ impl AudioEngine {
     /// Whether muted.
     pub fn muted(&self) -> bool {
         self.shared.muted.load(Ordering::Relaxed)
+    }
+
+    /// Turns the tap for the bars on or off (off at first). Cheap, and may
+    /// change at any time; on, it applies from the next output callback.
+    /// Off, the callback does nothing for it but look at this flag. See
+    /// [`update_spectrum`](AudioEngine::update_spectrum).
+    pub fn set_visual(&self, on: bool) {
+        self.shared.tap.set_on(on);
+    }
+
+    /// Whether the tap for the bars is on.
+    pub fn visual(&self) -> bool {
+        self.shared.tap.on()
+    }
+
+    /// The sample rate of [`visual_samples`](AudioEngine::visual_samples):
+    /// the output rate, or for one from 72 kHz on a fraction of it near
+    /// 48 kHz.
+    pub fn visual_rate(&self) -> f32 {
+        tap_rate(self.output_sample_rate())
+    }
+
+    /// Fills `out` with what is heard now: mono samples at
+    /// [`visual_rate`](AudioEngine::visual_rate), oldest first, before
+    /// volume and mute.
+    ///
+    /// The output callback runs 50 to 100 ms ahead of the speakers. The
+    /// backend says how far, and the middle of `out` is the sample being
+    /// heard; where the callback is not ahead by half of `out`, `out` ends
+    /// with the newest sample instead.
+    ///
+    /// Returns false, with `out` all zeros, when there is nothing: the tap
+    /// is off, or the engine is paused or stopped. After a pause the sound
+    /// already on its way to the speakers is still shown until it has been
+    /// heard (about 0.1 s). Never blocks; for at most 16 384 samples.
+    pub fn visual_samples(&self, out: &mut [f32]) -> bool {
+        let sh = &*self.shared;
+        if sh.dev_running.load(Ordering::SeqCst) {
+            let rate = sh.out_rate.load(Ordering::SeqCst);
+            return sh.tap.read(sh.now_ns(), rate, out);
+        }
+        out.fill(0.0);
+        false
+    }
+
+    /// Advances `spectrum` by `dt` seconds (the time since the previous
+    /// call) with what is heard now. Returns whether any bar or cap is still
+    /// up. Meant for the UI thread, 25 to 30 times a second.
+    ///
+    /// A UI that costs nothing when there is nothing to see:
+    ///
+    /// * [`set_visual(true)`](AudioEngine::set_visual) while the bars are on
+    ///   screen, `false` when they are hidden, covered or switched off;
+    /// * a timer that starts when the state becomes [`PlayState::Playing`]
+    ///   (and when the bars appear while it is), and at each tick calls this
+    ///   and paints [`Spectrum::levels`] and [`Spectrum::peaks`];
+    /// * the timer stops when this returns false and the state is not
+    ///   `Playing`: the last bar has come to rest. (False while `Playing` is
+    ///   silence in the music, or the start of it: keep the timer, paint
+    ///   nothing new.)
+    ///
+    /// ```no_run
+    /// # fn paint(_: &[f32], _: &[f32]) {}
+    /// # fn stop_timer() {}
+    /// use wp_audio::engine::{AudioEngine, PlayState};
+    /// use wp_audio::spectrum::Spectrum;
+    ///
+    /// fn tick(engine: &AudioEngine, bars: &mut Spectrum, seconds: f32) {
+    ///     let up = engine.update_spectrum(bars, seconds);
+    ///     paint(bars.levels(), bars.peaks());
+    ///     if !up && engine.state() != PlayState::Playing {
+    ///         stop_timer();
+    ///     }
+    /// }
+    /// ```
+    pub fn update_spectrum(&self, spectrum: &mut Spectrum, dt: f32) -> bool {
+        let rate = self.visual_rate();
+        let mut samples = std::mem::take(&mut spectrum.samples);
+        samples.resize(Spectrum::window_len(rate), 0.0);
+        let live = self.visual_samples(&mut samples);
+        let up = spectrum.update(if live { &samples } else { &[] }, rate, dt);
+        spectrum.samples = samples;
+        up
     }
 
     /// The output sample rate in use (the device's rate, or the offline

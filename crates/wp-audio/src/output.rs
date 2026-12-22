@@ -45,6 +45,11 @@
 //!   microseconds per 10 ms period. `start` may also call `render` itself,
 //!   on the decode thread, to pre-fill the device buffer before the stream
 //!   starts. On failure `start` returns the renderer inside [`StartError`].
+//! * **When it is heard.** The bars must move with the sound, which leaves
+//!   the speakers later than `render` runs. If [`Renderer::wants_ahead`],
+//!   the audio thread calls [`Renderer::set_ahead`] just before `render`
+//!   with the time until the first of its frames is heard. Optional, and
+//!   as real-time safe as `render`.
 //! * **`stop` hands it back.** `stop` stops the stream and returns the
 //!   renderer. When `stop` returns, the audio thread has finished its last
 //!   `render` call and will not make another, and the hand-back

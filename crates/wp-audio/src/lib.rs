@@ -12,6 +12,8 @@ pub mod decoder;
 pub mod engine;
 pub mod output;
 pub mod resample;
+pub mod spectrum;
+mod tap;
 
 #[cfg(windows)]
 pub mod mf;

@@ -12,6 +12,9 @@ workspace = true
 symphonia = { workspace = true, features = ["opt-simd", "mp3", "flac", "wav", "pcm", "adpcm", "ogg", "vorbis", "isomp4", "aac", "alac", "aiff", "id3v2", "id3v1", "ape"] }
 rubato = { workspace = true }
 rtrb = { workspace = true }
+# The FFT behind the bars. Rubato's FFT resampler is built on it, so it is in
+# the tree (and, for f32, in the program) already.
+realfft = "3.5"
 
 [target.'cfg(windows)'.dependencies]
 # windows-core is the `windows` crate's own core (same release, already in
@@ -37,3 +40,7 @@ cpal = { workspace = true }
 [[example]]
 name = "wp-play"
 path = "examples/wp-play.rs"
+
+[[example]]
+name = "spectrum-view"
+path = "examples/spectrum-view/main.rs"

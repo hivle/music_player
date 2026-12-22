@@ -15,6 +15,7 @@ use wp_audio::engine::{
     AudioEngine, Callbacks, EngineEvent, EngineOptions, EngineTrack, PlayState,
 };
 use wp_audio::output::{DeviceEvents, Output, OutputError, Renderer, StartError};
+use wp_audio::spectrum::Spectrum;
 
 // -- allocation counter --------------------------------------------------------
 
@@ -27,17 +28,26 @@ struct CountingAlloc;
 static STACK_LO: AtomicUsize = AtomicUsize::new(0);
 static STACK_HI: AtomicUsize = AtomicUsize::new(0);
 static RENDER_HEAP_OPS: AtomicUsize = AtomicUsize::new(0);
+/// The same for the test's own thread while it updates the bars.
+static UI_LO: AtomicUsize = AtomicUsize::new(0);
+static UI_HI: AtomicUsize = AtomicUsize::new(0);
+static UI_HEAP_OPS: AtomicUsize = AtomicUsize::new(0);
 
 #[inline(always)]
 fn note_heap_op() {
-    let lo = STACK_LO.load(Ordering::Relaxed);
-    if lo == 0 {
-        return;
-    }
-    let probe = 0u8;
-    let here = std::hint::black_box(&probe) as *const u8 as usize;
-    if here >= lo && here < STACK_HI.load(Ordering::Relaxed) {
-        RENDER_HEAP_OPS.fetch_add(1, Ordering::Relaxed);
+    for (lo, hi, ops) in [
+        (&STACK_LO, &STACK_HI, &RENDER_HEAP_OPS),
+        (&UI_LO, &UI_HI, &UI_HEAP_OPS),
+    ] {
+        let lo = lo.load(Ordering::Relaxed);
+        if lo == 0 {
+            continue;
+        }
+        let probe = 0u8;
+        let here = std::hint::black_box(&probe) as *const u8 as usize;
+        if here >= lo && here < hi.load(Ordering::Relaxed) {
+            ops.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -116,6 +126,9 @@ impl Output for WatchedOutput {
                     i += 1;
                     STACK_HI.store(hi, Ordering::SeqCst);
                     STACK_LO.store(lo, Ordering::SeqCst);
+                    if renderer.wants_ahead() {
+                        renderer.set_ahead(Duration::from_millis(30));
+                    }
                     renderer.render(&mut buf[..2 * n]);
                     STACK_LO.store(0, Ordering::SeqCst);
                     renders.fetch_add(1, Ordering::Relaxed);
@@ -164,6 +177,23 @@ fn wait_until(timeout: Duration, f: impl Fn() -> bool) -> bool {
     f()
 }
 
+/// Sleeps like `thread::sleep`, and meanwhile updates `bars` as a UI would.
+/// Returns whether they were up at some time.
+fn watch_bars(eng: &AudioEngine, bars: &mut Spectrum, time: Duration) -> bool {
+    let until = Instant::now() + time;
+    let mut up = false;
+    while Instant::now() < until {
+        let marker = 0u8;
+        let top = std::hint::black_box(&marker) as *const u8 as usize;
+        UI_HI.store(top + 256, Ordering::SeqCst);
+        UI_LO.store(top - (64 << 10), Ordering::SeqCst);
+        up |= eng.update_spectrum(bars, 0.01);
+        UI_LO.store(0, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(10));
+    }
+    up
+}
+
 #[test]
 fn render_path_never_allocates() {
     // 44.1 kHz stereo (resampled), then 48 kHz mono (a format change), then
@@ -190,6 +220,10 @@ fn render_path_never_allocates() {
         running: None,
     };
     let eng = AudioEngine::new(cb, EngineOptions::device(Box::new(out))).unwrap();
+    // The first update makes the FFT; none after it allocates.
+    let mut bars = Spectrum::new(20);
+    bars.update(&[0.5; 2048], eng.visual_rate(), 0.01);
+    eng.update_spectrum(&mut bars, 0.01);
     let started = |id: u64| {
         events
             .lock()
@@ -203,15 +237,23 @@ fn render_path_never_allocates() {
     // a new play, and the end of the stream.
     assert!(wait_until(Duration::from_secs(2), || started(1) == 1));
     thread::sleep(Duration::from_millis(60));
+    // The bars come on while it plays (their ring is made here).
+    eng.set_visual(true);
+    assert!(watch_bars(&eng, &mut bars, Duration::from_millis(60)));
     eng.seek(0.8);
     eng.set_volume(0.3);
-    thread::sleep(Duration::from_millis(40));
+    watch_bars(&eng, &mut bars, Duration::from_millis(40));
     eng.set_muted(true);
     eng.pause();
-    thread::sleep(Duration::from_millis(60));
+    watch_bars(&eng, &mut bars, Duration::from_millis(60));
     eng.set_muted(false);
     eng.resume();
     assert!(wait_until(Duration::from_secs(3), || started(2) == 1));
+    // Off and on again.
+    eng.set_visual(false);
+    watch_bars(&eng, &mut bars, Duration::from_millis(20));
+    eng.set_visual(true);
+    watch_bars(&eng, &mut bars, Duration::from_millis(20));
     eng.seek(0.9);
     assert!(wait_until(Duration::from_secs(3), || started(3) == 1));
     eng.stop();
@@ -222,4 +264,5 @@ fn render_path_never_allocates() {
     let n = renders.load(Ordering::SeqCst);
     assert!(n > 50, "only {n} callbacks");
     assert_eq!(RENDER_HEAP_OPS.load(Ordering::SeqCst), 0);
+    assert_eq!(UI_HEAP_OPS.load(Ordering::SeqCst), 0);
 }

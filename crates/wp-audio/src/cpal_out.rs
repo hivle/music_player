@@ -32,6 +32,8 @@
 //!   mutex with `try_lock` (it is only ever contended by `stop` taking the
 //!   renderer back, and then silence is the right output), calls
 //!   [`Renderer::render`] and converts. It never blocks or allocates.
+//! * **Latency.** For the bars, the callback passes on when its first frame
+//!   will be heard, as cpal reports it ([`Renderer::set_ahead`]).
 //! * **Errors.** An underrun is recovered by cpal and ignored. A device
 //!   that is gone (unplugged, the sound server stopped) is reported once
 //!   with [`DeviceEvents::device_lost`]; the callback then stops rendering
@@ -189,9 +191,7 @@ impl Shared {
             if self.drain_ns.load(Ordering::Relaxed) == 0 {
                 // Everything rendered so far is queued ahead of this
                 // callback's (silent) buffer and plays within this delay.
-                let t = info.timestamp();
-                let ahead = t.playback.saturating_duration_since(t.callback);
-                let ns = u64::try_from(ahead.as_nanos()).unwrap_or(u64::MAX - 1);
+                let ns = u64::try_from(ahead(info).as_nanos()).unwrap_or(u64::MAX - 1);
                 self.drain_ns.store(ns.saturating_add(1), Ordering::Release);
                 self.waiter.unpark();
             }
@@ -207,6 +207,9 @@ impl Shared {
         let Some(renderer) = guard.as_mut() else {
             return false;
         };
+        if renderer.wants_ahead() {
+            renderer.set_ahead(ahead(info));
+        }
         if catch_unwind(AssertUnwindSafe(|| render(renderer))).is_ok() {
             return true;
         }
@@ -255,6 +258,15 @@ impl Shared {
             self.events.device_lost(&describe(err));
         }
     }
+}
+
+/// How long until the first frame of this callback's buffer is heard. ALSA:
+/// `snd_pcm_delay`, what is queued in the PCM and, through the PulseAudio
+/// and PipeWire plugins, in the server. CoreAudio: the depth of the device
+/// buffer, its safety offset and the latency the device reports.
+fn ahead(info: &OutputCallbackInfo) -> Duration {
+    let t = info.timestamp();
+    t.playback.saturating_duration_since(t.callback)
 }
 
 /// A stream error for the user.

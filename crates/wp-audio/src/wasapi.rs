@@ -21,6 +21,11 @@
 //!   play what is already queued (the engine's fade-out and the end of the
 //!   last track; at most one buffer), then stops the stream and resets it,
 //!   so nothing runs while paused.
+//! * **Latency.** While the bars are on, each fill tells the renderer when its
+//!   first frame will be heard: the frames written so far less the stream's
+//!   `IAudioClock` position, which is the frame at the speakers as far as the
+//!   driver knows. Without a usable clock: what is queued plus
+//!   `GetStreamLatency`. While they are off no such call is made.
 //! * **Device changes.** An `IMMNotificationClient` reports a new default
 //!   output device (console role) or the open device leaving the active
 //!   state through [`DeviceEvents::default_device_changed`]; the engine then
@@ -48,8 +53,8 @@ use windows::Win32::Foundation::{
     CloseHandle, HANDLE, PROPERTYKEY, RPC_E_CHANGED_MODE, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, EDataFlow, ERole, IAudioClient, IAudioRenderClient, IMMDeviceEnumerator,
-    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
+    eConsole, eRender, EDataFlow, ERole, IAudioClient, IAudioClock, IAudioRenderClient,
+    IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
     AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
@@ -188,10 +193,12 @@ impl Output for WasapiOutput {
         dev.audio_event.reset();
         // Pre-fill the whole buffer so playback starts with audio.
         let mut scratch = Vec::new();
+        let mut timing = dev.timing.clone();
         if let Err(e) = fill(
             &dev.client,
             &dev.render,
             dev.buffer_frames,
+            &mut timing,
             &mut renderer,
             &mut scratch,
         ) {
@@ -210,6 +217,7 @@ impl Output for WasapiOutput {
             stop_event: Arc::clone(&dev.stop_event),
             buffer_frames: dev.buffer_frames,
             rate: dev.rate,
+            timing,
             events: dev.events.clone(),
             slot: Arc::clone(&slot),
         };
@@ -482,6 +490,8 @@ struct Device {
     notifier: Option<IMMNotificationClient>,
     client: IAudioClient,
     render: IAudioRenderClient,
+    /// Of a stream that has not started.
+    timing: Timing,
     /// Signalled by the audio engine once per device period.
     audio_event: Arc<Event>,
     /// Manual-reset: asks the render thread to finish.
@@ -624,6 +634,7 @@ impl Device {
             let render: IAudioRenderClient = client
                 .GetService()
                 .map_err(err("cannot open the audio stream"))?;
+            let timing = Timing::new(&client, info.rate);
             // Following the default device is best effort: without it the
             // stream still plays (and reports a lost device).
             let notifier: IMMNotificationClient = Notifier {
@@ -640,6 +651,7 @@ impl Device {
                 notifier,
                 client,
                 render,
+                timing,
                 audio_event: Arc::new(audio_event),
                 stop_event: Arc::new(stop_event),
                 buffer_frames,
@@ -684,6 +696,7 @@ struct RenderCtx {
     stop_event: Arc<Event>,
     buffer_frames: u32,
     rate: u32,
+    timing: Timing,
     events: DeviceEvents,
     /// The renderer, taken by the thread when it starts (and by `start`
     /// again if the thread cannot be created).
@@ -738,14 +751,14 @@ fn render_main(ctx: RenderCtx) -> Option<Renderer> {
     renderer
 }
 
-fn render_with(ctx: RenderCtx, com_error: Option<HRESULT>) -> Option<Renderer> {
+fn render_with(mut ctx: RenderCtx, com_error: Option<HRESULT>) -> Option<Renderer> {
     let mut renderer = lock(&ctx.slot).take()?;
     let mmcss = Mmcss::register(w!("Audio"));
     // Only used if the device buffer is not aligned for f32 (never seen).
     let mut scratch = Vec::with_capacity(ctx.buffer_frames as usize * OUT_CHANNELS);
 
     let ended = match com_error {
-        None => render_loop(&ctx, &mut renderer, &mut scratch),
+        None => render_loop(&mut ctx, &mut renderer, &mut scratch),
         Some(hr) => {
             ctx.events
                 .device_lost(&format!("cannot initialise COM for audio ({})", hex(hr)));
@@ -770,7 +783,7 @@ fn render_with(ctx: RenderCtx, com_error: Option<HRESULT>) -> Option<Renderer> {
     }
 }
 
-fn render_loop(ctx: &RenderCtx, renderer: &mut Renderer, scratch: &mut Vec<f32>) -> Ended {
+fn render_loop(ctx: &mut RenderCtx, renderer: &mut Renderer, scratch: &mut Vec<f32>) -> Ended {
     let handles = [ctx.stop_event.0, ctx.audio_event.0];
     let stop = WAIT_OBJECT_0;
     let audio = WAIT_EVENT(WAIT_OBJECT_0.0 + 1);
@@ -794,6 +807,7 @@ fn render_loop(ctx: &RenderCtx, renderer: &mut Renderer, scratch: &mut Vec<f32>)
                 &ctx.client,
                 &ctx.render,
                 ctx.buffer_frames,
+                &mut ctx.timing,
                 renderer,
                 scratch,
             )
@@ -814,12 +828,84 @@ fn render_loop(ctx: &RenderCtx, renderer: &mut Renderer, scratch: &mut Vec<f32>)
     }
 }
 
+/// Knows how far a stream's writes are ahead of the speakers.
+#[derive(Clone)]
+struct Timing {
+    /// The stream's clock and its frequency, if the system has one.
+    clock: Option<(IAudioClock, u64)>,
+    /// `GetStreamLatency`.
+    latency: Duration,
+    rate: u32,
+    /// Frames written since the stream was reset. (The clock counts from
+    /// there too.)
+    written: u64,
+}
+
+impl Timing {
+    /// For a client that has just been initialised.
+    fn new(client: &IAudioClient, rate: u32) -> Timing {
+        // SAFETY: plain COM calls on an initialised client.
+        unsafe {
+            let clock = client.GetService::<IAudioClock>().ok();
+            let clock = clock.and_then(|c| match c.GetFrequency() {
+                Ok(f) if f > 0 => Some((c, f)),
+                _ => None,
+            });
+            let latency = client.GetStreamLatency().unwrap_or(0); // 100-ns units
+            Timing {
+                clock,
+                latency: Duration::from_nanos(u64::try_from(latency).unwrap_or(0) * 100),
+                rate,
+                written: 0,
+            }
+        }
+    }
+
+    /// How long until the next frame written is heard, with `padding`
+    /// frames queued in the buffer.
+    fn ahead(&self, padding: u32) -> Duration {
+        let played = self.clock.as_ref().and_then(|(clock, frequency)| {
+            let mut position = 0u64;
+            // SAFETY: the out-pointer is a live local; the second one is
+            // optional.
+            unsafe { clock.GetPosition(&mut position, None) }.ok()?;
+            Some(position as f64 / *frequency as f64)
+        });
+        ahead_of(self.written, self.rate, played, padding, self.latency)
+    }
+}
+
+/// The time from `played` seconds (the clock) to the frame after `written`.
+/// The clock is believed as long as it has started and is not ahead of what
+/// has left the buffer (one 10 ms device period of tolerance) or a second
+/// behind it; otherwise it is the time the queued frames take, plus `latency`.
+fn ahead_of(
+    written: u64,
+    rate: u32,
+    played: Option<f64>,
+    padding: u32,
+    latency: Duration,
+) -> Duration {
+    let rate = f64::from(rate.max(1));
+    let queued = f64::from(padding) / rate;
+    let by_clock = played
+        .filter(|_| written > 0)
+        .map(|p| written as f64 / rate - p);
+    match by_clock {
+        Some(a) if (queued - 0.01..=queued + 1.0).contains(&a) => {
+            Duration::from_secs_f64(a.max(0.0))
+        }
+        _ => Duration::from_secs_f64(queued) + latency.min(Duration::from_secs(1)),
+    }
+}
+
 /// Tops the device buffer up with `renderer`. Returns the frames queued in
 /// the device afterwards.
 fn fill(
     client: &IAudioClient,
     render: &IAudioRenderClient,
     buffer_frames: u32,
+    timing: &mut Timing,
     renderer: &mut Renderer,
     scratch: &mut Vec<f32>,
 ) -> windows::core::Result<u32> {
@@ -829,6 +915,10 @@ fn fill(
     if avail == 0 {
         return Ok(padding);
     }
+    if renderer.wants_ahead() {
+        renderer.set_ahead(timing.ahead(padding));
+    }
+    timing.written += u64::from(avail);
     // SAFETY: `avail` frames fit in the buffer (size minus padding).
     let p = unsafe { render.GetBuffer(avail) }?;
     let samples = avail as usize * OUT_CHANNELS;
@@ -958,6 +1048,22 @@ mod tests {
         short.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
         // SAFETY: as above.
         assert!(!unsafe { mix_info(&short) }.float32);
+    }
+
+    #[test]
+    fn the_clock_tells_how_far_ahead_the_writes_are() {
+        let ms = Duration::from_millis;
+        let near = |a: Duration, b: Duration| a.abs_diff(b) < Duration::from_micros(10);
+        // 1 s written, 50 ms of it queued, 30 ms more on the way.
+        let a = ahead_of(48_000, 48_000, Some(0.92), 2400, ms(10));
+        assert!(near(a, ms(80)), "{a:?}");
+        // No clock, one that stands still, one ahead of the buffer.
+        for clock in [None, Some(-5.0), Some(7.0), Some(f64::NAN)] {
+            let a = ahead_of(48_000, 48_000, clock, 2400, ms(10));
+            assert!(near(a, ms(60)), "{clock:?}: {a:?}");
+        }
+        // Before the start.
+        assert_eq!(ahead_of(0, 48_000, Some(0.0), 0, ms(10)), ms(10));
     }
 
     /// Counts opens and keeps the latest `DeviceEvents`; no device.

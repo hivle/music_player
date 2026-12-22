@@ -258,6 +258,9 @@ struct NullCtl {
     starts: AtomicU32,
     stops: AtomicU32,
     renders: AtomicU64,
+    /// What the backend says of the delay to the speakers, in ms (0 = it
+    /// says nothing).
+    ahead_ms: AtomicU32,
     /// Largest absolute sample of the latest period (f32 bits).
     peak: AtomicU32,
     events: Mutex<Option<DeviceEvents>>,
@@ -348,6 +351,10 @@ impl Output for NullOutput {
                             thread::park();
                         }
                         break;
+                    }
+                    let ahead = ctl.ahead_ms.load(Ordering::SeqCst);
+                    if ahead > 0 && renderer.wants_ahead() {
+                        renderer.set_ahead(Duration::from_millis(ahead.into()));
                     }
                     renderer.render(&mut buf);
                     let peak = buf.iter().fold(0f32, |m, x| m.max(x.abs()));
@@ -2365,6 +2372,202 @@ fn position_advances_smoothly_in_real_time() {
     let advanced = last - p0;
     let wall = t0.elapsed().as_secs_f64();
     assert!(near(advanced, wall, 0.08), "advanced {advanced} in {wall}");
+}
+
+// ---------------------------------------------------------------------------
+// The tap for the bars
+// ---------------------------------------------------------------------------
+
+/// The mono mix of rendered stereo frames.
+fn mono(out: &[f32]) -> Vec<f32> {
+    out.chunks(2).map(|f| (f[0] + f[1]) * 0.5).collect()
+}
+
+fn visual(h: &Harness, len: usize) -> Option<Vec<f32>> {
+    let mut v = vec![7.0; len];
+    let live = h.eng.visual_samples(&mut v);
+    assert!(live || v.iter().all(|&x| x == 0.0));
+    live.then_some(v)
+}
+
+#[test]
+fn visual_samples_are_exactly_what_was_rendered_last() {
+    let dir = TempDir::new("visual");
+    // Gapless into a mono file at another rate, with a seek on the way.
+    let a = sine_file(&dir, "a.wav", RATE, 2, 440.0, 1.0, 0.5);
+    let b = sine_file(&dir, "b.wav", 44_100, 1, 880.0, 1.0, 0.5);
+    let h = Harness::new();
+    h.enqueue(trk(1, &a));
+    h.enqueue(trk(2, &b));
+    assert!(!h.eng.visual());
+    h.eng.set_visual(true);
+    assert!(h.eng.visual());
+    assert_eq!(h.eng.visual_rate(), 48_000.0);
+    assert_eq!(visual(&h, 512), None, "stopped");
+    h.eng.play(trk(1, &a), 0.0);
+    let mut all = vec![0.0; 2048];
+    for i in 0..60 {
+        if i == 10 {
+            h.eng.seek(0.6);
+        }
+        all.extend(mono(&h.out(777)));
+        assert_eq!(
+            visual(&h, 2048).unwrap(),
+            all[all.len() - 2048..],
+            "period {i}"
+        );
+    }
+    assert_eq!(h.started(2), 1);
+    h.eng.stop();
+    h.out(2048);
+    h.settle();
+    assert_eq!(visual(&h, 512), None, "stopped again");
+}
+
+#[test]
+fn bars_do_not_follow_volume_and_mute_but_do_follow_a_pause() {
+    let dir = TempDir::new("visual_volume");
+    let a = sine_file(&dir, "a.wav", RATE, 2, 1000.0, 5.0, 0.5);
+    let h = Harness::new();
+    h.eng.set_visual(true);
+    h.eng.set_volume(0.05);
+    let mut bars = Spectrum::new(16);
+    let frame = |bars: &mut Spectrum| {
+        h.out(1600);
+        h.eng.update_spectrum(bars, 1.0 / 30.0)
+    };
+    h.eng.play(trk(1, &a), 0.0);
+    for _ in 0..10 {
+        assert!(frame(&mut bars));
+    }
+    let top = |b: &Spectrum| b.levels().iter().fold(0f32, |m, &l| m.max(l));
+    assert!(top(&bars) > 0.7, "{bars:?}");
+    h.eng.set_muted(true);
+    for _ in 0..30 {
+        frame(&mut bars);
+    }
+    assert!(top(&bars) > 0.7, "{bars:?}");
+    assert!(h.out(100).iter().all(|&v| v == 0.0));
+    // Paused: everything falls, and update_spectrum says when it lies.
+    h.eng.pause();
+    let frames = (1..100).find(|_| !frame(&mut bars));
+    assert!(frames.is_some_and(|n| (15..60).contains(&n)), "{frames:?}");
+    assert!(bars.at_rest());
+    assert_eq!(visual(&h, 2048), None);
+    // Resumed: nothing of what came before the pause.
+    h.eng.resume();
+    h.out(100);
+    let v = visual(&h, 2048).unwrap();
+    assert!(v[..1948].iter().all(|&x| x == 0.0));
+    assert!(v[1948..].iter().any(|&x| x != 0.0));
+    assert!(frame(&mut bars));
+}
+
+#[test]
+fn the_tap_can_be_switched_at_any_time() {
+    let dir = TempDir::new("visual_switch");
+    let a = sine_file(&dir, "a.wav", 44_100, 2, 300.0, 5.0, 0.5);
+    let play = |switch: bool| {
+        let h = Harness::new();
+        h.eng.play(trk(1, &a), 0.0);
+        let mut all = Vec::new();
+        for i in 0..100 {
+            if switch {
+                h.eng.set_visual(i % 7 < 3);
+            }
+            let out = h.out(1000);
+            if switch {
+                let v = visual(&h, 3000);
+                assert_eq!(v.is_some(), i % 7 < 3, "period {i}");
+                if let Some(v) = v {
+                    // From where it was switched on, not a sample earlier.
+                    let known = (i % 7 + 1) * 1000;
+                    assert!(v[..3000 - known].iter().all(|&x| x == 0.0));
+                    assert_eq!(v[2000..], mono(&out));
+                }
+            }
+            all.extend(out);
+        }
+        all
+    };
+    // What is played is the same with it and without it.
+    assert_eq!(play(false), play(true));
+}
+
+#[test]
+fn visual_samples_at_a_high_rate_come_at_about_48_khz() {
+    let dir = TempDir::new("visual_rate");
+    let a = sine_file(&dir, "a.wav", 96_000, 2, 1000.0, 1.0, 0.5);
+    for (rate, expected) in [(96_000, 48_000.0), (192_000, 48_000.0), (22_050, 22_050.0)] {
+        let h = Harness::with(EngineOptions::offline(rate));
+        h.eng.set_visual(true);
+        assert_eq!(h.eng.visual_rate(), expected);
+        h.eng.play(trk(1, &a), 0.0);
+        let mut bars = Spectrum::new(20);
+        for _ in 0..10 {
+            h.out(rate as usize / 30);
+            assert!(h.eng.update_spectrum(&mut bars, 1.0 / 30.0));
+        }
+        let edges = bars.band_edges(expected);
+        let band = (0..20).max_by(|&a, &b| bars.levels()[a].total_cmp(&bars.levels()[b]));
+        let band = band.unwrap();
+        assert!(edges[band] <= 1000.0 && edges[band + 1] > 1000.0, "{rate}");
+    }
+}
+
+/// In real time: the middle of the window is what leaves the speakers now,
+/// by the delay the backend tells.
+#[test]
+fn bars_show_what_is_heard_not_what_is_rendered() {
+    let dir = TempDir::new("visual_latency");
+    let a = index_file(&dir, "a.wav", 10 * RATE, 0, RATE);
+    // Told, or the fallback of 50 ms.
+    for (told, delay) in [(150, 0.150), (300, 0.300), (0, 0.050)] {
+        let ctl = NullCtl::new(RATE);
+        ctl.ahead_ms.store(told, Ordering::SeqCst);
+        let h = Harness::with_output(NullOutput::new(Arc::clone(&ctl)));
+        h.eng.set_visual(true);
+        h.eng.play(trk(1, &a), 0.0);
+        assert!(h.wait_until(Duration::from_secs(5), |h| h.eng.position() > 0.4));
+        let mut off = Vec::new();
+        for _ in 0..40 {
+            thread::sleep(Duration::from_millis(7));
+            // `position` is where the callback is.
+            let rendered = h.eng.position();
+            let Some(v) = visual(&h, 512) else { continue };
+            // The mono mix of an index file is ((index + 1) / 2^20 + 1) / 2.
+            let index = (f64::from(v[256]) * 2.0 - 1.0) * SCALE - 1.0;
+            off.push(rendered - delay - index / f64::from(RATE));
+        }
+        assert!(off.len() > 30, "{} windows", off.len());
+        off.sort_by(f64::total_cmp);
+        // The median: a busy machine delays single callbacks.
+        let off = off[off.len() / 2];
+        assert!(off.abs() < 0.020, "{told} ms told: off by {off} s");
+        // Paused: soon nothing.
+        h.eng.pause();
+        assert!(h.wait_until(Duration::from_secs(2), |h| visual(h, 512).is_none()));
+    }
+}
+
+#[test]
+fn bars_go_on_after_a_device_change_to_another_rate() {
+    let dir = TempDir::new("visual_device");
+    let a = sine_file(&dir, "a.wav", RATE, 2, 1000.0, 20.0, 0.5);
+    let ctl = NullCtl::new(RATE);
+    let h = Harness::with_output(NullOutput::new(Arc::clone(&ctl)));
+    h.eng.set_visual(true);
+    h.eng.play(trk(1, &a), 0.0);
+    let limit = Duration::from_secs(5);
+    assert!(h.wait_until(limit, |h| visual(h, 512).is_some()));
+    for rate in [96_000, 44_100] {
+        ctl.change_default(rate);
+        assert!(h.wait_until(limit, |h| h.eng.output_sample_rate() == rate));
+        assert!(h.wait_until(limit, |h| visual(h, 512).is_some()), "{rate}");
+    }
+    ctl.lose.store(true, Ordering::SeqCst);
+    assert!(h.wait_until(limit, |h| h.device_errors() == 1));
+    assert!(h.wait_until(limit, |h| visual(h, 512).is_some()));
 }
 
 /// CPU cost of the decode thread and the render path for a 44.1 kHz MP3
