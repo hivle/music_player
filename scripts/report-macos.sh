@@ -180,8 +180,10 @@ fresh() { # SETTINGS...: a data folder of our own
     d="$(mktemp -d "$W/run.XXXXXX")" || exit 2
     mkdir "$d/data"
     export WP_DATA_DIR="$d/data" XDG_RUNTIME_DIR="$d"
-    printf '%s\n' "library.folders=$W/music" general.close_to_tray=0 window.main.x=100 window.main.y=60 "$@" >"$d/data/settings.ini"
+    printf '%s\n' "library.folders=$W/music" general.close_to_tray=0 window.main.x=100 window.main.y=60 window.bars=1 "$@" >"$d/data/settings.ini"
 }
+# (window.bars=1: the bars start off where the system asks for less motion,
+# as test machines may.)
 # press X Y: clicks at this point of the window (as the design counts, from
 # its top left).
 press() {
@@ -209,6 +211,7 @@ do_setup() {
         vm_stat | head -n 5
     } >"$OUT/mac.txt" 2>&1
     grep -E 'ProductVersion|Resolution|Output Device|session' "$OUT/mac.txt"
+    say "Reduce Motion: $(limit 20 osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion' 2>&1)"
     if swiftc -o "$TOOL" scripts/macos/tool.swift >"$OUT/tool-build.txt" 2>&1; then
         limit 20 "$TOOL" access 2>&1 | tee "$OUT/access.txt"
         limit 20 "$TOOL" all >"$OUT/all-windows.txt" 2>&1
@@ -222,7 +225,7 @@ do_setup() {
 import math, struct, sys, wave
 for name, hz in [("01 First Tone", 440), ("02 Second Tone", 660), ("03 第三音", 880)]:
     second = b"".join(
-        struct.pack("<hh", *(int(1000 * math.sin(i * hz * math.tau / 44100)),) * 2)
+        struct.pack("<hh", *(int(sum(2500 * math.sin(i * (hz * k // 4) * math.tau / 44100) for k in (1, 4, 10, 32))),) * 2)
         for i in range(44100))
     with wave.open(f"{sys.argv[1]}/{name}.wav", "wb") as w:
         w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
