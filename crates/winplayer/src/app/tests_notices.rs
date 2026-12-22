@@ -414,7 +414,8 @@ fn a_newer_version_is_announced_and_remembered() {
     assert!(!ev.contains(&AppEvent::UpdateChanged), "{ev:?}");
     assert_eq!(h.app.update_notice(), None);
 
-    // A later version is news again; hidden in the tray, one notification.
+    // A later version is news again; hidden in the tray too, only the
+    // banner says so.
     f.set(Some("version=v2.2\n"));
     h.host.hidden.set(true);
     h.app.settings_mut().set(
@@ -425,14 +426,8 @@ fn a_newer_version_is_announced_and_remembered() {
     assert!(ev.contains(&AppEvent::UpdateChanged));
     let n = h.app.update_notice().unwrap();
     assert_eq!((n.version.as_str(), n.url, n.notes), ("2.2", None, None));
-    assert_eq!(
-        notices(&h),
-        [(
-            "WinPlayer 2.2 is available".to_owned(),
-            "Open WinPlayer to see the download link.".to_owned()
-        )]
-    );
-    // The same answer the next day: no second notification, no event.
+    assert!(notices(&h).is_empty());
+    // The same answer the next day: no event.
     h.app.settings_mut().set(
         keys::UPDATE_LAST,
         &(unix_now() - update::CHECK_INTERVAL).to_string(),
@@ -440,7 +435,7 @@ fn a_newer_version_is_announced_and_remembered() {
     let ev = check(&mut h, &f);
     assert_eq!(f.calls(), 4);
     assert!(!ev.contains(&AppEvent::UpdateChanged));
-    assert_eq!(notices(&h).len(), 1);
+    assert!(notices(&h).is_empty());
 
     // The user installed it: a build that is 2.2 has nothing to say.
     h.app.quit();

@@ -46,8 +46,8 @@ build time.
   else sent) and fails silently. A newer version shows a one-line banner
   at the top of the main window, under the title bar: "Version X is
   available", a Download link (opens `url` in the browser; https only)
-  and a × that hides that version for good; plus one tray notification
-  if the window is hidden. Mini mode shows no banner. Settings ▾ → Options →
+  and a × that hides that version for good. The banner is all: no system
+  notification (the owner's choice). Mini mode shows no banner. Settings ▾ → Options →
   "Check for updates" turns it off. No auto-download, no auto-install.
 - Settings keys: `update.check`, `update.last`, `update.seen`,
   `update.url`, `update.notes`, `update.dismissed`.

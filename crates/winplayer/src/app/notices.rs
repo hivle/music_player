@@ -11,8 +11,7 @@
 //!   (default on);
 //! * once ever (`tray.hint_shown`), when the window is first closed to the
 //!   tray: that WinPlayer is still there (a minimised window is in the
-//!   window list, and needs no such hint);
-//! * once per new version, when the update check finds one.
+//!   window list, and needs no such hint).
 //!
 //! **The update reminder** exists only when the App was built with an
 //! [`UpdateConfig`] (the exe: when `WP_UPDATE_URL` was set at build time,
@@ -25,7 +24,8 @@
 //! (`update.seen`, `update.url`, `update.notes`) so the notice survives a
 //! restart without another request, until the user dismisses that version
 //! (`update.dismissed`) or installs it. The main window shows it as a banner
-//! under its title bar (`ui::main_window`).
+//! under its title bar (`ui::main_window`) and nowhere else: there is no
+//! system notification for it.
 
 use std::sync::Arc;
 
@@ -349,32 +349,9 @@ impl App {
             }
         }
         let _ = self.settings.save();
-        let now = self.update_notice();
-        if now == had {
-            return;
-        }
-        self.emit(AppEvent::UpdateChanged);
-        let new_version = match (&had, &now) {
-            (Some(h), Some(n)) => h.version != n.version,
-            (None, Some(_)) => true,
-            _ => false,
-        };
-        if let (true, Some(n)) = (new_version && self.host.ui_hidden(), now) {
-            let zh = self.is_chinese();
-            self.host.notify(&Notice {
-                title: if zh {
-                    format!("WinPlayer {} 已发布", n.version)
-                } else {
-                    format!("WinPlayer {} is available", n.version)
-                },
-                text: n.notes.unwrap_or_else(|| {
-                    if zh {
-                        "打开 WinPlayer 查看下载链接。".to_owned()
-                    } else {
-                        "Open WinPlayer to see the download link.".to_owned()
-                    }
-                }),
-            });
+        // Shown inside the window only: an update is never a notification.
+        if self.update_notice() != had {
+            self.emit(AppEvent::UpdateChanged);
         }
     }
 }
