@@ -381,7 +381,8 @@ pub(super) struct MessageBody {
 
 impl MessageBody {
     const W: f32 = 300.0;
-    const PAD_X: f32 = PAD + 11.0;
+    /// The text starts where the title does.
+    const PAD_X: f32 = PAD + 8.0;
 
     fn new(msg: &Message) -> MessageBody {
         let laid = gfx::layout_with_extent(&msg.text, &Self::style(), Self::text_w(), 2000.0);

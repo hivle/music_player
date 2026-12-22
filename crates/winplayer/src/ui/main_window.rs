@@ -399,7 +399,7 @@ fn caption_items() -> Vec<CapItem> {
     // design has them.
     let mut items = vec![
         item(CapKind::Pin, 26.0, pin_tooltip(false).into()),
-        item(CapKind::Skin, 26.0, theme::skin_tooltip()),
+        item(CapKind::Skin, 26.0, skin_tooltip()),
         item(CapKind::Settings, 34.0, tr("Settings", "设置").into()),
         item(CapKind::Mini, 26.0, tr("Mini mode", "迷你模式").into()),
         item(CapKind::Minimize, 26.0, tr("Minimise", "最小化").into()),
@@ -417,6 +417,21 @@ fn caption_kind(ui: &Ui, id: WidgetId, i: u32) -> CapKind {
         .get::<CaptionBar>(id)
         .and_then(|cb| cb.items.get(i as usize));
     it.map_or(CapKind::Close, |it| it.kind)
+}
+
+fn skin_tooltip() -> String {
+    // The Windows app shows the English text in both languages.
+    if cfg!(windows) || !text::is_chinese() {
+        return theme::skin_tooltip();
+    }
+    let dark = theme::current().is_dark();
+    let name = |dark| if dark { "深色" } else { "浅色" };
+    let follow = if theme::mode() == theme::Mode::FollowWindows {
+        "（跟随系统）"
+    } else {
+        ""
+    };
+    format!("皮肤：{}{follow} · 点击：{}", name(dark), name(!dark))
 }
 
 fn pin_tooltip(on: bool) -> &'static str {
@@ -1880,7 +1895,7 @@ impl Handler for MainWin {
         if let Some(id) = self.ids.caption {
             ui.update::<CaptionBar, _>(id, |cb| {
                 if let Some(it) = cb.items.iter_mut().find(|i| i.kind == CapKind::Skin) {
-                    it.tooltip = theme::skin_tooltip();
+                    it.tooltip = skin_tooltip();
                 }
             });
         }
@@ -1889,6 +1904,12 @@ impl Handler for MainWin {
     fn close(&mut self, _ui: &mut Ui) -> bool {
         self.sh.cmd(Command::Close);
         false
+    }
+
+    // (The Windows app gives the focused widget the key first.)
+    #[cfg(not(windows))]
+    fn key_first(&mut self, _ui: &mut Ui, k: Key) -> bool {
+        self.sh.popup_open().is_some() && self.sh.popup_key(k)
     }
 
     fn key(&mut self, ui: &mut Ui, k: Key) -> bool {

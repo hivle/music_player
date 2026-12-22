@@ -265,6 +265,13 @@ pub trait Handler: Any {
     /// [`Ui::accept_files`]); one call per drop, absolute paths. A name
     /// that is not valid Unicode is left out.
     fn files_dropped(&mut self, _ui: &mut Ui, _paths: Vec<String>) {}
+    /// A key, before Tab and the focused widget get it: what is open over
+    /// the window (a menu) has the arrows, not the list under it. True if
+    /// used.
+    #[cfg(not(windows))]
+    fn key_first(&mut self, _ui: &mut Ui, _k: Key) -> bool {
+        false
+    }
     /// Animation tick (when requested with [`Ui::start_animation`]).
     fn tick(&mut self, _ui: &mut Ui, _dt: f32) {}
     /// A timer set with [`Ui::set_timer`] fired.
@@ -1224,14 +1231,17 @@ impl Ui {
                 let now = Instant::now();
                 let dt = now.duration_since(self.last_tick).as_secs_f32();
                 self.last_tick = now;
-                let dt = dt.clamp(0.0, 0.1);
+                // What moves by `dt` must not jump after a pause; a widget
+                // that asked for a slower tick gets the time it asked for.
+                let part = |ms: u32| dt.clamp(0.0, (ms as f32 * 0.0015).max(0.1));
                 if self.is_really_visible() {
                     if self.anim_requested {
-                        h.tick(self, dt);
+                        h.tick(self, part(0));
                     }
                     for i in 0..self.widgets.len() {
                         let w = &self.widgets[i];
                         if w.base().visible && w.wants_tick() {
+                            let dt = part(w.tick_ms());
                             self.with_widget(WidgetId(i as u32), |w, cx| w.tick(cx, dt));
                         }
                     }
@@ -1260,6 +1270,10 @@ impl Ui {
     /// the handler. True if used.
     pub(crate) fn key_down(&mut self, h: &mut dyn Handler, key: Key) -> bool {
         let mut used = false;
+        #[cfg(not(windows))]
+        if h.key_first(self, key) {
+            return true;
+        }
         // A text field's Tab is the app's first (the search box hands the
         // focus to the list), as with the native control on Windows.
         #[cfg(not(windows))]

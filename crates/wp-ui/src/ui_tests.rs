@@ -66,6 +66,8 @@ struct Rec {
     events: Vec<Event>,
     mouse: Vec<MouseEvent>,
     keys: Vec<u16>,
+    /// A key taken before the widgets (an open menu's).
+    first: Option<u16>,
     menus: Vec<Menu>,
     capture: bool,
     hit: Option<Hit>,
@@ -78,6 +80,9 @@ impl Handler for Rec {
     fn mouse(&mut self, _ui: &mut Ui, m: MouseEvent) -> bool {
         self.mouse.push(m);
         self.capture
+    }
+    fn key_first(&mut self, _ui: &mut Ui, k: Key) -> bool {
+        self.first == Some(k.vk)
     }
     fn key(&mut self, _ui: &mut Ui, k: Key) -> bool {
         self.keys.push(k.vk);
@@ -202,6 +207,10 @@ fn tab_moves_the_focus_and_tells_both_widgets() {
         }
     ));
     assert_eq!(h.keys, [0x41]);
+    // Unless something is open over the window: then Tab is its own.
+    h.first = Some(VK_TAB);
+    assert!(ui.key_down(&mut h, tab(false)));
+    assert_eq!(log(&ui, b).len(), 2);
     ui.set_focus(None);
     assert_eq!(log(&ui, a).last().map(String::as_str), Some("focus false"));
 }
