@@ -15,11 +15,11 @@ use std::process::{Command as Process, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use wp_core::formats::AUDIO_EXTENSIONS;
-
 use super::conn::{CallError, Conn};
 use super::wire::{Msg, Value};
-use super::{file_uri, path_from_uri};
+use super::{
+    file_uri, path_from_uri, ColorScheme, DialogKind, DialogRequest, DialogResult, Filter,
+};
 
 /// The portal's bus name.
 pub const NAME: &str = "org.freedesktop.portal.Desktop";
@@ -32,32 +32,6 @@ pub const APPEARANCE: &str = "org.freedesktop.appearance";
 /// The interface of a pending request (its `Response` signal).
 pub const REQUEST: &str = "org.freedesktop.portal.Request";
 const FILE_CHOOSER: &str = "org.freedesktop.portal.FileChooser";
-
-/// The system-wide dark / light preference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ColorScheme {
-    /// No preference (or no portal): the app's own default applies.
-    #[default]
-    NoPreference,
-    /// Prefer dark.
-    Dark,
-    /// Prefer light.
-    Light,
-}
-
-impl ColorScheme {
-    pub(super) fn code(self) -> u8 {
-        self as u8
-    }
-
-    pub(super) fn from_code(c: u8) -> ColorScheme {
-        match c {
-            1 => ColorScheme::Dark,
-            2 => ColorScheme::Light,
-            _ => ColorScheme::NoPreference,
-        }
-    }
-}
 
 /// The preference in a `color-scheme` value (`u`, possibly inside
 /// variants: `Read` wraps it twice, `ReadOne` and the signal once).
@@ -81,201 +55,6 @@ pub fn read_scheme(legacy: bool) -> Msg {
     .args(vec![Value::str(APPEARANCE), Value::str("color-scheme")])
 }
 
-/// What a dialog picks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DialogKind {
-    /// Existing files, any number.
-    OpenFiles,
-    /// One existing file.
-    OpenFile,
-    /// One folder.
-    Folder,
-    /// A file to write (asks before overwriting).
-    SaveFile,
-}
-
-/// One entry of a dialog's file-type list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Filter {
-    /// The label ("Music and playlists").
-    pub name: String,
-    /// Lower-case glob patterns (`*.mp3`); the upper-case forms are added
-    /// when the dialog is built (Linux globs are case-sensitive). `*` =
-    /// everything.
-    pub globs: Vec<String>,
-}
-
-/// A file dialog to show.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DialogRequest {
-    /// What to pick.
-    pub kind: DialogKind,
-    /// The window title.
-    pub title: String,
-    /// The folder to start in (ignored unless it exists).
-    pub start_dir: Option<String>,
-    /// [`DialogKind::SaveFile`]: the suggested file name.
-    pub file_name: String,
-    /// [`DialogKind::SaveFile`]: appended (`.m3u8`) when the chosen name has
-    /// no extension.
-    pub default_ext: String,
-    /// File types; the first is preselected. Empty = no filter.
-    pub filters: Vec<Filter>,
-    /// The X11 window the dialog belongs to (it is kept above it).
-    pub parent_xid: Option<u32>,
-}
-
-fn tr(zh: bool, en: &str, cn: &str) -> String {
-    (if zh { cn } else { en }).to_owned()
-}
-
-fn all_files(zh: bool) -> Filter {
-    Filter {
-        name: tr(zh, "All files", "所有文件"),
-        globs: vec!["*".into()],
-    }
-}
-
-/// A file-name-safe default name: `\ / : * ? " < > |` and control
-/// characters become `_`, trailing dots and spaces go (the same rule as the
-/// Windows dialog's `safe_file_name`, so an exported list has one name on
-/// every system).
-pub fn safe_file_name(name: &str, fallback: &str) -> String {
-    let mut s: String = name
-        .chars()
-        .map(|c| {
-            if (c as u32) < 32 || "\\/:*?\"<>|".contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    while s.ends_with(['.', ' ']) {
-        s.pop();
-    }
-    if s.is_empty() {
-        fallback.to_owned()
-    } else {
-        s
-    }
-}
-
-impl DialogRequest {
-    fn new(kind: DialogKind, title: String, start: Option<&str>) -> DialogRequest {
-        DialogRequest {
-            kind,
-            title,
-            start_dir: start.map(str::to_owned),
-            file_name: String::new(),
-            default_ext: String::new(),
-            filters: Vec::new(),
-            parent_xid: None,
-        }
-    }
-
-    /// "Open music files": any number of audio files, playlists and CUE
-    /// sheets.
-    pub fn open_audio_files(start: Option<&str>, zh: bool) -> DialogRequest {
-        let mut globs: Vec<String> = AUDIO_EXTENSIONS.iter().map(|e| format!("*{e}")).collect();
-        globs.extend(["*.m3u", "*.m3u8", "*.cue"].map(String::from));
-        DialogRequest {
-            filters: vec![
-                Filter {
-                    name: tr(zh, "Music and playlists", "音乐和歌单"),
-                    globs,
-                },
-                all_files(zh),
-            ],
-            ..DialogRequest::new(
-                DialogKind::OpenFiles,
-                tr(zh, "Open music files", "打开音乐文件"),
-                start,
-            )
-        }
-    }
-
-    /// "Add a music folder".
-    pub fn pick_folder(start: Option<&str>, zh: bool) -> DialogRequest {
-        DialogRequest::new(
-            DialogKind::Folder,
-            tr(zh, "Add a music folder", "添加音乐文件夹"),
-            start,
-        )
-    }
-
-    /// "Import playlist": one `.m3u` / `.m3u8`.
-    pub fn open_playlist_file(start: Option<&str>, zh: bool) -> DialogRequest {
-        DialogRequest {
-            filters: vec![
-                Filter {
-                    name: tr(zh, "Playlists (*.m3u, *.m3u8)", "歌单 (*.m3u, *.m3u8)"),
-                    globs: vec!["*.m3u".into(), "*.m3u8".into()],
-                },
-                all_files(zh),
-            ],
-            ..DialogRequest::new(
-                DialogKind::OpenFile,
-                tr(zh, "Import playlist", "导入歌单"),
-                start,
-            )
-        }
-    }
-
-    /// "Export playlist": a `.m3u8` to save, named after the playlist.
-    pub fn save_playlist_file(start: Option<&str>, name: &str, zh: bool) -> DialogRequest {
-        let mut file_name = safe_file_name(name, if zh { "歌单" } else { "Playlist" });
-        file_name.push_str(".m3u8");
-        DialogRequest {
-            file_name,
-            default_ext: ".m3u8".into(),
-            filters: vec![Filter {
-                name: tr(zh, "M3U8 playlist (*.m3u8)", "M3U8 歌单 (*.m3u8)"),
-                globs: vec!["*.m3u8".into()],
-            }],
-            ..DialogRequest::new(
-                DialogKind::SaveFile,
-                tr(zh, "Export playlist", "导出歌单"),
-                start,
-            )
-        }
-    }
-
-    /// Sets the X11 window the dialog belongs to.
-    pub fn with_parent(mut self, xid: u32) -> DialogRequest {
-        self.parent_xid = Some(xid);
-        self
-    }
-
-    fn start(&self) -> Option<&str> {
-        self.start_dir
-            .as_deref()
-            .filter(|d| d.starts_with('/') && std::path::Path::new(d).is_dir())
-    }
-
-    /// The chosen paths as the caller gets them: the default extension is
-    /// added to a saved name without one.
-    fn finish(&self, mut paths: Vec<String>) -> DialogResult {
-        paths.retain(|p| p.starts_with('/'));
-        if self.kind != DialogKind::OpenFiles {
-            paths.truncate(1);
-        }
-        if self.kind == DialogKind::SaveFile && !self.default_ext.is_empty() {
-            for p in &mut paths {
-                let name = p.rsplit('/').next().unwrap_or("");
-                if !name.trim_start_matches('.').contains('.') {
-                    p.push_str(&self.default_ext);
-                }
-            }
-        }
-        if paths.is_empty() {
-            DialogResult::Cancelled
-        } else {
-            DialogResult::Picked(paths)
-        }
-    }
-}
-
 /// Both cases of a glob (`*.mp3` → `*.mp3`, `*.MP3`).
 fn cased(globs: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(globs.len() * 2);
@@ -287,19 +66,6 @@ fn cased(globs: &[String]) -> Vec<String> {
         }
     }
     out
-}
-
-/// How a dialog ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DialogResult {
-    /// The chosen absolute paths (one unless the dialog was
-    /// [`DialogKind::OpenFiles`]; never empty).
-    Picked(Vec<String>),
-    /// The user closed the dialog without choosing.
-    Cancelled,
-    /// No dialog could be shown: no portal and neither `zenity` nor
-    /// `kdialog`.
-    Unavailable,
 }
 
 /// The portal request for `req`. `token` names the request object.
@@ -574,6 +340,7 @@ pub fn show_items(path: &str) -> Msg {
 
 #[cfg(test)]
 mod tests {
+    use super::super::safe_file_name;
     use super::*;
 
     #[test]

@@ -4,10 +4,12 @@
 //! * [`music_folder`]: the user's Music folder (`XDG_MUSIC_DIR` from
 //!   `user-dirs.dirs` on Linux, else `~/Music`);
 //! * [`system_language_is_chinese`]: the language of messages, from
-//!   `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`;
+//!   `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`; on macOS the first of the
+//!   languages in the system settings (an app started from the Finder has
+//!   none of these variables);
 //! * [`init_text_encoding`]: the legacy code page that goes with the locale
 //!   ([`codepage_for_locale`]), for old GBK / Big5 / Shift-JIS playlists and
-//!   tags;
+//!   tags; on macOS from the languages and the region in the settings;
 //! * [`tz_offset`]: the local time zone (`localtime_r`), behind
 //!   [`super::local_time`];
 //! * [`show_in_folder`]: opens the file manager (`xdg-open` on the folder;
@@ -155,6 +157,7 @@ fn messages_locale(env: Env<'_>) -> String {
 }
 
 /// The locale of character data: `LC_ALL`, else `LC_CTYPE`, else `LANG`.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn ctype_locale(env: Env<'_>) -> String {
     ["LC_ALL", "LC_CTYPE", "LANG"]
         .into_iter()
@@ -207,6 +210,7 @@ pub fn codepage_for_locale(locale: &str) -> u32 {
 /// The code page for this environment: from the locale of character data,
 /// and if that names no East Asian language, from the locale of messages
 /// (a Chinese desktop with `LC_CTYPE=en_US.UTF-8` still has Chinese files).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn codepage_from(env: Env<'_>) -> u32 {
     match codepage_for_locale(&ctype_locale(env)) {
         1252 => codepage_for_locale(&messages_locale(env)),
@@ -214,18 +218,44 @@ fn codepage_from(env: Env<'_>) -> u32 {
     }
 }
 
+/// The code page for the settings of a Mac: the first of the user's
+/// `languages` that has one of its own decides (someone who reads Chinese
+/// second has Chinese files), else the `region` of a locale like `en_CN`.
+#[cfg(any(target_os = "macos", test))]
+fn codepage_from_settings(languages: &[String], region: &str) -> u32 {
+    let own = |l: &String| Some(codepage_for_locale(l)).filter(|&p| p != 1252);
+    if let Some(page) = languages.iter().find_map(own) {
+        return page;
+    }
+    match locale_parts(region).last().as_deref() {
+        Some("cn") => 936,
+        Some("tw" | "hk" | "mo") => 950,
+        Some("jp") => 932,
+        Some("kr") => 949,
+        _ => 1252,
+    }
+}
+
 /// The system's message language is Chinese (resolves "Automatic").
-///
-/// Read from the environment. A macOS app started from the Finder has no
-/// locale variables, so this is false there unless the launcher sets them.
 pub fn system_language_is_chinese() -> bool {
+    #[cfg(target_os = "macos")]
+    if let Some(first) = super::macos::preferred_languages().first() {
+        return locale_is_chinese(first);
+    }
     locale_is_chinese(&messages_locale(&process_env))
 }
 
 /// Tells `wp_core::text` the legacy code page that goes with the locale, so
 /// old GBK / Big5 / Shift-JIS playlists and tags decode right.
 pub fn init_text_encoding() {
-    wp_core::text::set_system_codepage(codepage_from(&process_env));
+    #[cfg(target_os = "macos")]
+    let page = codepage_from_settings(
+        &super::macos::preferred_languages(),
+        &super::macos::region_locale(),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let page = codepage_from(&process_env);
+    wp_core::text::set_system_codepage(page);
 }
 
 // ---------------------------------------------------------------------------
@@ -499,6 +529,48 @@ mod tests {
         if let Some(dir) = music_folder() {
             assert!(paths::is_dir(&dir));
         }
+    }
+
+    #[test]
+    fn code_page_of_a_macs_settings() {
+        let page = |languages: &[&str], region| {
+            let l: Vec<String> = languages.iter().map(|l| (*l).to_owned()).collect();
+            codepage_from_settings(&l, region)
+        };
+        assert_eq!(page(&["zh-Hans-CN", "en-CN"], "zh_CN"), 936);
+        assert_eq!(page(&["en-CN", "zh-Hans-CN"], "en_CN"), 936);
+        assert_eq!(page(&["en-GB", "zh-Hant-HK"], "en_GB"), 950);
+        assert_eq!(page(&["ja-JP"], "ja_JP"), 932);
+        assert_eq!(page(&["en-US"], "en_US"), 1252);
+        // The region alone.
+        assert_eq!(page(&["en-CN"], "en_CN"), 936);
+        assert_eq!(page(&["en-TW"], "en_TW@calendar=roc"), 950);
+        assert_eq!(page(&["fr-FR"], "fr_JP"), 932);
+        assert_eq!(page(&["en"], "en_KR"), 949);
+        assert_eq!(page(&[], ""), 1252);
+    }
+
+    /// The Mac app offers to open what the player can play there, and no
+    /// more.
+    #[test]
+    fn the_mac_apps_document_types() {
+        let plist = include_str!("../../../../packaging/macos/Info.plist");
+        let (_, types) = plist.split_once("CFBundleDocumentTypes").unwrap();
+        let mut found: Vec<&str> = Vec::new();
+        for list in types.split("CFBundleTypeExtensions").skip(1) {
+            let list = list.split("</array>").next().unwrap();
+            found.extend(
+                (list.split("<string>").skip(1)).filter_map(|s| s.split("</string>").next()),
+            );
+        }
+        let mut wanted: Vec<&str> = wp_core::formats::AUDIO_EXTENSIONS
+            .iter()
+            .map(|e| &e[1..])
+            // (Decoded by Windows only.)
+            .filter(|e| !["ac3", "opus", "wma"].contains(e))
+            .collect();
+        wanted.extend(["m3u", "m3u8", "cue"]);
+        assert_eq!(found, wanted);
     }
 
     #[test]

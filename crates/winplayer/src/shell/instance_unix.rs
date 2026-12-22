@@ -3,7 +3,9 @@
 //! instance, a Unix socket beside it takes the files of later launches.
 //!
 //! Both live in `$XDG_RUNTIME_DIR` (private to the user, gone after the
-//! last logout), else in `winplayer-<uid>` in the temporary directory,
+//! last logout), else (macOS) in `~/Library/Caches/WinPlayer-instance` (the
+//! system deletes old files in the temporary directory, also those of an
+//! app that has run for days), else in `winplayer-<uid>` in the temporary directory,
 //! which must be a real directory, ours and closed to others: another user
 //! may have put something there first. Without a usable directory every
 //! launch runs on its own.
@@ -88,7 +90,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub fn file_args(args: &[String]) -> Vec<String> {
     args.iter()
         .filter(|a| !a.is_empty())
-        .map(|a| super::linux::path_from_uri(a).unwrap_or_else(|| paths::absolute(a)))
+        .map(|a| super::desktop::path_from_uri(a).unwrap_or_else(|| paths::absolute(a)))
         .collect()
 }
 
@@ -114,10 +116,24 @@ fn runtime_dir_from(xdg: Option<PathBuf>, temp: &Path) -> Option<PathBuf> {
 }
 
 fn runtime_dir() -> Option<PathBuf> {
-    runtime_dir_from(
-        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
-        &std::env::temp_dir(),
-    )
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    let mut dir = var("XDG_RUNTIME_DIR");
+    if cfg!(target_os = "macos") {
+        dir = dir.or_else(|| var("HOME").as_deref().and_then(caches_dir));
+    }
+    runtime_dir_from(dir, &std::env::temp_dir())
+}
+
+/// Our directory in the user's `Library/Caches`, made if it is missing.
+/// `None` if a socket's path there would be longer than an address holds
+/// (104 bytes with the NUL).
+fn caches_dir(home: &Path) -> Option<PathBuf> {
+    let dir = home.join("Library/Caches/WinPlayer-instance");
+    if !home.is_absolute() || dir.join(SOCKET_NAME).as_os_str().len() >= 104 {
+        return None;
+    }
+    let _ = DirBuilder::new().mode(0o700).create(&dir);
+    Some(dir)
 }
 
 /// What a launch turned out to be.
@@ -262,15 +278,28 @@ pub struct Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // SAFETY: a plain call on a descriptor we own; it makes the
-        // `accept` that waits on the same socket return.
-        unsafe {
-            libc::shutdown(self.instance.listener.as_raw_fd(), libc::SHUT_RDWR);
+        if !wake_accept(&self.instance) {
+            return; // It keeps waiting, but takes nothing any more.
         }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
     }
+}
+
+/// Makes the `accept` that waits on the instance's socket return. False if
+/// it cannot.
+fn wake_accept(i: &Instance) -> bool {
+    if cfg!(target_os = "macos") {
+        // `shutdown` does nothing to a listening socket there. A connection
+        // does, if the socket's file is still ours.
+        return UnixStream::connect(&i.socket).is_ok();
+    }
+    // SAFETY: a plain call on a descriptor we own.
+    unsafe {
+        libc::shutdown(i.listener.as_raw_fd(), libc::SHUT_RDWR);
+    }
+    true
 }
 
 /// The files of a later launch, which waits for the answer.

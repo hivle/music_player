@@ -14,6 +14,9 @@
 use std::cell::{Cell, OnceCell};
 use std::sync::Arc;
 
+use winit::dpi::PhysicalSize;
+use winit::event::MouseButton;
+use winit::keyboard::ModifiersState;
 use winit::platform::x11::{WindowAttributesExtX11, WindowType};
 use winit::window::{Window as WinitWindow, WindowAttributes};
 use x11rb::connection::Connection;
@@ -30,7 +33,8 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::CURRENT_TIME;
 
-use crate::ui::{HitArea, PxRect, WindowOptions};
+use crate::ui::{HitArea, Modifiers, PxRect, WindowOptions};
+use crate::widget::Key;
 
 x11rb::atom_manager! {
     /// The atoms used here.
@@ -490,6 +494,50 @@ pub(super) fn work_area(monitor: PxRect) -> PxRect {
             .map(<[u32]>::to_vec)
     });
     super::best_work_area(monitor, &areas.unwrap_or_default())
+}
+
+/// Whether a size that was asked for is given by the time the call
+/// returns: a window manager may take its time, or refuse.
+pub(super) const RESIZES_AT_ONCE: bool = false;
+
+/// Pixels per DIP on the monitor the window is on.
+pub(super) fn scale_factor(w: &WinitWindow) -> f64 {
+    w.scale_factor()
+}
+
+/// Asks for a size (pixels).
+pub(super) fn resize(w: &WinitWindow, size: PhysicalSize<u32>) {
+    let _ = w.request_inner_size(size);
+}
+
+/// Shows or hides the window (whether it gets the keyboard: see
+/// [`before_show`]).
+pub(super) fn set_visible(w: &WinitWindow, on: bool, _activate: bool) {
+    w.set_visible(on);
+}
+
+/// The modifier keys as the app knows them.
+pub(super) fn modifiers(m: ModifiersState) -> Modifiers {
+    Modifiers {
+        ctrl: m.control_key(),
+        shift: m.shift_key(),
+        alt: m.alt_key(),
+    }
+}
+
+/// Whether typing with these modifiers makes text.
+pub(super) fn types_text(m: Modifiers) -> bool {
+    !m.ctrl && !m.alt
+}
+
+/// What a key press is to the app: itself (it may be two on macOS).
+pub(super) fn keys(k: Key, _in_field: bool) -> (Key, Option<Key>) {
+    (k, None)
+}
+
+/// What a mouse button is to the app: itself.
+pub(super) fn button(b: MouseButton, _pressed: bool) -> MouseButton {
+    b
 }
 
 /// Shapes the tooltip window: rounded corners (`corner` = their

@@ -10,6 +10,11 @@
 #
 # TO TURN ON THE LINUX PACKAGE: delete packaging/linux/NOT-READY. While that
 # file exists the linux-package job is skipped and only the exe is published.
+#
+# TO TURN ON THE MAC APP: delete packaging/macos/NOT-READY. The macos-app job
+# then builds and tests it and keeps it, with pictures of it, as an artifact of
+# the run (names starting with "macos-"). It is not published, and its failure
+# neither fails the run nor stops the release.
 name: Build WinPlayer (Rust)
 
 on:
@@ -135,22 +140,25 @@ jobs:
           path: WinPlayer.exe
           if-no-files-found: error
 
-  linux-ready:
-    name: Is the Linux app ready?
+  ready:
+    name: Which apps are ready?
     runs-on: ubuntu-24.04
     outputs:
-      ready: ${{ steps.marker.outputs.ready }}
+      linux: ${{ steps.marker.outputs.linux }}
+      macos: ${{ steps.marker.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
       - id: marker
         run: |
-          if [ -e packaging/linux/NOT-READY ]; then ready=false; else ready=true; fi
-          echo "ready=$ready" | tee -a "$GITHUB_OUTPUT"
+          for os in linux macos; do
+            if [ -e "packaging/$os/NOT-READY" ]; then ready=false; else ready=true; fi
+            echo "$os=$ready" | tee -a "$GITHUB_OUTPUT"
+          done
 
   linux-package:
     name: Linux package
-    needs: linux-ready
-    if: needs.linux-ready.outputs.ready == 'true'
+    needs: ready
+    if: needs.ready.outputs.linux == 'true'
     # The oldest runner there is: a program runs only on systems whose glibc
     # is at least as new as the one it was built with (2.35 here).
     runs-on: ubuntu-22.04
@@ -224,6 +232,82 @@ jobs:
 
       - name: Check the libraries
         run: cargo check --locked --lib -p wp-core -p wp-audio -p wp-ui -p winplayer
+
+  macos-app:
+    name: Mac app (may fail)
+    needs: ready
+    if: needs.ready.outputs.macos == 'true'
+    # The oldest Apple silicon runner GitHub has. The app is for macOS 11 on.
+    runs-on: macos-15
+    timeout-minutes: 60
+    # Best effort: a failure here neither fails the run nor stops the release.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup default "$RUST"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-macos-app-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-macos-app-${{ env.RUST }}-
+
+      - name: Build the app
+        run: scripts/build-macos.sh
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-app
+          path: target/dist/*-macos.zip
+          if-no-files-found: error
+
+      # The three tests are independent: one that fails does not keep the
+      # others from running, and all of them mark the job.
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        env:
+          # The usual one is too long for the path of a socket in a test.
+          TMPDIR: /private/tmp
+        run: cargo test --workspace --locked --no-fail-fast
+
+      - name: End-to-end test
+        if: ${{ !cancelled() }}
+        env:
+          WP_E2E_SHOTS: shots/app
+        run: scripts/e2e-macos.sh
+
+      - name: Pictures of the window backend alone
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p shots/ui-demo
+          cargo build --locked -p wp-ui --example ui-demo
+          for args in "--theme light" "--theme dark" "--theme light --mini" "--theme light --parts"; do
+            # shellcheck disable=SC2086
+            target/debug/examples/ui-demo --pos 100,100 $args &
+            sleep 5
+            screencapture -x "shots/ui-demo/$(echo "$args" | tr -d ' ').png"
+            kill $!
+            wait $! || true
+          done
+
+      - name: Upload the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-pictures
+          path: shots
+          if-no-files-found: warn
 
   publish:
     name: Publish pre-release

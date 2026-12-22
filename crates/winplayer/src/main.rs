@@ -23,10 +23,19 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn main() {
-    eprintln!("WinPlayer runs on Windows and Linux");
+    eprintln!("WinPlayer runs on Windows, Linux and macOS");
 }
+
+#[cfg(target_os = "macos")]
+fn main() {
+    std::process::exit(macos::run());
+}
+
+#[cfg(target_os = "macos")]
+#[path = "main_macos.rs"]
+mod macos;
 
 #[cfg(target_os = "linux")]
 fn main() {

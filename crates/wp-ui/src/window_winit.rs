@@ -5,8 +5,8 @@
 //!
 //! On Linux this is X11 (also under XWayland): menus are placed at a point
 //! of the screen and never take the keyboard, which Wayland has no way to
-//! ask for. The X11 requests winit has no call for are in `window_x11.rs`;
-//! `window_other.rs` stands in for it on macOS.
+//! ask for. The X11 requests winit has no call for are in `window_x11.rs`,
+//! the AppKit ones for macOS in `window_macos.rs` (and [`mac`]).
 //!
 //! # The loop
 //!
@@ -82,9 +82,20 @@ pub use crate::ui::{
 };
 pub use crate::widget::{Cx, Event, EventKind, Key, TipPlace, Widget, WidgetBase, WidgetId};
 
+#[cfg(any(target_os = "macos", test))]
+#[path = "window_mac_logic.rs"]
+mod mac_logic;
 #[cfg(target_os = "macos")]
-#[path = "window_other.rs"]
+#[path = "window_macos.rs"]
 mod native;
+/// What the system asks of an app on macOS, and the actions of the menu
+/// bar's Window menu.
+#[cfg(target_os = "macos")]
+pub mod mac {
+    pub use super::native::{
+        clear_app_handler, close_key_window, minimize_key_window, set_app_handler, AppRequest,
+    };
+}
 #[cfg(not(target_os = "macos"))]
 #[path = "window_x11.rs"]
 mod native;
@@ -157,10 +168,11 @@ impl PlatformWin {
     pub(crate) fn set_size(&self, w: i32, h: i32) {
         self.on(|s, win| {
             let (w, h) = s.allowed_size(w, h);
-            let _ = win.request_inner_size(PhysicalSize::new(w as u32, h as u32));
+            native::resize(win, PhysicalSize::new(w as u32, h as u32));
             // Nobody can refuse this: it has the size now. A window
             // manager may, so its windows wait for the event.
-            if s.opts.no_activate || !s.shown.get() || !native::has_wm() {
+            let sure = native::RESIZES_AT_ONCE || !native::has_wm();
+            if s.opts.no_activate || !s.shown.get() || sure {
                 s.now_sized((w, h));
                 flush_pending(s);
             }
@@ -204,7 +216,7 @@ impl PlatformWin {
                 return;
             }
             native::before_show(win, &s.opts, s.topmost.get(), activate);
-            win.set_visible(true);
+            native::set_visible(win, true, activate);
             s.on_screen.set(None);
             s.shown.set(true);
             s.want_focus.set(activate);
@@ -219,7 +231,7 @@ impl PlatformWin {
             if !s.shown.replace(false) {
                 return;
             }
-            win.set_visible(false);
+            native::set_visible(win, false, false);
             native::after_hide(win);
             s.on_screen.set(None);
             s.gone_from_screen();
@@ -499,7 +511,16 @@ pub fn init() {
     if LOOP.with(|l| l.borrow().is_some()) {
         return;
     }
+    #[cfg(target_os = "macos")]
+    native::before_init();
     let mut b = EventLoop::<()>::with_user_event();
+    #[cfg(target_os = "macos")]
+    {
+        // The app makes its own menu bar: winit's would end the process
+        // without asking the app.
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        b.with_default_menu(false);
+    }
     #[cfg(not(target_os = "macos"))]
     {
         use winit::platform::x11::EventLoopBuilderExtX11;
@@ -531,6 +552,11 @@ pub fn init() {
         b.wake();
     }
     LOOP.with(|l| *l.borrow_mut() = Some(el));
+    #[cfg(target_os = "macos")]
+    {
+        native::after_init();
+        now_dark(native::system_dark());
+    }
     refresh_system_theme();
 }
 
@@ -542,8 +568,19 @@ pub fn system_prefers_dark() -> bool {
 
 /// Tells the windows the desktop's light / dark preference: at start-up
 /// and whenever it changes. Linux desktops publish it on D-Bus, which this
-/// crate does not speak, so the app passes it on (on this thread).
+/// crate does not speak, so the app passes it on (on this thread). On macOS
+/// the backend does all of it.
 pub fn set_system_dark(dark: bool) {
+    // (There the backend knows better than whoever asks for this.)
+    #[cfg(target_os = "macos")]
+    let dark = {
+        let _ = dark;
+        native::system_dark()
+    };
+    now_dark(dark);
+}
+
+fn now_dark(dark: bool) {
     SYSTEM_DARK.with(|d| d.set(dark));
     refresh_system_theme();
 }
@@ -1340,7 +1377,6 @@ fn watch_presses() {
 /// A button went down at this screen point while a menu was open. Outside
 /// our windows that is what Windows calls losing the activation, and the
 /// menus' owners are told so (the keyboard stays where it is).
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn pressed_at(x: i32, y: i32) {
     let all = windows();
     let hit = |s: &Rc<Shared>| s.shown.get() && PlatformWin(s.id.get()).rect().contains(x, y);
@@ -1456,6 +1492,10 @@ fn destroy(s: &Rc<Shared>) {
     s.timers.borrow_mut().clear();
     // Dropping winit's window destroys the native one.
     let win = s.win.borrow_mut().take();
+    #[cfg(target_os = "macos")]
+    if let Some(w) = &win {
+        native::destroying(w);
+    }
     drop(win);
     if s.opts.quit_on_close {
         quit(0);
@@ -1505,26 +1545,8 @@ fn create_native(a: WindowAttributes) -> Option<Rc<WinitWindow>> {
         .map(Rc::new)
 }
 
-/// The monitors as winit tells them, the primary one first (they can only
-/// be asked for through a window here).
-#[cfg(target_os = "macos")]
-fn winit_monitors() -> Vec<PxRect> {
-    let Some(w) = windows().iter().find_map(|s| s.win()) else {
-        return Vec::new();
-    };
-    let primary = w.primary_monitor();
-    let mut m: Vec<_> = w.available_monitors().collect();
-    m.sort_by_key(|m| Some(m) != primary.as_ref());
-    m.iter()
-        .map(|m| {
-            let (p, s) = (m.position(), m.size());
-            px(p.x, p.y, s.width as i32, s.height as i32)
-        })
-        .collect()
-}
-
 fn dpi_of(win: &WinitWindow) -> u32 {
-    (win.scale_factor() * 96.0).round().max(1.0) as u32
+    (native::scale_factor(win) * 96.0).round().max(1.0) as u32
 }
 
 /// A skinned top-level window. Cloning gives another handle to the same
@@ -1555,6 +1577,8 @@ impl Window {
             .with_inner_size(LogicalSize::new(opts.size.0, opts.size.1))
             .with_position(PhysicalPosition::new(x, y));
         let win = create_native(native::attributes(a, &opts))?;
+        #[cfg(target_os = "macos")]
+        native::first_place(&win, &opts);
         let id = u64::from(win.id());
         let dpi = dpi_of(&win);
         let mut ui = Ui::new();
@@ -1602,7 +1626,7 @@ impl Window {
         native::created(&win, &s.opts);
         s.set_limits(&win);
         let size = (s.to_px(s.opts.size.0), s.to_px(s.opts.size.1));
-        let _ = win.request_inner_size(PhysicalSize::new(size.0 as u32, size.1 as u32));
+        native::resize(&win, PhysicalSize::new(size.0 as u32, size.1 as u32));
         if s.opts.pos.is_none() {
             // Centred on the primary work area.
             if let Some(m) = native::monitors().first() {
@@ -1951,18 +1975,12 @@ fn on_event(s: &Rc<Shared>, e: WindowEvent) {
             s.dirty.borrow_mut().add(None);
             flush_pending(s);
         }
-        WindowEvent::ThemeChanged(t) => set_system_dark(t == winit::window::Theme::Dark),
+        WindowEvent::ThemeChanged(t) => now_dark(t == winit::window::Theme::Dark),
         WindowEvent::CloseRequested => close(s),
         WindowEvent::Focused(on) => focused(s, on),
         WindowEvent::ModifiersChanged(m) => {
-            let m = m.state();
-            MODS.with(|c| {
-                c.set(Modifiers {
-                    ctrl: m.control_key(),
-                    shift: m.shift_key(),
-                    alt: m.alt_key(),
-                })
-            });
+            let m = native::modifiers(m.state());
+            MODS.with(|c| c.set(m));
         }
         WindowEvent::KeyboardInput {
             event,
@@ -1978,11 +1996,6 @@ fn on_event(s: &Rc<Shared>, e: WindowEvent) {
         }),
         WindowEvent::CursorMoved { position, .. } => {
             s.pointer.set((position.x, position.y));
-            #[cfg(target_os = "macos")]
-            {
-                let (x, y) = s.origin();
-                native::cursor_seen((x + position.x as i32, y + position.y as i32));
-            }
             pointer_moved(s);
         }
         // Also sent for a motion that leaves the pointer at the same place
@@ -1994,7 +2007,14 @@ fn on_event(s: &Rc<Shared>, e: WindowEvent) {
                 pointer_left(s);
             }
         }
-        WindowEvent::MouseInput { state, button, .. } => match (button, state) {
+        // Hidden or shown again by way of the Dock, another Space, or the
+        // app as a whole: animations stop and go with it.
+        #[cfg(target_os = "macos")]
+        WindowEvent::Occluded(_) => set_active(s, is_active(s)),
+        WindowEvent::MouseInput { state, button, .. } => match (
+            native::button(button, state == ElementState::Pressed),
+            state,
+        ) {
             (WinitButton::Left, ElementState::Pressed) => left_down(s),
             (WinitButton::Left, ElementState::Released) => left_up(s),
             (WinitButton::Right, ElementState::Pressed) => {
@@ -2175,7 +2195,12 @@ fn key(s: &Rc<Shared>, e: &KeyEvent) {
         alt: m.alt,
         repeat: e.repeat,
     };
+    let field = (s.state.try_borrow()).is_ok_and(|st| st.ui.focused_field().is_some());
+    let (k, then) = native::keys(k, field);
     key_pressed(s, k, e.text.as_deref());
+    if let Some(k) = then {
+        key_pressed(s, k, None);
+    }
 }
 
 /// A key went down, which types `text`.
@@ -2202,8 +2227,9 @@ fn key_pressed(s: &Rc<Shared>, k: Key, text: Option<&str>) {
     }
     // Like WM_CHAR: after the key, to what had the focus when it went
     // down (Space on a button that opens a field types no space there).
-    // Text with Ctrl or Alt is a shortcut (AltGr is neither of them).
-    if let Some(t) = text.filter(|_| !m.ctrl && !m.alt) {
+    // Text with Ctrl or Alt is a shortcut (AltGr is neither of them, nor
+    // is a Mac's Option key).
+    if let Some(t) = text.filter(|_| native::types_text(m)) {
         if before.is_some() && before == field(s) && t.chars().any(|c| !c.is_control()) {
             dispatch(s, |ui, _| {
                 ui.text_input(t);
@@ -2450,7 +2476,7 @@ mod tooltip {
             native::place(&t.win, (tb.x, tb.y), resized);
             if !t.visible {
                 t.visible = true;
-                t.win.set_visible(true);
+                native::set_visible(&t.win, true, false);
             }
         });
     }
@@ -2461,7 +2487,7 @@ mod tooltip {
                 if t.visible && t.owner == owner {
                     t.visible = false;
                     t.shown.hidden();
-                    t.win.set_visible(false);
+                    native::set_visible(&t.win, false, false);
                 }
             }
         });

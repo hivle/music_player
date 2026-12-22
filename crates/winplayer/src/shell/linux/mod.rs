@@ -74,7 +74,6 @@ use std::time::Duration;
 
 use wp_audio::engine::PlayState;
 
-use crate::app::Command;
 use conn::{lock, CallResult, Conn, DBUS, PROPERTIES};
 use wire::{Kind, Msg, Value};
 
@@ -88,44 +87,11 @@ mod tray;
 pub mod wire;
 
 pub use icon::IconImage;
-pub use mpris::{NowPlaying, TrackMeta};
-pub use portal::{safe_file_name, ColorScheme, DialogKind, DialogRequest, DialogResult, Filter};
 
-/// Something the desktop asked for or told us. Delivered to the callback
-/// of [`Desktop::start`] on a worker thread.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Event {
-    /// A tray click ([`Command::ShowWindow`]), a tray menu item, one wheel
-    /// notch over the tray icon ([`Command::VolumeUp`] /
-    /// [`Command::VolumeDown`]), a media key or MPRIS method, or a click on
-    /// the notification ([`Command::ShowWindow`]).
-    Command(Command),
-    /// MPRIS: seek to this position (seconds, inside the track).
-    SeekTo(f64),
-    /// MPRIS: set the volume (0 … 1).
-    SetVolume(f32),
-    /// MPRIS `OpenUri`: play these files (absolute paths).
-    Open(Vec<String>),
-    /// [`Desktop::has_tray`] changed to this.
-    TrayChanged(bool),
-    /// The tray host has no menu support of its own and wants the tray
-    /// menu shown at this screen position.
-    TrayMenu {
-        /// Screen x.
-        x: i32,
-        /// Screen y.
-        y: i32,
-    },
-    /// The system's dark / light preference is now this.
-    ColorScheme(ColorScheme),
-    /// The dialog started with [`Desktop::show_dialog`]`(token, ..)` ended.
-    Dialog {
-        /// The caller's token.
-        token: u32,
-        /// What the user chose.
-        result: DialogResult,
-    },
-}
+pub use super::desktop::{
+    file_uri, path_from_uri, safe_file_name, ColorScheme, DialogKind, DialogRequest, DialogResult,
+    Event, Filter, NowPlaying, TrackMeta,
+};
 
 /// What [`Desktop::start`] sets up.
 #[derive(Debug, Clone)]
@@ -213,48 +179,6 @@ impl Fail {
     fn read_only() -> Fail {
         Fail("org.freedesktop.DBus.Error.PropertyReadOnly")
     }
-}
-
-/// `file://` URI of an absolute path.
-pub fn file_uri(path: &str) -> String {
-    let mut s = String::with_capacity(path.len() + 8);
-    s.push_str("file://");
-    for &b in path.as_bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
-            s.push(b as char);
-        } else {
-            s.push_str(&format!("%{b:02X}"));
-        }
-    }
-    s
-}
-
-/// The absolute path a local `file://` URI names. `None` for other
-/// schemes, other hosts, bad escapes and paths that are not UTF-8.
-pub fn path_from_uri(uri: &str) -> Option<String> {
-    let rest = uri
-        .get(..7)
-        .filter(|p| p.eq_ignore_ascii_case("file://"))
-        .map(|_| &uri[7..])?;
-    let slash = rest.find('/')?;
-    let (host, path) = rest.split_at(slash);
-    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
-        return None;
-    }
-    let b = path.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' {
-            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok().filter(|&c| c != 0)?);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 const INTROSPECTABLE: &str = "org.freedesktop.DBus.Introspectable";
@@ -668,7 +592,7 @@ impl Desktop {
 
     /// Shows a notification: `title` in bold over `text`, silently
     /// replacing the previous one. Clicking it sends
-    /// [`Command::ShowWindow`]. Dropped when there is no notification
+    /// [`Command::ShowWindow`](crate::app::Command::ShowWindow). Dropped when there is no notification
     /// service. (When to notify is the controller's business:
     /// `app::notices`.)
     pub fn notify(&self, title: &str, text: &str) {
@@ -752,8 +676,14 @@ impl Drop for Desktop {
 static SCRIPT_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
+fn script_lock() -> std::sync::MutexGuard<'static, ()> {
+    SCRIPT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Command;
 
     #[test]
     fn file_uris() {

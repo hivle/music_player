@@ -44,7 +44,9 @@
 //!   `resume` or `play` tries again, so playback comes back once the device
 //!   does. On macOS a stream that CoreAudio moved to a new default device
 //!   is reported with [`DeviceEvents::default_device_changed`], so the
-//!   engine reopens at the new device's rate.
+//!   engine reopens at the new device's rate. Without a stream nothing
+//!   says so: `start` looks whether the default device is still the one
+//!   that was opened, starts on the new one if not, and reports the change.
 
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -321,9 +323,21 @@ impl Output for CpalOutput {
         if self.stream.is_some() {
             return fail(renderer, "the audio stream is already running".to_owned());
         }
-        let Some(dev) = self.dev.as_ref() else {
+        let Some(dev) = self.dev.as_mut() else {
             return fail(renderer, "the audio device is not open".to_owned());
         };
+        // Since `open` the user may have picked another device, or
+        // unplugged this one. CoreAudio converts from the old rate until
+        // the engine has reopened.
+        #[cfg(target_os = "macos")]
+        let moved = match cpal::default_host().default_output_device() {
+            Some(d) if d != dev.device => {
+                dev.device = d;
+                true
+            }
+            _ => false,
+        };
+        let dev = &*dev;
         let shared = Arc::new(Shared {
             slot: Mutex::new(Some(renderer)),
             events: dev.events.clone(),
@@ -358,6 +372,10 @@ impl Output for CpalOutput {
                 let queue = Duration::from_secs_f64(
                     2.0 * f64::from(period) / f64::from(dev.config.sample_rate.max(1)),
                 );
+                #[cfg(target_os = "macos")]
+                if moved {
+                    dev.events.default_device_changed();
+                }
                 self.stream = Some(Running {
                     stream,
                     shared,
