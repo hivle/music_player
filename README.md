@@ -36,10 +36,7 @@ Mini mode:
 
 ## Download
 
-Get `WinPlayer.exe` from the [Releases page](../../releases). It is a single file with nothing to install.
-
-- **Rust preview (the look in the screenshots):** the newest release named "WinPlayer (Rust preview)".
-- **Classic C++ build (older dark look):** the release marked "Latest".
+Get `WinPlayer.exe` from the newest release on the [Releases page](../../releases) (its tag starts with `rust-build-`). It is a single file with nothing to install. Releases tagged `build-1` to `build-7` are the old C++ version, which is no longer developed; playlists, history and settings carry over from it.
 
 Windows may show a "Windows protected your PC" warning because the file is not signed; choose **More info**, then **Run anyway**.
 
@@ -59,36 +56,19 @@ Closing the window can leave the music playing; the Dock icon or the note in the
 
 ## Build from source
 
-Cross-compile on Linux with MinGW-w64:
-
-```bash
-sudo apt install g++-mingw-w64-x86-64-posix cmake curl
-winplayer/scripts/build-mingw.sh        # creates winplayer/build-win/WinPlayer.exe
-```
-
-Run the unit tests for the portable core on Linux:
-
-```bash
-sudo apt install g++ cmake libtag1-dev pkg-config
-winplayer/scripts/test-linux.sh
-```
-
-The design and code layout are described in [winplayer/DESIGN.md](winplayer/DESIGN.md).
-
-## Rust version (preview)
-
-A rewrite in Rust with a 2010-style look (light and dark) lives in `crates/`. It reads the same data folder as the C++ app. It has been tested under Wine only, not yet on real Windows.
+WinPlayer is written in Rust, in `crates/`. The Windows exe is cross-compiled on Linux with MinGW-w64:
 
 ```bash
 sudo apt install gcc-mingw-w64-x86-64 && rustup target add x86_64-pc-windows-gnu
 scripts/build-win.sh        # creates target/x86_64-pc-windows-gnu/release/WinPlayer.exe
+scripts/build-linux.sh      # the Linux package (needs libasound2-dev)
+scripts/build-macos.sh      # the Mac app (on a Mac)
 scripts/test.sh             # format check, lints and unit tests
 scripts/e2e-wine.sh         # launches the real exe under Wine and checks the saved data
-scripts/build-linux.sh      # the Linux package (needs libasound2-dev)
 scripts/e2e-linux.sh        # the same end-to-end check for the Linux program
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the layout, [docs/design](docs/design) for the design, and [docs/TODO.md](docs/TODO.md) for planned work.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the layout, [docs/design](docs/design) for the design, and [docs/TODO.md](docs/TODO.md) for planned work. The old C++ version is still in `winplayer/`, for reference only.
 
 ## Third-party code
 
