@@ -71,8 +71,8 @@ mod demo {
         fn spectrum(&self, n: usize, dt: f32, show: &mut dyn FnMut(&[f32], &[f32])) -> bool {
             self.fake.spectrum(n, dt, show)
         }
-        fn spectrum_off(&self) {
-            self.fake.spectrum_off();
+        fn spectrum_off(&self) -> bool {
+            self.fake.spectrum_off()
         }
         fn command(&mut self, cmd: Command) {
             text::debug_log(&format!("command: {cmd:?}"));

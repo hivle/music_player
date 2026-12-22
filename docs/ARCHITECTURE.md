@@ -81,11 +81,13 @@ They cost something only while they are seen to move. The window ticks for
 them while a song plays and until the last cap has fallen, and never while it
 is hidden, minimised or on another desktop; `Handler::animation` tells the
 window that its ticks ended, and the engine stops copying samples
-(`ViewModel::spectrum_off`). The setting is `window.bars`. Without it they are
-on, unless the system asks for less motion: Windows' "Show animations", macOS'
-"Reduce motion", and GNOME's `enable-animations` through the desktop portal,
-which is kept as `desktop.less_motion` for the next start because the answer
-comes after the window.
+(`ViewModel::spectrum_off`; when the window goes inside a command, as on
+closing to the tray, the model is busy and the pump tells it right after). The
+setting is `window.bars`. Without it they are on, unless the system asks for
+less motion: Windows' "Show animations", macOS' "Reduce motion", and GNOME's
+`enable-animations` through the desktop portal, which is kept as
+`desktop.less_motion` for the next start because the answer comes after the
+window.
 
 ## Porting rules
 

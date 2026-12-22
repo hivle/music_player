@@ -48,6 +48,7 @@ impl Runner {
         let scale = ui.scale();
         let count = ui.update_quiet::<W, _>(id, |w| of(w).map(|b| b.count()));
         let Some(count) = count.flatten() else {
+            self.up = false;
             return;
         };
         let mut stale = None;

@@ -1052,11 +1052,11 @@ impl ViewModel for Bridge {
         up.unwrap_or_else(|| !bars.at_rest())
     }
 
-    fn spectrum_off(&self) {
-        self.read(App::end_spectrum);
+    fn spectrum_off(&self) -> bool {
         if let Some(bars) = self.spectrum.borrow_mut().as_mut() {
             bars.reset();
         }
+        self.read_opt(App::end_spectrum).is_some()
     }
 
     fn command(&mut self, cmd: Command) {
@@ -3220,13 +3220,18 @@ mod tests {
             assert_eq!(seen, [n]);
             assert!(measures());
         }
-        f.b.spectrum_off();
+        assert!(f.b.spectrum_off());
         assert!(!measures());
-        // (With the App busy or gone nothing breaks.)
+        // With the App busy nothing breaks, and the screens learn that they
+        // have to ask again.
+        f.b.spectrum(11, 0.033, &mut |_, _| {});
         let busy = f.app.borrow_mut();
         f.b.spectrum(11, 0.033, &mut |_, _| {});
-        f.b.spectrum_off();
+        assert!(!f.b.spectrum_off());
         drop(busy);
+        assert!(measures());
+        assert!(f.b.spectrum_off());
+        assert!(!measures());
     }
 
     #[test]

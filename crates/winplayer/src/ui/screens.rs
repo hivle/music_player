@@ -164,6 +164,9 @@ pub(super) struct Shared {
     /// The model changed for a reason the screens did not cause
     /// ([`Screens::refresh`]) since the last re-read.
     stale: Cell<bool>,
+    /// Nobody sees the jumping bars any more, but the model was too busy to
+    /// hear it ([`Shared::spectrum_off`]).
+    unwatched: Cell<bool>,
     snap: RefCell<Rc<Snap>>,
     covers: RefCell<CoverCache>,
     cover_serial: Cell<u64>,
@@ -192,6 +195,40 @@ pub(super) struct Shared {
 }
 
 impl Shared {
+    fn new(model: Rc<RefCell<dyn ViewModel>>, snap: Rc<Snap>) -> Rc<Shared> {
+        Rc::new_cyclic(|me: &Weak<Shared>| Shared {
+            me: me.clone(),
+            model,
+            queue: RefCell::new(VecDeque::new()),
+            posted: Cell::new(false),
+            busy: Cell::new(false),
+            stale: Cell::new(false),
+            unwatched: Cell::new(false),
+            snap: RefCell::new(snap),
+            covers: RefCell::new(HashMap::new()),
+            cover_serial: Cell::new(0),
+            cover_missed: Cell::new(false),
+            main: RefCell::new(None),
+            mini: RefCell::new(None),
+            popups: RefCell::new(Vec::new()),
+            closed: Cell::new(None),
+            mini_pos: Cell::new(None),
+            watch: {
+                let me = me.clone();
+                Watch::new(move |r| {
+                    if let Some(sh) = me.upgrade() {
+                        sh.front_changed(r);
+                    }
+                })
+            },
+            auto: Cell::new(AutoMini::default()),
+            auto_strip: Cell::new(false),
+            cover: Cell::new(None),
+            messages: RefCell::new(VecDeque::new()),
+            tray: RefCell::new(None),
+        })
+    }
+
     /// Queues an action for the pump.
     pub fn send(&self, d: Do) {
         self.queue.borrow_mut().push_back(d);
@@ -233,13 +270,17 @@ impl Shared {
         show: &mut dyn FnMut(&[f32], &[f32]),
     ) -> Option<bool> {
         let m = self.model.try_borrow().ok()?;
+        self.unwatched.set(false);
         Some(m.spectrum(bands, dt, show))
     }
 
-    /// Nobody sees the bars move any more.
+    /// Nobody sees the bars move any more. A window often goes away inside
+    /// a command (closing to the tray), when the model is busy: the pump
+    /// tells it afterwards.
     pub fn spectrum_off(&self) {
-        if let Ok(m) = self.model.try_borrow() {
-            m.spectrum_off();
+        let told = self.model.try_borrow().is_ok_and(|m| m.spectrum_off());
+        if !self.unwatched.replace(!told) && !told {
+            self.post();
         }
     }
 
@@ -480,6 +521,9 @@ impl Shared {
         if model_changed || self.stale.get() {
             self.reread();
         }
+        if self.unwatched.get() {
+            self.spectrum_off();
+        }
         self.busy.set(false);
         if !self.queue.borrow().is_empty() {
             self.post();
@@ -696,6 +740,8 @@ impl Shared {
                 m.show(true);
             }
             w.destroy();
+            // (The main window asks again if its bars move.)
+            self.spectrum_off();
         }
     }
 
@@ -865,36 +911,7 @@ impl Screens {
         if snap.settings.theme != theme::mode() {
             window::set_theme_mode(snap.settings.theme);
         }
-        let sh = Rc::new_cyclic(|me: &Weak<Shared>| Shared {
-            me: me.clone(),
-            model,
-            queue: RefCell::new(VecDeque::new()),
-            posted: Cell::new(false),
-            busy: Cell::new(false),
-            stale: Cell::new(false),
-            snap: RefCell::new(snap.clone()),
-            covers: RefCell::new(HashMap::new()),
-            cover_serial: Cell::new(0),
-            cover_missed: Cell::new(false),
-            main: RefCell::new(None),
-            mini: RefCell::new(None),
-            popups: RefCell::new(Vec::new()),
-            closed: Cell::new(None),
-            mini_pos: Cell::new(None),
-            watch: {
-                let me = me.clone();
-                Watch::new(move |r| {
-                    if let Some(sh) = me.upgrade() {
-                        sh.front_changed(r);
-                    }
-                })
-            },
-            auto: Cell::new(AutoMini::default()),
-            auto_strip: Cell::new(false),
-            cover: Cell::new(None),
-            messages: RefCell::new(VecDeque::new()),
-            tray: RefCell::new(None),
-        });
+        let sh = Shared::new(model, snap.clone());
         let w = opts.width.unwrap_or(metrics::MIN_W).max(metrics::MIN_W);
         let h = opts
             .height
@@ -1164,6 +1181,7 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fake::FakeModel;
     use super::*;
 
     #[test]
@@ -1173,5 +1191,37 @@ mod tests {
             Do::closing(CloseBy::Program),
             Do::Cmd(Command::Close)
         ));
+    }
+
+    #[test]
+    fn a_window_hidden_by_a_command_still_ends_the_spectrum() {
+        let model = Rc::new(RefCell::new(FakeModel::new()));
+        let snap = Rc::new(Snap::read(&*model.borrow()));
+        let sh = Shared::new(model.clone(), snap);
+        let watched = || model.borrow().watched.get();
+        let step = || sh.spectrum(11, 0.033, &mut |_, _| {});
+        assert!(step().is_some() && watched());
+        sh.spectrum_off();
+        assert!(!watched());
+
+        // Closed to the tray: the window goes while the model carries out
+        // the command.
+        assert!(step().is_some() && watched());
+        let busy = model.borrow_mut();
+        assert!(step().is_none());
+        sh.spectrum_off();
+        drop(busy);
+        assert!(watched());
+        sh.run();
+        assert!(!watched());
+
+        // Back before the pump came round: the bars go on.
+        assert!(step().is_some());
+        let busy = model.borrow_mut();
+        sh.spectrum_off();
+        drop(busy);
+        assert!(step().is_some());
+        sh.run();
+        assert!(watched());
     }
 }

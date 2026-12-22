@@ -6,7 +6,7 @@
 //! Commands change the fake state as the app would (tabs, search, play /
 //! pause, volume, modes, playlists, reorder …); nothing plays.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
@@ -352,6 +352,8 @@ pub struct FakeModel {
     list_cache: RefCell<Option<Rc<ListData>>>,
     list_gen: u64,
     covers: RefCell<HashMap<(CoverId, u32), Rc<CoverImage>>>,
+    /// Somebody looks at the jumping bars (for tests).
+    pub watched: Cell<bool>,
     /// Commands received (for tests and the demo's log).
     pub log: Vec<Command>,
 }
@@ -449,6 +451,7 @@ impl FakeModel {
             list_cache: RefCell::new(None),
             list_gen: 1,
             covers: RefCell::new(HashMap::new()),
+            watched: Cell::new(false),
             log: Vec::new(),
         };
         m.lyrics = Some(Rc::new(m.make_lyrics()));
@@ -903,6 +906,7 @@ impl ViewModel for FakeModel {
     }
 
     fn spectrum(&self, bands: usize, _dt: f32, show: &mut dyn FnMut(&[f32], &[f32])) -> bool {
+        self.watched.set(true);
         let playing = self.player.state == PlayState::Playing && self.playing.is_some();
         // Live, the picture wanders through the bars.
         let shift = match self.started {
@@ -927,7 +931,10 @@ impl ViewModel for FakeModel {
         playing
     }
 
-    fn spectrum_off(&self) {}
+    fn spectrum_off(&self) -> bool {
+        self.watched.set(false);
+        true
+    }
 
     fn command(&mut self, cmd: Command) {
         self.log.push(cmd.clone());

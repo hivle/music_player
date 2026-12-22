@@ -594,8 +594,8 @@ pub trait ViewModel {
     fn spectrum(&self, bands: usize, dt: f32, show: &mut dyn FnMut(&[f32], &[f32])) -> bool;
     /// Nobody sees the bars move any more: the player need not measure
     /// anything until the next [`spectrum`](Self::spectrum), whose bars
-    /// start at rest.
-    fn spectrum_off(&self);
+    /// start at rest. False if the player is busy: ask again.
+    fn spectrum_off(&self) -> bool;
     /// Does what the user asked.
     fn command(&mut self, cmd: Command);
 }
