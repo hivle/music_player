@@ -6,11 +6,11 @@
 //! reach it. Everything native about it lives in this file: the handler
 //! that owns one implements [`InputOwner`], puts
 //! [`native_messages!`](native_messages) in its `Handler` impl, and gets
-//! [`InputEvent`]s. Elsewhere there is no native control: `Input` only
-//! holds its text until the screens there use wp-ui's own text field.
+//! [`InputEvent`]s. Elsewhere it is wp-ui's own text field
+//! (`wp_ui::textfield`), a widget of the window; its events and keys come
+//! through the owner's `event` and `key`, which ask [`event`] and [`key`]
+//! first (on Windows those never have anything to say).
 
-#[cfg(not(windows))]
-use wp_ui::geom::Rect;
 use wp_ui::window::Ui;
 
 /// Which field: they differ in the keys they hand to their window.
@@ -65,7 +65,7 @@ macro_rules! native_messages {
 pub(super) use native_messages;
 
 #[cfg(windows)]
-pub(super) use win::{message, Input};
+pub(super) use win::{event, key, message, Input};
 
 #[cfg(windows)]
 mod win {
@@ -79,7 +79,7 @@ mod win {
     use wp_ui::edit::NativeEdit;
     use wp_ui::geom::Rect;
     use wp_ui::keys::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_TAB};
-    use wp_ui::window::Ui;
+    use wp_ui::window::{Event, Key, Ui};
 
     use super::{InputEvent, InputKind, InputOwner};
 
@@ -121,7 +121,7 @@ mod win {
     impl Input {
         /// Creates the field in `ui`'s window at `rect` (DIPs) holding
         /// `text`.
-        pub fn create(ui: &Ui, kind: InputKind, rect: Rect, text: &str) -> Option<Input> {
+        pub fn create(ui: &mut Ui, kind: InputKind, rect: Rect, text: &str) -> Option<Input> {
             let edit = NativeEdit::create(ui.id().hwnd(), kind.child_id(), rect, ui.dpi(), 12.0)?;
             edit.set_text(text);
             // SAFETY: subclasses our own child EDIT; the procedure only
@@ -138,28 +138,31 @@ mod win {
         }
 
         /// The text.
-        pub fn text(&self) -> String {
+        pub fn text(&self, _ui: &Ui) -> String {
             self.edit.text()
         }
 
         /// Replaces the text.
-        pub fn set_text(&self, t: &str) {
+        pub fn set_text(&self, _ui: &mut Ui, t: &str) {
             self.edit.set_text(t);
         }
 
+        /// (The native control covers the painted placeholder.)
+        pub fn set_placeholder(&self, _ui: &mut Ui, _t: &str) {}
+
         /// Moves it (DIPs; `dpi` as the window's now).
-        pub fn set_rect(&mut self, rect: Rect, dpi: u32) {
+        pub fn set_rect(&mut self, _ui: &mut Ui, rect: Rect, dpi: u32) {
             self.edit.set_rect(rect, dpi);
         }
 
         /// Whether it has the keyboard focus.
-        pub fn has_focus(&self) -> bool {
+        pub fn has_focus(&self, _ui: &Ui) -> bool {
             // SAFETY: plain query.
             unsafe { GetFocus() == self.edit.hwnd() }
         }
 
         /// Gives it the keyboard focus with all its text selected.
-        pub fn focus_select_all(&self) {
+        pub fn focus_select_all(&self, _ui: &mut Ui) {
             // SAFETY: focuses our own child window and selects its text.
             unsafe {
                 let _ = SetFocus(Some(self.edit.hwnd()));
@@ -171,6 +174,19 @@ mod win {
                 );
             }
         }
+
+        /// Takes it off the window (dropping it destroys the control).
+        pub fn close(self, _ui: &mut Ui) {}
+    }
+
+    /// The control's events come through [`message`].
+    pub(in crate::ui) fn event<H: InputOwner>(_h: &mut H, _ui: &mut Ui, _e: &Event) -> bool {
+        false
+    }
+
+    /// The control gets its keys itself.
+    pub(in crate::ui) fn key<H: InputOwner>(_h: &mut H, _ui: &mut Ui, _k: Key) -> bool {
+        false
     }
 
     /// The owner window's raw message hook (see `native_messages!`).
@@ -256,39 +272,137 @@ mod win {
     }
 }
 
-/// No native control here: the field only remembers its text.
 #[cfg(not(windows))]
-pub(super) struct Input {
-    text: std::cell::RefCell<String>,
-}
+pub(super) use portable::{event, key, Input};
 
 #[cfg(not(windows))]
-impl Input {
-    /// Creates the field in `ui`'s window at `rect` (DIPs) holding `text`.
-    pub fn create(_ui: &Ui, _kind: InputKind, _rect: Rect, text: &str) -> Option<Input> {
-        Some(Input {
-            text: std::cell::RefCell::new(text.to_owned()),
-        })
+mod portable {
+    use wp_ui::geom::Rect;
+    use wp_ui::keys::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_TAB};
+    use wp_ui::textfield::{FieldEvent, TextField};
+    use wp_ui::window::{Event, Key, SystemClipboard, Ui, WidgetId};
+
+    use super::{InputEvent, InputKind, InputOwner};
+
+    /// The own-drawn text field: a widget of the window, drawn over the
+    /// skinned field with the same frame. Widgets are never removed, so a
+    /// closed one is hidden and used again.
+    pub(in crate::ui) struct Input {
+        id: WidgetId,
+        kind: InputKind,
     }
 
-    /// The text.
-    pub fn text(&self) -> String {
-        self.text.borrow().clone()
+    /// The whole field around the text area `r` (what `SearchBox::edit_rect`
+    /// and the name prompt take off it for the native control).
+    fn frame(kind: InputKind, r: Rect) -> Rect {
+        let left = match kind {
+            InputKind::Search => 26.0, // with the magnifier
+            InputKind::Prompt => 6.0,
+        };
+        Rect::new(r.l - left, r.t - 3.0, r.r + 6.0, r.b + 3.0)
     }
 
-    /// Replaces the text.
-    pub fn set_text(&self, t: &str) {
-        t.clone_into(&mut self.text.borrow_mut());
+    impl Input {
+        /// Creates the field in `ui`'s window at `rect` (DIPs) holding
+        /// `text`.
+        pub fn create(ui: &mut Ui, kind: InputKind, rect: Rect, text: &str) -> Option<Input> {
+            let id = ui.find::<TextField>().unwrap_or_else(|| {
+                let mut f = match kind {
+                    InputKind::Search => TextField::search(Rect::default(), ""),
+                    InputKind::Prompt => TextField::new(Rect::default()),
+                };
+                f.set_clipboard(Box::new(SystemClipboard));
+                ui.add(f)
+            });
+            ui.set_rect(id, frame(kind, rect));
+            ui.set_visible(id, true);
+            ui.update::<TextField, _>(id, |f| f.set_text(text));
+            Some(Input { id, kind })
+        }
+
+        /// The text.
+        pub fn text(&self, ui: &Ui) -> String {
+            ui.get::<TextField>(self.id)
+                .map(|f| f.text().to_owned())
+                .unwrap_or_default()
+        }
+
+        /// Replaces the text.
+        pub fn set_text(&self, ui: &mut Ui, t: &str) {
+            ui.update::<TextField, _>(self.id, |f| f.set_text(t));
+        }
+
+        /// What it shows while it is empty.
+        pub fn set_placeholder(&self, ui: &mut Ui, t: &str) {
+            let same = (ui.get::<TextField>(self.id)).is_some_and(|f| f.placeholder() == t);
+            if !same {
+                ui.update::<TextField, _>(self.id, |f| f.set_placeholder(t));
+            }
+        }
+
+        /// Moves it (DIPs; `dpi` as the window's now).
+        pub fn set_rect(&mut self, ui: &mut Ui, rect: Rect, _dpi: u32) {
+            let r = frame(self.kind, rect);
+            if ui.rect(self.id) != Some(r) {
+                ui.set_rect(self.id, r);
+            }
+        }
+
+        /// Whether it has the keyboard focus.
+        pub fn has_focus(&self, ui: &Ui) -> bool {
+            ui.get::<TextField>(self.id).is_some_and(|f| f.base.focused)
+        }
+
+        /// Gives it the keyboard focus with all its text selected.
+        pub fn focus_select_all(&self, ui: &mut Ui) {
+            ui.set_focus(Some(self.id));
+            ui.update::<TextField, _>(self.id, TextField::select_all);
+        }
+
+        /// Takes it off the window.
+        pub fn close(self, ui: &mut Ui) {
+            if self.has_focus(ui) {
+                ui.set_focus(None);
+            }
+            ui.set_visible(self.id, false);
+        }
     }
 
-    /// Moves it (DIPs; `dpi` as the window's now).
-    pub fn set_rect(&mut self, _rect: Rect, _dpi: u32) {}
-
-    /// Whether it has the keyboard focus.
-    pub fn has_focus(&self) -> bool {
-        false
+    /// First thing in the owner's `Handler::event`: true if `e` came from
+    /// its input (and was turned into an [`InputEvent`]).
+    pub(in crate::ui) fn event<H: InputOwner>(h: &mut H, ui: &mut Ui, e: &Event) -> bool {
+        if ui.get::<TextField>(e.id).is_none() {
+            return false;
+        }
+        let (slot, kind) = h.input();
+        // (The last words of a field that is closed: dropped.)
+        if slot.is_none() {
+            return true;
+        }
+        let search = kind == InputKind::Search;
+        let e = match FieldEvent::from_kind(e.kind) {
+            Some(FieldEvent::Submit) => InputEvent::Key(VK_RETURN),
+            Some(FieldEvent::Cancel) => InputEvent::Key(VK_ESCAPE),
+            Some(FieldEvent::Changed) if search => InputEvent::Changed,
+            Some(FieldEvent::Blur) if search => InputEvent::FocusLost,
+            _ => return true,
+        };
+        h.input_event(ui, e);
+        true
     }
 
-    /// Gives it the keyboard focus with all its text selected.
-    pub fn focus_select_all(&self) {}
+    /// In the owner's `Handler::key`: true if the key was pressed in the
+    /// focused input. Down and Tab leave the search box; a key the field
+    /// has no use for does nothing, as in the native control (Up is not
+    /// the volume there). Shortcuts with Ctrl or Alt stay the window's.
+    pub(in crate::ui) fn key<H: InputOwner>(h: &mut H, ui: &mut Ui, k: Key) -> bool {
+        let (slot, kind) = h.input();
+        if k.ctrl || k.alt || !slot.as_ref().is_some_and(|i| i.has_focus(ui)) {
+            return false;
+        }
+        if kind == InputKind::Search && (k.vk == VK_DOWN || k.vk == VK_TAB) {
+            h.input_event(ui, InputEvent::Key(k.vk));
+        }
+        true
+    }
 }

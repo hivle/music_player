@@ -43,6 +43,8 @@ use wp_ui::window::{
     WinId,
 };
 
+use crate::shell::front;
+
 use super::draw::{self, Frame};
 use super::input::{self, Input, InputEvent, InputKind, InputOwner};
 use super::list::{List, ListOut};
@@ -395,14 +397,26 @@ fn caption_items() -> Vec<CapItem> {
     };
     // The pin is first: at the outer end it leaves the others where the
     // design has them.
-    vec![
+    let mut items = vec![
         item(CapKind::Pin, 26.0, pin_tooltip(false).into()),
         item(CapKind::Skin, 26.0, theme::skin_tooltip()),
         item(CapKind::Settings, 34.0, tr("Settings", "设置").into()),
         item(CapKind::Mini, 26.0, tr("Mini mode", "迷你模式").into()),
         item(CapKind::Minimize, 26.0, tr("Minimise", "最小化").into()),
         item(CapKind::Close, 38.0, tr("Close", "关闭").into()),
-    ]
+    ];
+    if !front::on_top_support().0 {
+        items.remove(0); // (a tiling window manager)
+    }
+    items
+}
+
+/// What button `i` of the caption group is.
+fn caption_kind(ui: &Ui, id: WidgetId, i: u32) -> CapKind {
+    let it = ui
+        .get::<CaptionBar>(id)
+        .and_then(|cb| cb.items.get(i as usize));
+    it.map_or(CapKind::Close, |it| it.kind)
 }
 
 fn pin_tooltip(on: bool) -> &'static str {
@@ -722,7 +736,7 @@ impl MainWin {
         }
         if let Some(id) = ids.caption {
             // Close keeps playing in the tray when that option is on.
-            let tip = if s.settings.close_to_tray {
+            let tip = if s.settings.close_to_tray && (cfg!(windows) || s.settings.tray) {
                 tr(
                     "Close to the tray (keeps playing)",
                     "关闭到托盘（继续播放）",
@@ -743,7 +757,10 @@ impl MainWin {
                 } else {
                     CapKind::Pin
                 };
-                if let Some(it) = cb.items.first_mut().filter(|it| it.kind != kind) {
+                let pin = |it: &&mut CapItem| {
+                    it.kind != kind && matches!(it.kind, CapKind::Pin | CapKind::Pinned)
+                };
+                if let Some(it) = cb.items.first_mut().filter(pin) {
                     it.kind = kind;
                     it.tooltip = pin_tooltip(pinned).into();
                 }
@@ -918,12 +935,12 @@ impl MainWin {
                 }
             });
             if !toolbar {
-                self.edit = None;
-                ui.update::<SearchBox, _>(id, |sb| sb.focused_edit = false);
+                self.drop_edit(ui);
             } else if let Some(ed) = &self.edit {
                 // `place` below moves it with the search box.
-                if ed.text() != v.search && !ed.has_focus() {
-                    ed.set_text(&v.search);
+                ed.set_placeholder(ui, &search_placeholder(s));
+                if ed.text(ui) != v.search && !ed.has_focus(ui) {
+                    ed.set_text(ui, &v.search);
                 }
             }
         }
@@ -1078,7 +1095,8 @@ impl MainWin {
             if let Some(ed) = &mut self.edit {
                 let r = ui.get::<SearchBox>(id).map(|s| s.edit_rect());
                 if let Some(r) = r {
-                    ed.set_rect(r, ui.dpi());
+                    let dpi = ui.dpi();
+                    ed.set_rect(ui, r, dpi);
                 }
             }
         }
@@ -1277,7 +1295,8 @@ impl MainWin {
         let ids = self.ids;
         if let Some(id) = ids.caption {
             ui.update::<CaptionBar, _>(id, |cb| {
-                cb.latched = (open == Some(Kind::Settings)).then_some(2);
+                let settings = cb.items.iter().position(|i| i.kind == CapKind::Settings);
+                cb.latched = settings.filter(|_| open == Some(Kind::Settings));
             });
         }
         if let Some(id) = ids.picker {
@@ -1309,16 +1328,22 @@ impl MainWin {
                 .get::<SearchBox>(sid)
                 .map(|s| s.edit_rect())
                 .unwrap_or_default();
-            self.edit = Input::create(ui, InputKind::Search, r, &self.snap().view.search);
+            let s = self.snap();
+            self.edit = Input::create(ui, InputKind::Search, r, &s.view.search);
+            if let Some(ed) = &self.edit {
+                ed.set_placeholder(ui, &search_placeholder(&s));
+            }
             ui.update::<SearchBox, _>(sid, |s| s.focused_edit = true);
         }
         if let Some(ed) = &self.edit {
-            ed.focus_select_all();
+            ed.focus_select_all(ui);
         }
     }
 
     fn drop_edit(&mut self, ui: &mut Ui) {
-        self.edit = None;
+        if let Some(ed) = self.edit.take() {
+            ed.close(ui);
+        }
         if let Some(sid) = self.ids.search {
             ui.update::<SearchBox, _>(sid, |s| s.focused_edit = false);
         }
@@ -1379,6 +1404,7 @@ impl MainWin {
             right_aligned: false,
             above: !below,
             screen: None,
+            centred: false,
         };
         self.sh
             .send(Do::Open(PopupReq::Context { rows, kind }, anchor, 0));
@@ -1553,7 +1579,7 @@ impl InputOwner for MainWin {
             InputEvent::Key(vk) => {
                 if vk == VK_ESCAPE {
                     if let Some(ed) = &self.edit {
-                        ed.set_text("");
+                        ed.set_text(ui, "");
                     }
                     self.sh.cmd(Command::Search(String::new()));
                     self.drop_edit(ui);
@@ -1573,7 +1599,7 @@ impl InputOwner for MainWin {
                 }
             }
             InputEvent::Changed => {
-                let Some(text) = self.edit.as_ref().map(Input::text) else {
+                let Some(text) = self.edit.as_ref().map(|e| e.text(ui)) else {
                     return;
                 };
                 if let Some(id) = self.ids.search {
@@ -1584,7 +1610,7 @@ impl InputOwner for MainWin {
                 }
             }
             InputEvent::FocusLost => {
-                if self.edit.as_ref().is_some_and(|e| e.text().is_empty()) {
+                if self.edit.as_ref().is_some_and(|e| e.text(ui).is_empty()) {
                     ui.set_timer(TIMER_EDIT, 1);
                 }
             }
@@ -1691,20 +1717,25 @@ impl Handler for MainWin {
     }
 
     fn event(&mut self, ui: &mut Ui, e: Event) {
+        if input::event(self, ui, &e) {
+            return;
+        }
         let ids = self.ids;
         let s = self.snap();
         let is = |w: Option<WidgetId>| w == Some(e.id);
         match e.kind {
-            EventKind::Custom(i) if is(ids.caption) => match i {
-                0 => self.sh.cmd(Command::SetOnTop(!s.settings.on_top)),
-                1 => self.sh.send(Do::FlipTheme),
-                2 => self.toggle_popup(
+            EventKind::Custom(i) if is(ids.caption) => match caption_kind(ui, e.id, i) {
+                CapKind::Pin | CapKind::Pinned => {
+                    self.sh.cmd(Command::SetOnTop(!s.settings.on_top))
+                }
+                CapKind::Skin => self.sh.send(Do::FlipTheme),
+                CapKind::Settings => self.toggle_popup(
                     Kind::Settings,
                     PopupReq::Settings,
                     Anchor::settings(self.w - 9.0),
                 ),
-                3 => self.sh.cmd(Command::SetMini(true)),
-                4 => {
+                CapKind::Mini => self.sh.cmd(Command::SetMini(true)),
+                CapKind::Minimize => {
                     ui.minimize();
                     self.sh.cmd(Command::Minimized);
                 }
@@ -1847,7 +1878,11 @@ impl Handler for MainWin {
 
     fn theme_changed(&mut self, ui: &mut Ui) {
         if let Some(id) = self.ids.caption {
-            ui.update::<CaptionBar, _>(id, |cb| cb.items[1].tooltip = theme::skin_tooltip());
+            ui.update::<CaptionBar, _>(id, |cb| {
+                if let Some(it) = cb.items.iter_mut().find(|i| i.kind == CapKind::Skin) {
+                    it.tooltip = theme::skin_tooltip();
+                }
+            });
         }
     }
 
@@ -1865,6 +1900,9 @@ impl Handler for MainWin {
                 self.sh.close_popups(0, false);
                 return true;
             }
+        }
+        if input::key(self, ui, k) {
+            return true;
         }
         let s = self.snap();
         let v = &s.view;
@@ -1904,7 +1942,7 @@ impl Handler for MainWin {
             } else if !v.search.is_empty() {
                 self.sh.cmd(Command::Search(String::new()));
                 if let Some(ed) = &self.edit {
-                    ed.set_text("");
+                    ed.set_text(ui, "");
                 }
             } else if v.album.is_some() {
                 self.sh.cmd(Command::CloseAlbum);
@@ -1920,7 +1958,7 @@ impl Handler for MainWin {
     fn timer(&mut self, ui: &mut Ui, id: usize) {
         if id == TIMER_EDIT {
             ui.kill_timer(id);
-            if self.edit.as_ref().is_some_and(|e| e.text().is_empty()) {
+            if self.edit.as_ref().is_some_and(|e| e.text(ui).is_empty()) {
                 self.drop_edit(ui);
             }
         }

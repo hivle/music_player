@@ -83,7 +83,54 @@ pub(super) enum Do {
     FlipTheme,
     /// The title bar's × of this window: asks the first time, else closes.
     CloseButton(Owner),
+    /// The answer to the message on screen: hand it over, close it.
+    Answer(bool),
+    /// Show the next message, if none is on screen.
+    NextMessage,
+    /// The tray icon's menu was used.
+    Tray(TrayAct),
 }
+
+/// What a [`Message`] looks like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageKind {
+    /// Yes / No; No is the default button.
+    Question,
+    /// Information with an OK button.
+    Info,
+    /// A problem, with an OK button.
+    Warning,
+}
+
+/// A question or message for the user ([`Screens::message`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    /// How to show it.
+    pub kind: MessageKind,
+    /// The text; may have several lines.
+    pub text: String,
+}
+
+/// An entry of the tray icon's menu ([`Screens::tray_menu`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayAct {
+    /// Play / Pause.
+    PlayPause,
+    /// Previous.
+    Prev,
+    /// Next.
+    Next,
+    /// Show WinPlayer.
+    Show,
+    /// Exit.
+    Exit,
+}
+
+/// Told the answer to a message (`true` = Yes).
+type Answer = Box<dyn FnOnce(bool)>;
+
+/// Carries out an entry of the tray menu.
+type TrayHandler = Box<dyn FnOnce(TrayAct)>;
 
 /// Which window a popup hangs from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +173,10 @@ pub(super) struct Shared {
     auto_strip: Cell<bool>,
     /// The full-screen window in front, and how it covers the screen.
     cover: Cell<Option<(WinId, Cover)>>,
+    /// Messages to show, one after another; the first may be on screen.
+    messages: RefCell<VecDeque<(Message, Answer)>>,
+    /// Who carries out the tray menu's entries.
+    tray: RefCell<Option<TrayHandler>>,
 }
 
 impl Shared {
@@ -218,10 +269,48 @@ impl Shared {
                 self.closed.set(Some((r.kind(), Instant::now())));
             }
         }
-        for (_, w) in closing.into_iter().rev() {
+        let mut unanswered = None;
+        for (r, w) in closing.into_iter().rev() {
+            if matches!(r, PopupReq::Message(_)) {
+                // Closed for another popup or with the windows: "no".
+                unanswered = self.messages.borrow_mut().pop_front();
+            }
             w.destroy();
         }
+        if let Some((_, answer)) = unanswered {
+            window::defer(move || answer(false));
+            self.send(Do::NextMessage);
+        }
         self.sync_openers();
+    }
+
+    /// A question or message waits for its answer.
+    fn message_open(&self) -> bool {
+        let p = self.popups.borrow();
+        p.iter()
+            .any(|(r, w)| matches!(r, PopupReq::Message(_)) && w.alive())
+    }
+
+    /// Shows the first message, if it is not on screen yet.
+    fn next_message(self: &Rc<Self>) {
+        if self.message_open() {
+            return;
+        }
+        let next = self.messages.borrow().front().map(|(m, _)| m.clone());
+        let Some(m) = next else { return };
+        let owner = if self.owner_id(Owner::Mini).is_some() {
+            Owner::Mini
+        } else {
+            Owner::Main
+        };
+        self.open(PopupReq::Message(m), Anchor::message(owner), 0);
+        if !self.message_open() {
+            // No window to show it over: "no".
+            let dropped = self.messages.borrow_mut().pop_front();
+            if let Some((_, answer)) = dropped {
+                answer(false);
+            }
+        }
     }
 
     /// Whether `kind` was just closed by the click now being handled.
@@ -247,10 +336,25 @@ impl Shared {
 
     /// Pressed looks of the openers (settings ▾, picker ▾, NEXT).
     fn sync_openers(&self) {
+        self.tell_openers(true);
+    }
+
+    fn tell_openers(&self, again: bool) {
         let open = self.popup_open();
         let main = self.main.borrow().clone();
-        if let Some(m) = main {
-            m.with::<MainWin, _>(|h, ui| h.set_openers(ui, open));
+        let Some(m) = main.filter(Window::alive) else {
+            return;
+        };
+        let told = m.with::<MainWin, _>(|h, ui| h.set_openers(ui, open));
+        if told.is_none() && again {
+            // The main window is busy: the popup was closed by a click in
+            // it. Nothing else would come by to release the button.
+            let me = self.me.clone();
+            window::defer(move || {
+                if let Some(sh) = me.upgrade() {
+                    sh.tell_openers(false);
+                }
+            });
         }
     }
 
@@ -322,6 +426,26 @@ impl Shared {
                     }
                 }
                 Do::Close(level) => self.close_popups(level, false),
+                Do::Answer(yes) => {
+                    let done = self.messages.borrow_mut().pop_front();
+                    // (Taken off first: closing it is not another answer.)
+                    let open = std::mem::take(&mut *self.popups.borrow_mut());
+                    for (_, w) in open.into_iter().rev() {
+                        w.destroy();
+                    }
+                    self.sync_openers();
+                    if let Some((_, answer)) = done {
+                        answer(yes);
+                    }
+                    self.next_message();
+                }
+                Do::NextMessage => self.next_message(),
+                Do::Tray(act) => {
+                    let f = self.tray.borrow_mut().take();
+                    if let Some(f) = f {
+                        f(act);
+                    }
+                }
                 Do::Open(req, anchor, level) => {
                     if model_changed {
                         self.reread();
@@ -419,7 +543,15 @@ impl Shared {
         // inside the work area of its monitor.
         let scale = owner.scale();
         let (wpx, hpx) = ((w * scale).round() as i32, (h * scale).round() as i32);
+        let (ow, oh) = owner.rect().map_or((0, 0), |r| (r.width(), r.height()));
         let (mut x, mut y) = match anchor.screen {
+            None if anchor.centred => {
+                // Over the window, a little above its middle; under the
+                // strip, which is lower than a message.
+                let y = if hpx < oh { (oh - hpx) / 3 } else { oh + 4 };
+                let (x0, y0) = owner.client_to_screen(0.0, 0.0);
+                (x0 + (ow - wpx) / 2, y0 + y)
+            }
             Some(p) => p,
             None => owner.client_to_screen(anchor.x, anchor.y),
         };
@@ -596,7 +728,7 @@ impl Shared {
             id: main.id(),
             on_screen: main.visible() && !main.is_minimized(),
             // A modal dialog runs inside a command, or disables its owner.
-            enabled: !self.busy.get() && front::is_enabled(main.id()),
+            enabled: !self.busy.get() && !self.message_open() && front::is_enabled(main.id()),
             moving: front::is_moving(),
         };
         let mut auto = self.auto.get();
@@ -700,6 +832,8 @@ impl Screens {
             auto: Cell::new(AutoMini::default()),
             auto_strip: Cell::new(false),
             cover: Cell::new(None),
+            messages: RefCell::new(VecDeque::new()),
+            tray: RefCell::new(None),
         });
         let w = opts.width.unwrap_or(metrics::MIN_W).max(metrics::MIN_W);
         let h = opts
@@ -730,6 +864,28 @@ impl Screens {
     pub fn refresh(&self) {
         self.sh.stale.set(true);
         self.sh.post();
+    }
+
+    /// Shows a question or message in the app's own style over the window
+    /// the user sees (after those that wait already), for hosts without
+    /// message boxes. `answer` is called once from the event loop: `true`
+    /// for Yes; a message that is closed any other way answers `false`.
+    pub fn message(&self, m: Message, answer: impl FnOnce(bool) + 'static) {
+        let mut q = self.sh.messages.borrow_mut();
+        q.push_back((m, Box::new(answer)));
+        drop(q);
+        self.sh.send(Do::NextMessage);
+    }
+
+    /// Shows the tray icon's menu at this screen point (px), for desktops
+    /// that show the icon but no menus. `f` gets the entry the user chose.
+    pub fn tray_menu(&self, x: i32, y: i32, f: impl FnOnce(TrayAct) + 'static) {
+        *self.sh.tray.borrow_mut() = Some(Box::new(f));
+        let anchor = Anchor {
+            screen: Some((x, y)),
+            ..Anchor::at(Owner::Main, 0.0, 0.0)
+        };
+        self.sh.send(Do::Open(PopupReq::Tray, anchor, 0));
     }
 
     /// The main window (tray, media keys, dialogs' owner); `None` once

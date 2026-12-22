@@ -347,6 +347,8 @@ pub struct SettingsState {
     pub folders: Vec<String>,
     /// A library scan is running (Rescan is disabled).
     pub scanning: bool,
+    /// There is a tray icon now (a Linux desktop may have no tray).
+    pub tray: bool,
     /// Close button minimises to the tray.
     pub close_to_tray: bool,
     /// The user never said what the close button does, and there is a tray

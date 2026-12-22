@@ -11,9 +11,10 @@
 //! `SetWinEventHook` on `EVENT_SYSTEM_FOREGROUND` — out of context, so no
 //! DLL enters another process — plus `EVENT_OBJECT_LOCATIONCHANGE` of the
 //! foreground window's own thread (a browser going full screen with F11
-//! stays the foreground window). Nothing polls, and with neither feature in use nothing is
-//! hooked at all. Off Windows [`Watch`] never reports anything: the window
-//! manager keeps full-screen windows above the others there.
+//! stays the foreground window). On Linux it is the window manager's
+//! `_NET_ACTIVE_WINDOW` and that window's `_NET_WM_STATE_FULLSCREEN`, whose
+//! changes the X server announces. Nothing polls, and with neither feature
+//! in use nothing is hooked at all.
 //!
 //! # Exclusive and borderless full screen
 //!
@@ -22,7 +23,7 @@
 //! covers its whole monitor without being an ordinary maximised window.
 //! Windows' "full-screen optimizations" run many games that ask for
 //! exclusive mode as a borderless window, and those are then reported (and
-//! treated) as borderless.
+//! treated) as borderless. X11 has only borderless ones.
 
 use wp_ui::window::{PxRect, WinId};
 
@@ -275,46 +276,190 @@ pub use win::{
 };
 
 #[cfg(not(windows))]
-pub use none::{is_enabled, is_moving, is_topmost, place_below, same_monitor, Watch};
+pub use portable::{
+    dialog_open, is_enabled, is_moving, is_topmost, on_top_support, place_below, same_monitor,
+    Watch,
+};
 
-/// No watch where the window manager already does the right thing.
+/// The watch on wp-ui's window backend, which on X11 hears of the active
+/// window and its full-screen state from the window manager.
 #[cfg(not(windows))]
-mod none {
-    use super::{Report, Want, WinId};
+mod portable {
+    use std::cell::Cell;
+    use std::rc::{Rc, Weak};
 
-    /// Never reports.
-    #[derive(Debug)]
-    pub struct Watch;
+    use wp_ui::window::{self, FrontKind};
+
+    pub use wp_ui::window::{is_topmost, on_top_support, place_below, same_monitor};
+
+    use super::{Cover, Front, Report, Want, WinId};
+
+    struct Inner {
+        report: Box<dyn Fn(Report)>,
+        want: Cell<Want>,
+        /// The window in front at the last look.
+        front: Cell<Option<WinId>>,
+        /// A look is already deferred.
+        due: Cell<bool>,
+        /// The last report was `held`.
+        held: Cell<bool>,
+    }
+
+    /// Watches the window in front for the UI thread (one at a time).
+    pub struct Watch {
+        inner: Rc<Inner>,
+    }
+
+    impl std::fmt::Debug for Watch {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Watch")
+                .field("want", &self.inner.want.get())
+                .finish_non_exhaustive()
+        }
+    }
 
     impl Watch {
-        /// `f` is never called.
-        pub fn new(_f: impl Fn(Report) + 'static) -> Watch {
-            Watch
+        /// A watch that looks at nothing yet ([`Watch::set`]). `f` gets the
+        /// reports from the event loop, outside every window callback.
+        pub fn new(f: impl Fn(Report) + 'static) -> Watch {
+            Watch {
+                inner: Rc::new(Inner {
+                    report: Box::new(f),
+                    want: Cell::default(),
+                    front: Cell::new(None),
+                    due: Cell::new(false),
+                    held: Cell::new(false),
+                }),
+            }
         }
-        /// Nothing to watch.
-        pub fn set(&self, _want: Want) {}
-        /// Nothing to look at.
-        pub fn activation(&self) {}
+
+        /// Starts, changes or stops watching. A change is followed by a
+        /// report of how things are now.
+        pub fn set(&self, want: Want) {
+            let s = &self.inner;
+            let old = s.want.replace(want);
+            if old == want {
+                return;
+            }
+            if want == Want::default() {
+                s.stop();
+                return;
+            }
+            if old == Want::default() {
+                let me = Rc::downgrade(s);
+                window::watch_front(Some(Rc::new(move || {
+                    if let Some(s) = me.upgrade() {
+                        look_soon(&s);
+                    }
+                })));
+            }
+            look_soon(s);
+        }
+
+        /// One of our windows was activated or deactivated: look (without
+        /// a window manager nobody else says so).
+        pub fn activation(&self) {
+            if self.inner.want.get() != Want::default() {
+                look_soon(&self.inner);
+            }
+        }
     }
 
-    /// Unknown here.
-    pub fn is_topmost(_w: WinId) -> bool {
-        false
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            if self.inner.want.replace(Want::default()) != Want::default() {
+                self.inner.stop();
+            }
+        }
     }
-    /// Nothing to do here.
-    pub fn place_below(_w: WinId, _above: WinId) {}
-    /// Unknown here.
-    pub fn same_monitor(_w: WinId, _full_screen: WinId) -> bool {
-        false
+
+    /// Looks from the event loop, once for any number of events until then.
+    fn look_soon(s: &Rc<Inner>) {
+        if !s.due.replace(true) {
+            let me: Weak<Inner> = Rc::downgrade(s);
+            window::defer(move || {
+                if let Some(s) = me.upgrade() {
+                    s.due.set(false);
+                    s.look();
+                }
+            });
+        }
     }
-    /// Unknown here.
+
+    impl Inner {
+        fn stop(&self) {
+            window::watch_front(None);
+            window::watch_release(false);
+            self.front.set(None);
+            self.held.set(false);
+        }
+
+        fn look(&self) {
+            let want = self.want.get();
+            if want == Want::default() {
+                return;
+            }
+            let w = window::front_window();
+            let new = self.front.replace(w.id) != w.id;
+            let front = match (w.kind, w.id) {
+                (FrontKind::Own, Some(id)) => Front::Own(id),
+                (FrontKind::Other, _) => Front::Other,
+                _ => Front::Shell,
+            };
+            // A button held while another window came to the front: its
+            // release is reported too.
+            let held = want.front && front == Front::Other && w.held;
+            let was_held = self.held.replace(held);
+            window::watch_release(held);
+            let dropped_on = if was_held && !held {
+                window::under_pointer().0
+            } else {
+                None
+            };
+            let ours = matches!(front, Front::Own(_));
+            (self.report)(Report {
+                front,
+                window: w.id,
+                from_taskbar: ours && new && window::under_pointer().1,
+                held,
+                dropped_on,
+                // (X11 has no exclusive mode: a full-screen game is an
+                // ordinary window that covers the screen.)
+                cover: if want.cover && w.full_screen {
+                    Cover::Borderless
+                } else {
+                    Cover::None
+                },
+            });
+        }
+    }
+
+    thread_local! {
+        static DIALOG: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// A file dialog of ours is on screen or was closed. It belongs to
+    /// another process, but the user has not left the app.
+    pub fn dialog_open(open: bool) {
+        DIALOG.with(|d| d.set(open));
+    }
+
+    /// Whether the window takes input (no file dialog is open over it).
     pub fn is_enabled(_w: WinId) -> bool {
-        true
+        !DIALOG.with(Cell::get)
     }
-    /// Unknown here.
+
+    /// (The window manager moves windows; they stay active meanwhile.)
     pub fn is_moving() -> bool {
         false
     }
+}
+
+/// Whether "Always on top" and "Stay on top of borderless full screen" can
+/// work here (on Windows they do).
+#[cfg(windows)]
+pub fn on_top_support() -> (bool, bool) {
+    (true, true)
 }
 
 #[cfg(windows)]

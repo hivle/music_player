@@ -1320,6 +1320,11 @@ impl App {
         self.emit(AppEvent::LibraryChanged);
     }
 
+    /// There is a tray icon to close to.
+    pub fn has_tray(&self) -> bool {
+        self.host.has_tray()
+    }
+
     /// What the close button does.
     pub fn close_action(&self) -> CloseAction {
         if self.close_to_tray() && self.host.has_tray() {

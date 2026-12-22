@@ -545,11 +545,16 @@ pub fn flip() -> Mode {
     next
 }
 
-/// Tooltip of the skin button, e.g. "Skin: Light (Follow Windows) · click: Dark".
+/// Tooltip of the skin button, e.g. "Skin: Light (Follow Windows) · click:
+/// Dark" (elsewhere: "Follow the system").
 pub fn skin_tooltip() -> String {
     let v = current().variant;
     let follow = if mode() == Mode::FollowWindows {
-        " (Follow Windows)"
+        if cfg!(windows) {
+            " (Follow Windows)"
+        } else {
+            " (Follow the system)"
+        }
     } else {
         ""
     };
@@ -603,7 +608,15 @@ mod tests {
         set_mode(Mode::FollowWindows);
         set_system(false, None);
         assert_eq!(current().variant, Variant::Light);
-        assert_eq!(skin_tooltip(), "Skin: Light (Follow Windows) · click: Dark");
+        let system = if cfg!(windows) {
+            "Windows"
+        } else {
+            "the system"
+        };
+        assert_eq!(
+            skin_tooltip(),
+            format!("Skin: Light (Follow {system}) · click: Dark")
+        );
         let g = generation();
         assert!(set_system(true, None));
         assert_eq!(current().variant, Variant::Dark);

@@ -23,6 +23,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Mutex;
+use std::thread::JoinHandle;
 
 use harfrust::{Buffer, Feature, ShapeOptions, ShaperFont};
 use skrifa::font::glyph::outline::PathSink;
@@ -148,12 +150,35 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 // Fonts
 // ---------------------------------------------------------------------------
 
+fn scan_fonts() -> fontdb::Database {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    db
+}
+
+/// The scan [`preload`] started.
+static SCAN: Mutex<Option<JoinHandle<fontdb::Database>>> = Mutex::new(None);
+
+/// Starts to look for the installed fonts on a thread of its own: opening
+/// hundreds of files is most of a start, and the app has other things to
+/// do meanwhile. Call it first thing in `main`; the first text that is
+/// measured waits for the rest of it.
+pub fn preload() {
+    let t = std::thread::Builder::new()
+        .name("fonts".into())
+        .spawn(scan_fonts);
+    if let (Ok(t), Ok(mut s)) = (t, SCAN.lock()) {
+        *s = Some(t);
+    }
+}
+
 impl State {
     fn db(&mut self) -> &mut fontdb::Database {
         self.db.get_or_insert_with(|| {
-            let mut db = fontdb::Database::new();
-            db.load_system_fonts();
-            db
+            let started = SCAN.lock().ok().and_then(|mut s| s.take());
+            started
+                .and_then(|t| t.join().ok())
+                .unwrap_or_else(scan_fonts)
         })
     }
 

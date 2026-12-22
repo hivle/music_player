@@ -66,10 +66,11 @@ use wp_ui::window::WinId;
 use super::{
     lock, App, AppEvent, Command, DialogKind, Host, Notice, PlaylistId, Timer, Wake, Waker,
 };
+use crate::bridge::cover_path_of;
 use crate::covers;
 use crate::shell::instance_unix::{self, Instance, Request, Server};
 use crate::shell::linux::{self, Desktop, DialogRequest, DialogResult, NowPlaying, TrackMeta};
-use crate::shell::{signals, unix};
+use crate::shell::{front, signals, unix};
 
 pub use crate::shell::linux::ColorScheme;
 
@@ -624,6 +625,8 @@ impl Inner {
                 if !there && self.hidden_to_tray.get() {
                     self.deliver(Pending::Command(Command::ShowWindow));
                 }
+                // What × does and the option for it depend on the tray.
+                self.dispatch(vec![AppEvent::SettingsChanged]);
             }
             Event::TrayMenu { x, y } => {
                 if !self.ask_ui(UiRequest::TrayMenu { x, y }) {
@@ -637,6 +640,7 @@ impl Inner {
                 let Some((_, job, owner)) = self.dialog.take().filter(|d| d.0 == token) else {
                     return;
                 };
+                front::dialog_open(false);
                 match result {
                     DialogResult::Picked(files) => {
                         self.deliver(Pending::Picked(job, files, owner));
@@ -772,7 +776,7 @@ impl Inner {
         let told = self.read_app(|a| {
             let track = a.now_playing();
             let now = NowPlaying {
-                track: track.map(|t| TrackMeta::from_track(t, self.cover_file(a, &t.path))),
+                track: track.map(|t| TrackMeta::from_track(t, self.cover_file(a, t))),
                 state: a.state(),
                 position: a.position(),
                 volume: a.volume(),
@@ -801,19 +805,22 @@ impl Inner {
         }
     }
 
-    /// The largest thumbnail file of `path`'s cover that exists (the cover
-    /// cache writes them when the UI asks for a cover).
-    fn cover_file(&self, a: &App, path: &str) -> Option<String> {
+    /// The largest thumbnail file of the track's cover that exists (the
+    /// cover cache writes them when the UI asks for a cover, which it does
+    /// for the album's).
+    fn cover_file(&self, a: &App, t: &TrackInfo) -> Option<String> {
+        let path = t.path.as_str();
         let mut known = self.art.borrow_mut();
         if let Some((_, art)) = known.as_ref().filter(|(p, _)| p == path) {
             return art.clone();
         }
-        let art = paths::file_stat(path).and_then(|st| {
+        let source = cover_path_of(a.library(), t);
+        let art = paths::file_stat(&source).and_then(|st| {
             let dir = paths::join(&a.data_dir, "covers");
             covers::BUCKETS
                 .iter()
                 .rev()
-                .map(|&px| paths::join(&dir, &covers::thumb_name(path, st.size, st.mtime, px)))
+                .map(|&px| paths::join(&dir, &covers::thumb_name(&source, st.size, st.mtime, px)))
                 .find(|f| paths::is_file(f))
         });
         *known = Some((path.to_owned(), art.clone()));
@@ -856,6 +863,7 @@ impl Inner {
         self.dialog_serial.set(token);
         if d.show_dialog(token, request) {
             self.dialog.set(Some((token, job, owner)));
+            front::dialog_open(true);
         }
     }
 
@@ -878,6 +886,7 @@ impl Inner {
         let server = self.server.borrow_mut().take();
         drop(server);
         self.dialog.set(None);
+        front::dialog_open(false);
         self.shell_up.set(false);
     }
 }

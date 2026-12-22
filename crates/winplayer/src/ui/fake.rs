@@ -385,6 +385,7 @@ impl FakeModel {
             history,
             lyrics: None,
             settings: SettingsState {
+                tray: true,
                 folders: vec!["C:\\Users\\Demo\\Music".into()],
                 scanning: false,
                 close_to_tray: false,
