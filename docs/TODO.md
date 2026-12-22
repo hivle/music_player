@@ -88,15 +88,10 @@ be able to go on after the window is closed, whether or not there is a tray:
   exits). Exit in the menus, shutdown and task managers never ask.
   On macOS Cmd+W closes the window like the button, and Cmd+Q always quits.
 
-## Windows installer and uninstaller
+## Ideas, only if asked for
 
-In progress. A setup program next to the plain exe (which stays available):
-per user, no administrator rights, Start menu entry, listed under Settings ->
-Apps, "Open with" for music files. The uninstaller asks whether to delete the
-playlists, history and settings too; it never touches music files. It replaces
-the earlier idea of a "Remove WinPlayer..." item in the app.
+- Portable mode: a `WinPlayerData` folder next to the exe is used instead of
+  `%APPDATA%\WinPlayer` when it exists.
+- An option in the app that removes WinPlayer's data folder and exits.
 
-## Portable mode
-
-A `WinPlayerData` folder next to the exe is used instead of
-`%APPDATA%\WinPlayer` when it exists. Existing users' data does not move.
+Decided against: a Windows installer. The app stays a single exe.
