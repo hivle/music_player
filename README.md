@@ -51,6 +51,12 @@ It looks and works like the Windows version. `.wma`, `.opus` and `.ac3` files do
 
 ![WinPlayer on Linux](docs/screenshots/linux.png)
 
+### macOS (preview)
+
+`winplayer-<version>-macos.zip`, for macOS 11 or newer on Apple silicon and Intel. Unpack it and drag WinPlayer into Applications. It is not signed with a paid Apple certificate, so macOS refuses to open it the first time: open **System Settings > Privacy & Security** and click **Open Anyway**.
+
+Closing the window can leave the music playing; the Dock icon or the note in the menu bar brings it back. `.wma`, `.opus` and `.ac3` files do not play. It has been started and tested on GitHub's Mac machines, not yet by a person on their own Mac.
+
 ## Build from source
 
 Cross-compile on Linux with MinGW-w64:

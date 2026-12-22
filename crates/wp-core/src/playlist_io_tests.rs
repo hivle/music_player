@@ -482,6 +482,18 @@ fn cue_edge_cases() {
     assert_eq!(v[0].path, A("q.wav"));
 }
 
+/// The same file, in any case on Windows and macOS.
+#[track_caller]
+fn assert_same_file(found: &str, expected: &str) {
+    if cfg!(target_os = "macos") {
+        // The disk takes no notice of case there: any spelling opens it.
+        let real = |p: &str| std::fs::canonicalize(p).unwrap();
+        assert_eq!(real(found), real(expected));
+    } else {
+        assert!(paths::same_path(found, expected), "{found} vs {expected}");
+    }
+}
+
 #[test]
 fn cue_file_resolution_on_disk() {
     let tmp = TempDir::new("cue_resolve");
@@ -497,15 +509,7 @@ fn cue_file_resolution_on_disk() {
     let cue2 = "FILE \"cdimage.WAV\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n";
     let v = parse_cue(cue2, &J(&d, "b.cue"));
     assert_eq!(v.len(), 1);
-    if cfg!(target_os = "macos") {
-        // The disk takes no notice of case there: any spelling opens it.
-        assert_eq!(
-            std::fs::canonicalize(&v[0].path).unwrap(),
-            std::fs::canonicalize(J(&d, "CDImage.flac")).unwrap()
-        );
-    } else {
-        assert!(paths::same_path(&v[0].path, &J(&d, "CDImage.flac"))); // any case on Windows
-    }
+    assert_same_file(&v[0].path, &J(&d, "CDImage.flac"));
 
     // FILE names something else entirely; the audio is named like the sheet.
     // (The C++ test used "Album.ape"; .ape is not a supported format here.)
@@ -552,7 +556,7 @@ fn cue_file_resolution_on_disk() {
         "FILE \"林雨 - 夜航.flac\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n",
         &J(&d4, "s.cue"),
     );
-    assert!(paths::same_path(&v[0].path, &J(&d4, "林雨 - 夜航.FLAC")));
+    assert_same_file(&v[0].path, &J(&d4, "林雨 - 夜航.FLAC"));
 }
 
 #[test]

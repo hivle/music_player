@@ -13,10 +13,11 @@ Released as a preview. Still open:
 
 ## macOS version
 
-The code is written, joined with the app and compiles; it has not run yet.
-Next: start the "Build WinPlayer (Rust)" workflow by hand on a branch and read
-the artifacts `macos-report` and `macos-unit-tests`. Sound, media keys and the
-menu-bar icon need a person at a real Mac.
+Released as a preview. CI starts and drives it on GitHub's Mac machines
+(`scripts/report-macos.sh`, `scripts/e2e-macos.sh`). Still needs a person at a
+real Mac: sound, media keys and Control Center, notifications, the menu-bar
+icon's menu, the first-open steps, Retina and mixed screens, input methods,
+always on top over a full-screen app.
 
 ## Update reminder
 

@@ -35,6 +35,8 @@ pub use crate::text_style::{Align, TextExtent, TextStyle, VAlign, CJK_FALLBACK};
 use crate::text_style::{CJK_RANGES, UI_FONTS};
 
 const LAYOUT_CAPACITY: usize = 256;
+/// The size most text has, for fonts with an optical size axis.
+const TEXT_SIZE: f32 = 12.0;
 /// Horizontal glyph positions per device pixel.
 const SUBPIXEL: f32 = 4.0;
 /// The glyph images are dropped when they exceed this many bytes.
@@ -224,13 +226,19 @@ impl State {
         let font = Font::new(data, index)?;
         let wght = Tag::new(b"wght");
         let variable = font.axes().get_by_tag(wght).is_some();
+        // Fonts drawn differently for each size (the system font of macOS)
+        // start out as they are for headlines, too tight for our text.
+        let opsz = Tag::new(b"opsz");
+        let sized = font.axes().get_by_tag(opsz).is_some();
         let key = (id, if variable { weight } else { 0 });
         if let Some(f) = self.face_ids.get(&key) {
             return *f;
         }
-        let font = if variable {
+        let font = if variable || sized {
+            // (Axes a font does not have are passed over, and values
+            // beyond an axis's ends are taken as the end.)
             font.instance_builder()
-                .variations([(wght, weight as f32)])
+                .variations([(wght, weight as f32), (opsz, TEXT_SIZE)])
                 .build()
         } else {
             font
@@ -863,11 +871,17 @@ impl State {
                 // The font's own hints where it has them, else the
                 // automatic hinter; either way only vertically, so glyphs
                 // keep their linear widths at every subpixel position.
-                let options = HintOptions::auto_fallback()
-                    .with_target(RasterTarget::Light)
-                    .with_preserve_linear_metrics(true);
-                f.scalers
-                    .push((bits, ScalerFont::hinted(f.font.clone(), ppem, options)));
+                let scaler = if cfg!(target_os = "macos") {
+                    // No text is hinted there, and the hinter closes the
+                    // gap under the dots of the system font's bold "i".
+                    ScalerFont::force_unhinted(f.font.clone(), Some(ppem))
+                } else {
+                    let options = HintOptions::auto_fallback()
+                        .with_target(RasterTarget::Light)
+                        .with_preserve_linear_metrics(true);
+                    ScalerFont::hinted(f.font.clone(), ppem, options)
+                };
+                f.scalers.push((bits, scaler));
                 f.scalers.len() - 1
             }
         };
