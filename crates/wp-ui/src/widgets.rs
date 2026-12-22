@@ -1541,6 +1541,13 @@ const LCD_DIGIT_H: f32 = 15.0;
 const NEXT_ROOM_MAX: f32 = 102.0;
 const LCD_BARS_H: f32 = 20.0;
 const LCD_BARS_ROWS: usize = 7;
+/// Beside the long times of a song of an hour or more, bars are left out
+/// until NEXT's title has this much room, down to so many.
+const NEXT_ROOM_MIN: f32 = 36.0;
+const LCD_BARS_MIN: usize = 5;
+/// In NEXT's box beside its label and title: borders and the gap, and ▾.
+const NEXT_FRAME: f32 = 2.0 + 4.0;
+const NEXT_ARROW: f32 = 4.0 + 8.0;
 
 impl Lcd {
     /// An LCD in `rect` (26 tall).
@@ -1559,9 +1566,10 @@ impl Lcd {
     }
 
     /// Shows this many jumping bars (0 = none, and the LCD is as it was
-    /// without them). Call it again after changing `base.rect` or `total`:
-    /// it puts them in their place, which they keep whether or not
-    /// anything plays.
+    /// without them); fewer in a narrow LCD for a song of an hour or more,
+    /// so that NEXT stays readable. Call it again after changing
+    /// `base.rect` or `total`: it puts them in their place, which they keep
+    /// whether or not anything plays.
     pub fn set_bars(&mut self, n: usize) {
         if n == 0 {
             self.bars = None;
@@ -1573,6 +1581,16 @@ impl Lcd {
         let total = gfx::measure(&self.total, &Self::total_style()).0;
         let least = gfx::measure("/ 0:00", &Self::total_style()).0;
         let right = r.r - 1.0 - LCD_PAD - total.max(least) - LCD_GAP;
+        // Not by the elapsed time as it is now, but by the longest it gets:
+        // the bars stay as they are for all of the song.
+        let longest = self.total.trim_start_matches("/ ");
+        let n = if longest.matches(':').count() > 1 {
+            let (x0, label_w) = Self::next_left(r, longest);
+            let next_w = label_w + NEXT_FRAME + NEXT_ROOM_MIN + NEXT_ARROW + LCD_GAP;
+            bars::fitting(right - x0 - next_w, n).max(LCD_BARS_MIN.min(n))
+        } else {
+            n
+        };
         let top = r.cy() - LCD_BARS_H / 2.0;
         let place = Rect::new(right - bars::width(n), top, right, top + LCD_BARS_H);
         match &mut self.bars {
@@ -1605,23 +1623,28 @@ impl Lcd {
         TextStyle::role(Font::LcdTotal).no_ellipsis().right()
     }
 
+    /// Where NEXT begins after `elapsed`, and the width of its label.
+    fn next_left(r: Rect, elapsed: &str) -> (f32, f32) {
+        let x0 = r.l + 1.0 + LCD_PAD + seg7::width_for_height(elapsed, LCD_DIGIT_H) + LCD_GAP;
+        (x0, gfx::measure("NEXT", &Self::label_style()).0)
+    }
+
     /// (NEXT box, title width) for the current texts.
     fn next_box(&self) -> (Rect, f32) {
         let r = self.base.rect;
-        let x0 = r.l + 1.0 + LCD_PAD + seg7::width_for_height(&self.elapsed, LCD_DIGIT_H) + LCD_GAP;
+        let (x0, label_w) = Self::next_left(r, &self.elapsed);
         let total_w = gfx::measure(&self.total, &Self::total_style()).0;
         let total_l = match &self.bars {
             Some(b) => b.rect().l,
             None => r.r - 1.0 - LCD_PAD - total_w,
         };
-        let label_w = gfx::measure("NEXT", &Self::label_style()).0;
         let title_w = gfx::measure(&self.next, &Self::title_style()).0;
         // CSS: margin 0 -4px, 1px border, padding 0 4px, so the content
         // starts 1 right of the flex position and the box takes content + 2.
         // content: label · 4 · title · 4 · ▾(7, margin 1); a disabled LCD
         // (nothing loaded) has no ▾.
-        let arrow = if self.base.enabled { 4.0 + 8.0 } else { 0.0 };
-        let room = (total_l - LCD_GAP - x0 - 2.0 - label_w - 4.0 - arrow).max(0.0);
+        let arrow = if self.base.enabled { NEXT_ARROW } else { 0.0 };
+        let room = (total_l - LCD_GAP - x0 - label_w - NEXT_FRAME - arrow).max(0.0);
         let title = title_w.min(room).min(self.next_room_max);
         let content = label_w + 4.0 + title + arrow;
         let cy = r.cy();
