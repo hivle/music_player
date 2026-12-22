@@ -1139,6 +1139,39 @@ fn engine_shutdown_while_playing_and_reinit() {
     assert_eq!(got, 0);
 }
 
+/// Ending the app must not hang with the sound server.
+#[test]
+fn shutdown_leaves_a_hung_output_behind() {
+    struct Stuck(mpsc::Receiver<()>, mpsc::Sender<()>);
+    impl Output for Stuck {
+        fn open(&mut self, _: DeviceEvents) -> Result<u32, OutputError> {
+            Ok(RATE)
+        }
+        fn start(&mut self, _: Renderer) -> Result<(), StartError> {
+            unreachable!("never played")
+        }
+        fn stop(&mut self) -> Option<Renderer> {
+            None
+        }
+        fn close(&mut self) {
+            let _ = self.0.recv(); // hangs until the test lets go
+            let _ = self.1.send(());
+        }
+    }
+    let (release, hang) = mpsc::channel();
+    let (tx, closed) = mpsc::channel();
+    let h = Harness::with(EngineOptions::device(Box::new(Stuck(hang, tx))));
+    let t = Instant::now();
+    h.eng.shutdown_within(Duration::from_millis(100));
+    assert!(t.elapsed() < Duration::from_secs(5));
+    assert!(closed.try_recv().is_err(), "still hanging");
+    h.eng.shutdown(); // nothing left to wait for
+    assert!(t.elapsed() < Duration::from_secs(5));
+    // The thread ends by itself once the device answers.
+    release.send(()).unwrap();
+    closed.recv_timeout(Duration::from_secs(10)).unwrap();
+}
+
 #[test]
 fn realtime_null_output_plays_and_finishes() {
     let dir = TempDir::new("realtime");

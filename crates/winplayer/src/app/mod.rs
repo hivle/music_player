@@ -629,12 +629,17 @@ impl App {
         self.save_session();
         if let Some(e) = &self.engine {
             e.stop();
+        }
+        // Everything is on disk before anything is waited for: ending the
+        // engine may take seconds when the sound server hangs, and the
+        // system may not give us that long.
+        self.save_rest();
+        if let Some(e) = &self.engine {
             e.shutdown();
         }
         self.library.cancel_scan();
         self.tag_loader.cancel_all();
         self.covers.shutdown();
-        self.save_rest();
         self.quitting = true;
         self.host.set_timer(Timer::Position, None);
         self.host.set_timer(Timer::SavePlaylists, None);
@@ -1734,8 +1739,9 @@ impl App {
 
     /// Stops (the current track stays selected).
     pub fn stop(&mut self) {
+        // (`engine_awaited` stays: a start sent before the last `play()` may
+        // still be on its way and must not change the selection.)
         self.resume = None;
-        self.engine_awaited = 0;
         if let Some(e) = &self.engine {
             e.stop();
         }

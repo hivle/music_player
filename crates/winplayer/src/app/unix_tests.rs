@@ -625,6 +625,26 @@ fn quit_reaches_the_subscribers_once_and_ends_the_loop() {
     sink.command(Command::PlayPause);
 }
 
+/// What a subscriber does to the App while it handles Quit is not heard
+/// of any more.
+#[test]
+fn nothing_follows_the_quit() {
+    let tmp = TempDir::new("usink_after_quit");
+    let f = fixture(&tmp.path("data"), None);
+    f.start(&[]);
+    let inner = Rc::downgrade(&f.sink.inner);
+    f.sink.subscribe(move |ev| {
+        if ev.contains(&AppEvent::Quit) {
+            let i = inner.upgrade().unwrap();
+            i.with_app(|a| a.set_muted(true)).unwrap();
+        }
+    });
+    f.sink.command(Command::Exit);
+    assert_eq!(f.pump_for(1000), Some(0));
+    f.sink.with_app(|a| a.set_muted(false)).unwrap();
+    assert_eq!(f.events().last(), Some(&AppEvent::Quit));
+}
+
 #[test]
 fn a_jump_of_the_position_is_a_seek() {
     let at = |playing| Shown {

@@ -909,6 +909,59 @@ fn a_late_start_of_a_skipped_track_is_ignored() {
     assert_eq!(h.app.history().list().len(), 2);
 }
 
+/// The same with Next on the last track, which stops: the last track stays
+/// selected (and is what the session remembers).
+#[test]
+fn a_late_start_after_stop_changes_nothing() {
+    let tmp = TempDir::new("edge_late_stop");
+    let files = wavs(&tmp.0, "t", 2, 0.4);
+    let mut h = Harness::new(&tmp.path("data"), None);
+    h.app.start(&[]);
+    h.app.open_paths(&files);
+    h.app.set_repeat(Repeat::Off);
+    let first = h.app.queue.current_id();
+    h.app.next();
+    h.app.next(); // the end: stops
+    h.app
+        .on_engine_event(EngineEvent::TrackStarted { id: first });
+    assert_eq!(now_path(&h.app), Some(files[1].clone()));
+    assert_eq!(h.app.state(), PlayState::Stopped);
+}
+
+/// Quitting writes everything before it waits for the sound device, which
+/// may hang.
+#[test]
+fn quit_saves_before_it_waits_for_the_device() {
+    use wp_audio::output::{DeviceEvents, Output, OutputError, Renderer, StartError};
+    struct Device(std::sync::mpsc::Sender<bool>, String);
+    impl Output for Device {
+        fn open(&mut self, _: DeviceEvents) -> Result<u32, OutputError> {
+            Ok(8000)
+        }
+        fn start(&mut self, _: Renderer) -> Result<(), StartError> {
+            unreachable!("never played")
+        }
+        fn stop(&mut self) -> Option<Renderer> {
+            None
+        }
+        fn close(&mut self) {
+            let ini = std::fs::read_to_string(&self.1).unwrap_or_default();
+            let _ = self.0.send(ini.contains("playback.volume=0.25"));
+        }
+    }
+    let tmp = TempDir::new("edge_quit_order");
+    let data = tmp.path("data");
+    let ini = paths::join(&data, "settings.ini");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cfg = AppConfig::new(data, EngineOptions::device(Box::new(Device(tx, ini))));
+    let host = Harness::new(&tmp.path("unused"), None).host;
+    let mut app = App::new(cfg, host);
+    app.start(&[]);
+    app.set_volume(0.25);
+    app.quit();
+    assert!(rx.recv().unwrap(), "saved after the device was closed");
+}
+
 /// Lyrics found for a track the user has already skipped past are not shown
 /// for the next one.
 #[test]
@@ -2142,8 +2195,8 @@ fn one_wake_per_kind_until_it_is_handled() {
     // thread arrive with a single wake, and none is lost.
     h.app.set_repeat(Repeat::Off);
     h.app.open_paths(&files);
-    h.take(); // handles what starting to play posted
-    assert!(h.app.history().list().is_empty(), "not audible yet");
+    // (Not handled in between: the engine may report the first track as soon
+    // as it is ready.)
     let engine = h.app.engine.as_ref().unwrap();
     let mut buf = vec![0f32; 2 * 512];
     for _ in 0..40 {

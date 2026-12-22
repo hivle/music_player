@@ -693,6 +693,9 @@ impl Inner {
 
     /// Hands events to the subscribers (no App borrow is held).
     fn dispatch(&self, events: Vec<AppEvent>) {
+        if self.quit.get() {
+            return;
+        }
         self.update_desktop(&events);
         if events.is_empty() {
             return;
@@ -716,6 +719,7 @@ impl Inner {
                 self.quit.set(true);
                 self.shutdown_shell();
                 self.remote.event_loop.quit(0);
+                self.backlog.borrow_mut().clear();
             }
             batch = std::mem::take(&mut *self.backlog.borrow_mut());
             if batch.is_empty() {

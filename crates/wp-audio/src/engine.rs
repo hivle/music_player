@@ -154,6 +154,11 @@ use crate::resample::{Converter, OUT_CHANNELS};
 // Constants
 // ---------------------------------------------------------------------------
 
+/// How long [`AudioEngine::shutdown`] waits for the decode thread, which
+/// ends within a fraction of a second unless the output device hangs.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long [`AudioEngine::new`] waits for the output device.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const FADE_MS: u32 = 10;
 const VOLUME_RAMP_MS: u32 = 20;
 const MAX_CONSECUTIVE_FAILURES: u32 = 25;
@@ -2773,8 +2778,14 @@ fn worker_body(
 /// joins its threads.
 pub struct AudioEngine {
     shared: Arc<Shared>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    thread: Mutex<Option<DecodeThread>>,
     offline: Option<Arc<OfflineSlot>>,
+}
+
+struct DecodeThread {
+    handle: JoinHandle<()>,
+    /// Disconnected when the thread is done (its output closed too).
+    ended: mpsc::Receiver<()>,
 }
 
 impl fmt::Debug for AudioEngine {
@@ -2811,16 +2822,22 @@ impl AudioEngine {
         };
         let shared = Arc::new(Shared::new(rate, slot.is_some()));
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (ended_tx, ended) = mpsc::channel::<()>();
         let thread_shared = Arc::clone(&shared);
         let handle = thread::Builder::new()
             .name("wp-audio-decode".to_owned())
-            .spawn(move || worker_main(thread_shared, callbacks, output, ready_tx))
+            .spawn(move || {
+                let _ended = ended_tx;
+                worker_main(thread_shared, callbacks, output, ready_tx);
+            })
             .map_err(|e| EngineError::Thread(e.kind()))?;
-        // Wait until the device has been opened (or not).
-        let _ = ready_rx.recv();
+        // Wait until the device has been opened (or not). A sound server
+        // that hangs must not keep the app from starting: the thread goes
+        // on by itself then.
+        let _ = ready_rx.recv_timeout(OPEN_TIMEOUT);
         Ok(AudioEngine {
             shared,
-            thread: Mutex::new(Some(handle)),
+            thread: Mutex::new(Some(DecodeThread { handle, ended })),
             offline: slot,
         })
     }
@@ -3086,8 +3103,13 @@ impl AudioEngine {
     /// Stops playback and the engine's threads; afterwards every command is
     /// ignored. Idempotent. Called from inside a callback (on the decode
     /// thread) it only requests the stop; dropping the engine (or calling
-    /// `shutdown` again from another thread) then joins.
+    /// `shutdown` again from another thread) then joins. A thread stuck in
+    /// an output device that hangs is left behind after a few seconds.
     pub fn shutdown(&self) {
+        self.shutdown_within(SHUTDOWN_TIMEOUT);
+    }
+
+    fn shutdown_within(&self, limit: Duration) {
         let sh = &*self.shared;
         {
             let mut cmd = lock(&sh.cmd);
@@ -3099,9 +3121,13 @@ impl AudioEngine {
         if sh.decode_thread.get().copied() == Some(thread::current().id()) {
             return; // cannot join ourselves
         }
-        let handle = lock(&self.thread).take();
-        if let Some(h) = handle {
-            let _ = h.join();
+        let thread = lock(&self.thread).take();
+        if let Some(t) = thread {
+            // A sound server that hangs keeps the thread in the output for
+            // ever: leave it behind then (it owns all it uses).
+            if t.ended.recv_timeout(limit) != Err(mpsc::RecvTimeoutError::Timeout) {
+                let _ = t.handle.join();
+            }
         }
     }
 
