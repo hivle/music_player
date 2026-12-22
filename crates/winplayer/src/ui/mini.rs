@@ -417,6 +417,12 @@ impl Handler for MiniWin {
         false
     }
 
+    // (The Windows app gives the focused widget the key first.)
+    #[cfg(not(windows))]
+    fn key_first(&mut self, _ui: &mut Ui, k: Key) -> bool {
+        self.sh.popup_open().is_some() && self.sh.popup_key(k)
+    }
+
     fn key(&mut self, _ui: &mut Ui, k: Key) -> bool {
         if self.sh.popup_open().is_some() && self.sh.popup_key(k) {
             return true;

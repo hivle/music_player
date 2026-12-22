@@ -1298,7 +1298,7 @@ fn the_caret_blinks_only_while_it_shows() {
     assert!(!tick(&mut f, 0.033)); // the first tick only starts the clock
     let mut flips = 0;
     let mut t = 0.0;
-    while t < BLINK_S * 4.0 + 0.01 {
+    while t < BLINK_S * 0.9 * 4.0 + 0.1 {
         let before = f.caret_visible();
         let repaint = tick(&mut f, 0.033);
         // A repaint exactly when the caret flips.
@@ -1313,9 +1313,20 @@ fn the_caret_blinks_only_while_it_shows() {
     }
     type_text(&mut f, "a");
     assert!(f.caret_visible());
-    assert!(!tick(&mut f, BLINK_S - 0.01));
-    assert!(tick(&mut f, 0.02));
+    assert!(!tick(&mut f, BLINK_S)); // (part of it was before the key)
+    assert!(f.caret_visible());
+    assert!(tick(&mut f, BLINK_S));
     assert!(!f.caret_visible());
+    // One wake-up a flip, and after some seconds none: the caret stays on.
+    assert_eq!(f.tick_ms(), 530);
+    let mut n = 1;
+    while f.wants_tick() {
+        assert!(tick(&mut f, BLINK_S));
+        n += 1;
+    }
+    assert!(n == BLINK_HALVES && f.caret_visible());
+    press(&mut f, key(VK_HOME)); // a key starts it again
+    assert!(f.wants_tick() && f.caret_visible());
     // A selection has no caret, so no timer; neither has a composition
     // whose cursor the IME hides.
     press(&mut f, ctrl(b'A' as u16));

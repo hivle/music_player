@@ -38,6 +38,16 @@ struct Album {
     tracks: &'static [(&'static str, &'static str, &'static str)],
 }
 
+// Only the last part of a path is shown: it must be one of this system.
+#[cfg(windows)]
+const MUSIC: &str = "C:\\Users\\Demo\\Music";
+#[cfg(windows)]
+const LRC: &str = "C:\\Users\\Demo\\Music\\林晓雨\\纸飞机与灯塔.lrc";
+#[cfg(not(windows))]
+const MUSIC: &str = "/home/demo/Music";
+#[cfg(not(windows))]
+const LRC: &str = "/home/demo/Music/林晓雨/纸飞机与灯塔.lrc";
+
 const ALBUMS: [Album; 12] = [
     Album {
         title: "星河漫步",
@@ -386,7 +396,7 @@ impl FakeModel {
             lyrics: None,
             settings: SettingsState {
                 tray: true,
-                folders: vec!["C:\\Users\\Demo\\Music".into()],
+                folders: vec![MUSIC.into()],
                 scanning: false,
                 close_to_tray: false,
                 ask_close: true,
@@ -510,7 +520,7 @@ impl FakeModel {
             })
             .collect();
         Lyrics {
-            source: "C:\\Users\\Demo\\Music\\林晓雨\\纸飞机与灯塔.lrc".into(),
+            source: LRC.into(),
             synced: true,
             lines,
             ..Lyrics::default()
