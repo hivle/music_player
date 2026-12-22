@@ -88,11 +88,32 @@ fn the_window_is_centred_on_what_is_heard() {
     // Less than half a window ahead: the newest samples.
     let v = read(&t, ms(175), 1000).unwrap();
     assert_eq!(v[999], 4799.0);
-    // All heard: silence comes in from the right.
+    // All heard and a little more: still those, whole. Then silence.
     let v = read(&t, ms(185), 1000).unwrap();
-    assert_eq!((v[759], v[760]), (4799.0, 0.0));
+    assert_eq!((v[0], v[999]), (3800.0, 4799.0));
     assert_eq!(read(&t, ms(210), 1000), None);
     assert_eq!(read(&t, ms(100_000), 1000), None);
+}
+
+/// The device says less than its real delay and a callback comes late: the
+/// window must not end in the middle, or a pure tone would raise all bars.
+#[test]
+fn a_late_callback_does_not_make_the_bars_jump() {
+    let (t, mut w) = tap();
+    let mut bars = crate::spectrum::Spectrum::new(20);
+    let tone: Vec<f32> = (0..9600)
+        .flat_map(|i| [(i as f32 * 0.02).sin() * 0.5; 2]) // 153 Hz
+        .collect();
+    w.set_ahead(SECOND, Duration::ZERO);
+    w.write(&t, &tone, RATE, Some(SECOND));
+    let mut out = vec![0.0; 2048];
+    for ms in (60..=300).step_by(5) {
+        let live = t.read(SECOND + ms * 1_000_000, RATE, &mut out);
+        assert_eq!(live, ms <= 221, "{ms} ms"); // 200 ms and half a window
+        bars.update(if live { &out } else { &[] }, RATE as f32, 0.005);
+        let highest = bars.levels()[9..].iter().fold(0f32, |m, &l| m.max(l));
+        assert!(highest < 0.05, "{highest} far above the tone at {ms} ms");
+    }
 }
 
 #[test]

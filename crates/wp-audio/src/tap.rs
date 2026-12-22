@@ -196,9 +196,15 @@ impl Tap {
             } else {
                 let dt = (now_ns as i64).saturating_sub(a.heard_ns as i64);
                 let heard = a.pos as i64 + (dt as f64 * 1e-9 * f64::from(tap_rate(rate))) as i64;
-                // Past the newest sample only once that one has been
-                // heard: the stream is ending, and silence follows it in.
-                (heard + len / 2).min(head).max(heard)
+                // A callback a little late, or a device a little further
+                // behind than it says: the newest samples stay. (Silence
+                // let in from the right would be a hard edge in the middle
+                // of the window, and that raises every bar.) Later than
+                // that, the stream has ended or hangs.
+                if heard > head + len / 2 {
+                    return None;
+                }
+                (heard + len / 2).min(head)
             };
             let end = end.max(head - USABLE + len);
             let start = end - len;

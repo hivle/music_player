@@ -22,9 +22,12 @@
 //! 3. **Decibels, tilted.** Equal steps in pitch make pink noise level.
 //!    Music falls off faster than that, so each octave gets
 //!    1.5 dB more than the one below.
-//! 4. **Range.** The bar shows 48 dB below a ceiling. The
+//! 4. **Range.** The bar shows 30 to 48 dB below a ceiling. The
 //!    ceiling follows the loudness of the music slowly and only part of the
-//!    way: quiet music moves the bars well and still looks quieter.
+//!    way: quiet music moves the bars well and still looks quieter. The range
+//!    is as wide as it takes to keep the average bar a little below half: dense
+//!    music, loud in every band at once, gets the narrow one. In the wide one
+//!    it would be a solid block that hardly moves.
 //! 5. **Motion.** Every step is the exact solution for the time passed, so
 //!    it looks the same at 20 and at 144 frames per second.
 
@@ -43,7 +46,11 @@ const HIGH_HZ: f32 = 16_000.0;
 const WINDOW_SECS: f32 = 2048.0 / 48_000.0;
 
 const TILT_DB_PER_OCTAVE: f32 = 1.5;
-const RANGE_DB: f32 = 48.0;
+const RANGE_DB: std::ops::RangeInclusive<f32> = 30.0..=48.0;
+/// Where the range tries to keep the average bar…
+const MIDDLE: f32 = 0.4;
+/// …and how slowly it changes for that.
+const DEPTH_SECS: f32 = 3.0;
 /// The loudest band of loud pop: a full-scale sine is 0 dB.
 const LOUD_DB: f32 = -7.0;
 /// Between the loudest band and the top of the display.
@@ -145,6 +152,9 @@ pub struct Spectrum {
     pub(crate) samples: Vec<f32>,
     /// Slow estimate of the loudest band, in dB.
     loudness: f32,
+    /// Slow estimate of how far the bands are below the loudest on average,
+    /// in dB.
+    depth: f32,
 }
 
 impl fmt::Debug for Spectrum {
@@ -171,6 +181,7 @@ impl Spectrum {
             fft: None,
             samples: Vec::new(),
             loudness: LOUDNESS_START_DB,
+            depth: RANGE_DB.end() * (1.0 - MIDDLE),
         };
         s.set_bands(bands);
         s
@@ -257,10 +268,10 @@ impl Spectrum {
         // Also for NaN.
         let dt = if dt > 0.0 { dt.min(MAX_STEP_SECS) } else { 0.0 };
         self.analyse(samples, rate);
-        let ceiling = self.follow_loudness(dt);
+        let (ceiling, range) = self.follow_loudness(dt);
         for i in 0..self.levels.len() {
             // -inf (silence) becomes 0.
-            let target = (1.0 + (self.db[i] - ceiling) / RANGE_DB).clamp(0.0, 1.0);
+            let target = (1.0 + (self.db[i] - ceiling) / range).clamp(0.0, 1.0);
             let level = &mut self.levels[i];
             if target > *level {
                 *level = target + (*level - target) * (-dt / ATTACK_SECS).exp();
@@ -334,8 +345,9 @@ impl Spectrum {
         }
     }
 
-    /// Updates the loudness from `db`; returns the top of the display in dB.
-    fn follow_loudness(&mut self, dt: f32) -> f32 {
+    /// Updates the loudness and the depth from `db`; returns the top of the
+    /// display and its height, in dB.
+    fn follow_loudness(&mut self, dt: f32) -> (f32, f32) {
         let loudest = self.db.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         if loudest > GATE_DB {
             let to = loudest.max(QUIET_DB);
@@ -346,7 +358,17 @@ impl Spectrum {
             };
             self.loudness = to + (self.loudness - to) * (-dt / time).exp();
         }
-        LOUD_DB + HEADROOM_DB + FOLLOW * (self.loudness - LOUD_DB)
+        let ceiling = LOUD_DB + HEADROOM_DB + FOLLOW * (self.loudness - LOUD_DB);
+        if loudest > GATE_DB {
+            // From where the ceiling would be if it followed all the way:
+            // the range must not make up for quiet music being lower.
+            let top = self.loudness + HEADROOM_DB;
+            let below = |db: &f32| (top - db).clamp(0.0, *RANGE_DB.end());
+            let depth = self.db.iter().map(below).sum::<f32>() / self.db.len() as f32;
+            self.depth = depth + (self.depth - depth) * (-dt / DEPTH_SECS).exp();
+        }
+        let range = (self.depth / (1.0 - MIDDLE)).clamp(*RANGE_DB.start(), *RANGE_DB.end());
+        (ceiling, range)
     }
 
     /// Works out which bins belong to which band, for `rate`.

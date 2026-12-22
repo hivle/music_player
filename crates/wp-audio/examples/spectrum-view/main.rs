@@ -6,8 +6,8 @@
 //!
 //! Prints, per band, the average level, how much it moves and how often it
 //! hits the top. `--png` also writes the frames, one small picture each, left
-//! to right and top to bottom. Instead of a file: `pop`, `acoustic`, `pink`,
-//! `white`, `sweep` (invented sound made here).
+//! to right and top to bottom. Instead of a file: `pop`, `acoustic`, `bass`,
+//! `speech`, `wall`, `pink`, `white`, `sweep` (invented sound made here).
 
 mod synth;
 
@@ -16,7 +16,7 @@ use std::path::Path;
 use wp_audio::spectrum::Spectrum;
 
 const USAGE: &str = "usage: spectrum-view [--bands N] [--fps N] [--from S] [--seconds S] \
-                     [--png FILE] <file | pop | acoustic | pink | white | sweep>";
+                     [--png FILE] <file | pop | acoustic | bass | speech | wall | pink | white | sweep>";
 const SYNTH_RATE: f32 = 48_000.0;
 /// Frames beside each other, and a frame's height and margin in pixels.
 const COLUMNS: usize = 10;
@@ -65,6 +65,9 @@ fn load(a: &Args) -> Result<(Vec<f32>, f32), String> {
     let all = match a.input.as_str() {
         "pop" => synth::pop(r, s),
         "acoustic" => synth::acoustic(r, s),
+        "bass" => synth::bass(r, s),
+        "speech" => synth::speech(r, s),
+        "wall" => synth::wall(r, s),
         "pink" => synth::pink(r, 0.5, s),
         "white" => synth::white(r, 0.3, s),
         "sweep" => synth::sweep(r, 30.0, 20_000.0, 0.5, s),

@@ -5,7 +5,7 @@ use super::*;
 #[path = "../examples/spectrum-view/synth.rs"]
 #[allow(dead_code)]
 mod synth;
-use synth::{acoustic, pink, pop, sine, sweep, white};
+use synth::{acoustic, bass, pink, pop, sine, speech, sweep, wall, white};
 
 const RATES: [f32; 3] = [44_100.0, 48_000.0, 96_000.0];
 const DT: f32 = 1.0 / 30.0;
@@ -170,7 +170,7 @@ fn noise_looks_level() {
         assert!(hi - lo < 0.4, "pink at {rate}: {l:?}");
         // White noise has 3 dB more in each octave: a smooth slope.
         let l = averages(&white(rate, 0.5, 8.0), rate, 20);
-        assert!(l[0] > 0.02 && l[19] < 0.98, "white at {rate}: {l:?}");
+        assert!(l[0] > 0.01 && l[19] < 0.98, "white at {rate}: {l:?}");
         for w in l.windows(2) {
             assert!((-0.03..0.09).contains(&(w[1] - w[0])), "{rate}: {l:?}");
         }
@@ -178,11 +178,15 @@ fn noise_looks_level() {
 }
 
 #[test]
-fn loud_pop_and_quiet_acoustic_music_both_move_the_bars() {
+fn every_kind_of_sound_moves_the_bars() {
     const RATE: f32 = 48_000.0;
+    // How many of 20 bands move by a quarter of the height.
     for (name, sound, lively) in [
-        ("pop", pop(RATE, 8.0), 20),
+        ("pop", pop(RATE, 8.0), 12),
         ("acoustic", acoustic(RATE, 8.0), 12),
+        ("bass", bass(RATE, 8.0), 9),
+        ("speech", speech(RATE, 8.0), 20),
+        ("wall", wall(RATE, 8.0), 14),
     ] {
         let mut s = Spectrum::new(20);
         let mut frames = Vec::new();
@@ -200,10 +204,39 @@ fn loud_pop_and_quiet_acoustic_music_both_move_the_bars() {
             .filter(|&b| {
                 let mut v: Vec<f32> = frames.iter().map(|f| f[b]).collect();
                 v.sort_by(f32::total_cmp);
-                v[v.len() * 95 / 100] - v[v.len() * 5 / 100] > 0.1
+                v[v.len() * 95 / 100] - v[v.len() * 5 / 100] > 0.25
             })
             .count();
         assert!(moving >= lively, "{name}: only {moving} bands move");
+    }
+}
+
+/// On real frames of music, not only a steady tone: the bars of 25 and of
+/// 60 frames a second are the same on average.
+#[test]
+fn music_looks_the_same_at_every_frame_rate() {
+    const RATE: f32 = 48_000.0;
+    for sound in [pop(RATE, 6.0), speech(RATE, 6.0), bass(RATE, 6.0)] {
+        let mean = |fps: f32| {
+            let mut s = Spectrum::new(12);
+            let (mut sum, mut n) = ([0f32; 24], 0.0);
+            play(&mut s, &sound, RATE, fps, |t, s| {
+                if t > 2.0 {
+                    n += 1.0;
+                    for (a, v) in sum.iter_mut().zip(s.levels().iter().chain(s.peaks())) {
+                        *a += v;
+                    }
+                }
+            });
+            sum.map(|a| a / n)
+        };
+        let (slow, fast) = (mean(25.0), mean(60.0));
+        for (i, (a, b)) in slow.iter().zip(&fast).enumerate() {
+            // Caps keep the highest moment, and a click shorter than a frame
+            // is caught at its best more or less by chance.
+            let near = if i < 12 { 0.06 } else { 0.12 };
+            assert!((a - b).abs() < near, "{slow:?}\n{fast:?}");
+        }
     }
 }
 
@@ -264,6 +297,7 @@ fn trace(fps: f32, on: f32, secs: f32) -> (f32, f32) {
     let mut s = Spectrum::new(16);
     let band = band_of(&s, 48_000.0, 1000.0);
     s.loudness = LOUD_DB; // the range as it settled in music
+    s.depth = 48.0;
     let (on, end) = ((on * fps).round() as u32, (secs * fps).round() as u32);
     for i in 0..end {
         s.update(if i < on { &tone } else { &[] }, 48_000.0, 1.0 / fps);
@@ -347,7 +381,7 @@ fn no_input_makes_anything_but_numbers_from_0_to_1() {
         for v in s.levels().iter().chain(s.peaks()) {
             assert!((0.0..=1.0).contains(v), "{s:?}");
         }
-        assert!(s.loudness.is_finite());
+        assert!(s.loudness.is_finite() && s.depth.is_finite());
     };
     for round in 0..400usize {
         let len = [0, 1, 100, 2048, 5000][round % 5];

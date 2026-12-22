@@ -139,3 +139,105 @@ pub fn acoustic(rate: f32, secs: f32) -> Vec<f32> {
         })
         .collect()
 }
+
+/// Bass-heavy dance music: a long low boom under a fast hat, little between.
+pub fn bass(rate: f32, secs: f32) -> Vec<f32> {
+    let mut noise = Noise::new(13);
+    let mut last = 0.0;
+    (0..(rate * secs) as usize)
+        .map(|i| {
+            let t = i as f32 / rate;
+            let (beat, in_beat) = ((t / BEAT) as usize, t % BEAT);
+            let n = noise.next();
+            let high = n - last;
+            last = n;
+            // The boom falls from 90 to its note, and comes on two of three.
+            let phase =
+                BASS[beat / 8 % 4] * in_beat + 40.0 / 25.0 * (1.0 - (-25.0 * in_beat).exp());
+            let boom = if beat % 3 < 2 {
+                (TAU * phase).sin() * (-3.0 * in_beat).exp()
+            } else {
+                0.0
+            };
+            let clap = if beat % 4 == 2 {
+                n * (-22.0 * in_beat).exp()
+            } else {
+                0.0
+            };
+            let hat = high * (-70.0 * (t % (BEAT / 4.0))).exp();
+            (1.8 * (boom + 0.12 * clap + 0.04 * hat)).tanh() * 0.95
+        })
+        .collect()
+}
+
+/// Speech-like sound: syllables of a buzzing voice through three moving
+/// resonances, hissing consonants between them, and a pause for breath.
+pub fn speech(rate: f32, secs: f32) -> Vec<f32> {
+    const SYLLABLE: f32 = 0.22;
+    const VOWELS: [[f32; 3]; 4] = [
+        [730.0, 1090.0, 2440.0],
+        [270.0, 2290.0, 3010.0],
+        [300.0, 870.0, 2240.0],
+        [530.0, 1840.0, 2480.0],
+    ];
+    let mut noise = Noise::new(17);
+    let mut last = 0.0;
+    let mut phase = 0.0f32;
+    (0..(rate * secs) as usize)
+        .map(|i| {
+            let t = i as f32 / rate;
+            let (k, x) = ((t / SYLLABLE) as usize, (t / SYLLABLE).fract());
+            let n = noise.next();
+            let hiss = n - last;
+            last = n;
+            if k % 9 == 8 {
+                return 0.0003 * n;
+            }
+            let pitch = 120.0 + 25.0 * (t * 2.1).sin() - 15.0 * x;
+            phase = (phase + pitch / rate).fract();
+            let vowel = VOWELS[k * 7 % 4];
+            let count = (5_000.0 / pitch) as u32;
+            let voice: f32 = (1..=count)
+                .map(|h| {
+                    let f = h as f32 * pitch;
+                    let gain: f32 = vowel
+                        .iter()
+                        .zip([1.0, 0.5, 0.25])
+                        .map(|(v, g)| g / (1.0 + ((f - v) / 90.0).powi(2)))
+                        .sum();
+                    (TAU * (h as f32 * phase).fract()).sin() * (gain + 0.02)
+                })
+                .sum();
+            let open = ((x - 0.25) / 0.75).clamp(0.0, 1.0) * std::f32::consts::PI;
+            let consonant = if x < 0.25 && k % 2 == 0 { 0.05 } else { 0.0 };
+            0.25 * voice * open.sin() + consonant * hiss + 0.0003 * n
+        })
+        .collect()
+}
+
+/// A wall of sound: distorted chords and fast drums, squashed flat.
+pub fn wall(rate: f32, secs: f32) -> Vec<f32> {
+    let mut noise = Noise::new(19);
+    let mut low = 0.0;
+    (0..(rate * secs) as usize)
+        .map(|i| {
+            let t = i as f32 / rate;
+            let (hit, in_hit) = ((t / 0.2) as usize, t % 0.2);
+            let chord = BASS[(t / 2.0) as usize % 4] * 1.5;
+            let guitars: f32 = [1.0, 1.4983, 2.0, 2.01]
+                .iter()
+                .map(|f| (TAU * (chord * f * t).fract()).sin())
+                .sum();
+            let n = noise.next();
+            low += 0.3 * (n - low);
+            let kick = (TAU * 60.0 * in_hit).sin() * (-14.0 * in_hit).exp();
+            let snare = if hit % 2 == 1 {
+                n * (-18.0 * in_hit).exp()
+            } else {
+                0.0
+            };
+            let mix = 0.6 * (4.0 * guitars).tanh() + kick + 0.8 * snare + 0.15 * low;
+            (2.5 * mix).tanh() * 0.98
+        })
+        .collect()
+}
