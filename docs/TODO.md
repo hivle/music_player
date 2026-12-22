@@ -88,17 +88,15 @@ be able to go on after the window is closed, whether or not there is a tray:
   exits). Exit in the menus, shutdown and task managers never ask.
   On macOS Cmd+W closes the window like the button, and Cmd+Q always quits.
 
-## Remove WinPlayer from inside the app
+## Windows installer and uninstaller
 
-There is no installer, so removing the app leaves its data folder behind.
+In progress. A setup program next to the plain exe (which stays available):
+per user, no administrator rights, Start menu entry, listed under Settings ->
+Apps, "Open with" for music files. The uninstaller asks whether to delete the
+playlists, history and settings too; it never touches music files. It replaces
+the earlier idea of a "Remove WinPlayer..." item in the app.
 
-- Options -> "Remove WinPlayer...": asks first, naming what goes (playlists,
-  history, settings) and that music files are not touched; Cancel is the
-  default. Then it stops, deletes only the files and folders WinPlayer itself
-  creates in its data folder (never anything else found there, never a folder
-  reached through a link), and exits without saving again.
-- Move the exe to the Recycle Bin too if Windows allows that for a running
-  program; otherwise open its folder with the exe selected. No helper scripts
-  (they look like malware to antivirus programs).
-- Portable mode: a `WinPlayerData` folder next to the exe is used instead of
-  `%APPDATA%\WinPlayer` when it exists. Existing users' data does not move.
+## Portable mode
+
+A `WinPlayerData` folder next to the exe is used instead of
+`%APPDATA%\WinPlayer` when it exists. Existing users' data does not move.
