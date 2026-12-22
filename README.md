@@ -1,6 +1,6 @@
 # WinPlayer
 
-A small, native Windows 10/11 music player with a 2010-style look in light and dark, an album-art library, synced lyrics and a mini mode.
+A small, native music player for Windows, Linux and macOS, written in Rust, with a 2010-style look in light and dark, an album-art library, synced lyrics and a mini mode.
 
 | Playlist (light) | Albums (dark) |
 |---|---|
@@ -68,8 +68,8 @@ scripts/e2e-wine.sh         # launches the real exe under Wine and checks the sa
 scripts/e2e-linux.sh        # the same end-to-end check for the Linux program
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the layout, [docs/design](docs/design) for the design, and [docs/TODO.md](docs/TODO.md) for planned work. The old C++ version is still in `winplayer/`, for reference only.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the layout, [docs/design](docs/design) for the design, and [docs/TODO.md](docs/TODO.md) for planned work. The old C++ version was removed; it is in the git history up to commit `5e3db6a`.
 
 ## Third-party code
 
-WinPlayer uses [miniaudio](https://miniaud.io), [stb_vorbis](https://github.com/nothings/stb) and [TagLib](https://taglib.org).
+WinPlayer uses [Symphonia](https://github.com/pdeljanov/Symphonia) (decoding), [Rubato](https://github.com/HEnquist/rubato) (resampling) and [Lofty](https://github.com/Serial-ATA/lofty-rs) (tags); on Linux and macOS also [cpal](https://github.com/RustAudio/cpal) (sound) and [winit](https://github.com/rust-windowing/winit) (windows). The full list with reasons is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

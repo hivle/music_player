@@ -1,7 +1,5 @@
-# Builds the Rust WinPlayer (WinPlayer.exe for 64-bit Windows and, once it is
-# ready, the Linux package) and publishes both as one pre-release. It does not
-# replace the "latest" download, which is still the C++ build, until the Rust
-# version has been tried on real Windows.
+# Builds WinPlayer for Windows, Linux and macOS and publishes them together as
+# one pre-release. Which release is "Latest" is set by hand on GitHub.
 #
 # The jobs run side by side; nothing is published unless the unit tests, the
 # D-Bus test and the Windows build pass. The exe is cross-compiled on Linux
@@ -13,13 +11,13 @@
 #
 # THE MAC APP: the macos-app job builds it, starts it in several ways and keeps
 # it, with pictures, logs and crash reports, as artifacts of the run (names
-# starting with "macos-"). It is not published, and its failure neither fails
-# the run nor stops the release. A file packaging/macos/NOT-READY turns the Mac
+# starting with "macos-"). It is published if its end-to-end test passed; its
+# failure neither fails the run nor stops the release. A file packaging/macos/NOT-READY turns the Mac
 # jobs off.
 #
 # Started by hand (workflow_dispatch) on another branch than main, a run
 # builds and tests everything and publishes nothing.
-name: Build WinPlayer (Rust)
+name: Build WinPlayer
 
 on:
   push:
@@ -456,7 +454,7 @@ jobs:
           LINUX: ${{ needs.linux-package.result }}
         run: |
           cat >notes.md <<EOF
-          Preview of the Rust rewrite with the 2010-style look, built from commit $GITHUB_SHA.
+          WinPlayer, built from commit $GITHUB_SHA.
 
           **Windows** (10/11, 64-bit): download **WinPlayer.exe** below and double-click it. No install needed.
 
@@ -479,7 +477,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: rust-build-${{ github.run_number }}
-          name: WinPlayer (Rust preview) build ${{ github.run_number }}
+          name: WinPlayer build ${{ github.run_number }}
           target_commitish: ${{ github.sha }}
           prerelease: true
           make_latest: false

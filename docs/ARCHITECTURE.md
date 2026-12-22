@@ -1,14 +1,13 @@
-# WinPlayer in Rust — architecture and porting rules
+# WinPlayer — architecture and rules
 
-WinPlayer is being rewritten from C++ to Rust. The C++ app in `winplayer/` is
-the working reference: its headers are the contracts, its `.cpp` files hold the
-details, and its tests list the cases that matter. The Rust version must do
-the same things for the user and keep their data.
+WinPlayer is written in Rust. It began as a port of a C++ app, which has been
+removed from the tree; `git show 5e3db6a:winplayer/...` still shows its files.
+The table of what was ported from where, and the comments in the code that say
+"as the C++ app", are kept because they explain why things are as they are:
+users brought their data along from it.
 
-* **Scope**: the feature list in `winplayer/DESIGN.md` ("Features (complete
-  list)") plus play history. Nothing else: no new features.
-* **Look**: chosen separately from mockups (`docs/design/`, not decided yet).
-  Nothing in `wp-core` or `wp-audio` depends on it.
+The look is specified in `docs/design/`. Nothing in `wp-core` or `wp-audio`
+depends on it.
 
 ## Workspace
 
@@ -16,14 +15,14 @@ the same things for the user and keep their data.
 |---|---|---|
 | `crates/wp-core` | text and encodings, paths, settings, tracks, lyrics, playlist files, playlist model, tags, library, history | Linux and Windows; `#![forbid(unsafe_code)]` |
 | `crates/wp-audio` | decoders, resampling, gapless playback engine; WASAPI output and Media Foundation fallback decoder on Windows | Linux (offline output, tests) and Windows; does not depend on `wp-core` |
-| `crates/winplayer` | the Windows app: UI, views, shell integration (`WinPlayer.exe`) | placeholder until the look is chosen |
+| `crates/winplayer` | the app: UI, views, desktop integration | Windows, Linux and macOS |
 
 `wp-core` has cargo features (`lrc`, `playlist`, `tags`, `library`; all on by
 default) so one module group can be built and tested while another is still
 being written: `cargo test -p wp-core --no-default-features --features lrc`.
 `text`, `paths`, `settings`, `track` and `formats` are always built.
 
-## What each Rust module is ported from
+## What each Rust module was ported from
 
 | Rust module | C++ contract + implementation | C++ tests |
 |---|---|---|
@@ -43,7 +42,7 @@ being written: `cargo test -p wp-core --no-default-features --features lrc`.
 | `wp_audio::wasapi` | the miniaudio device in `core/engine.cpp` (→ WASAPI via the `windows` crate) | — (verify under Wine) |
 | `wp_audio::mf` | `core/mf_decoder.cpp` | — (verify under Wine) |
 
-All C++ paths are relative to `winplayer/`.
+All C++ paths are relative to the removed `winplayer/` folder.
 
 New with the Rust app (no C++ counterpart), all in `crates/winplayer`:
 
