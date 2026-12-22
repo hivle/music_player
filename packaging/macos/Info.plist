@@ -54,7 +54,9 @@
 	<key>NSRemovableVolumesUsageDescription</key>
 	<string>WinPlayer plays the music files you keep here.</string>
 	<!-- "Open With": what can be played on a Mac. A test (shell/unix.rs) compares
-	     the extensions with the list in wp_core::formats. -->
+	     the extensions with the list in wp_core::formats. The system ignores
+	     the extensions of an entry with content types, and not every file
+	     has a type it knows (.ogg, .cue): so there are entries of both kinds. -->
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -74,6 +76,14 @@
 				<string>com.microsoft.waveform-audio</string>
 				<string>org.xiph.flac</string>
 			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Audio file</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
 			<key>CFBundleTypeExtensions</key>
 			<array>
 				<string>aac</string>
@@ -102,6 +112,14 @@
 			<array>
 				<string>public.m3u-playlist</string>
 			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Playlist</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
 			<key>CFBundleTypeExtensions</key>
 			<array>
 				<string>m3u</string>

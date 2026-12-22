@@ -556,8 +556,22 @@ pub fn init() {
     {
         native::after_init();
         now_dark(native::system_dark());
+        defer(catch_up);
     }
     refresh_system_theme();
+}
+
+/// The first thing in the loop: winit drops what AppKit says before that
+/// (a window became the key window, dark mode).
+#[cfg(target_os = "macos")]
+fn catch_up() {
+    now_dark(native::system_dark());
+    for s in windows() {
+        if s.shown.get() && !is_active(&s) && has_focus(&s) {
+            s.want_focus.set(false);
+            set_active(&s, true);
+        }
+    }
 }
 
 /// Whether the system asks apps for dark mode: what
@@ -1940,7 +1954,10 @@ fn on_event(s: &Rc<Shared>, e: WindowEvent) {
     match e {
         WindowEvent::RedrawRequested => s.exposed.set(true),
         WindowEvent::Resized(z) => {
-            s.now_sized((z.width as i32, z.height as i32));
+            let z = (z.width as i32, z.height as i32);
+            #[cfg(target_os = "macos")]
+            let z = s.win().and_then(|w| native::size(&w)).unwrap_or(z);
+            s.now_sized(z);
             if let Some(w) = s.win() {
                 s.note_place(&w);
             }
@@ -1951,6 +1968,9 @@ fn on_event(s: &Rc<Shared>, e: WindowEvent) {
                 s.note_place(&w);
             }
         }
+        #[cfg(target_os = "macos")]
+        WindowEvent::ScaleFactorChanged { scale_factor, .. }
+            if (s.win()).is_some_and(|w| native::stale_scale(&w, scale_factor)) => {}
         WindowEvent::ScaleFactorChanged {
             scale_factor,
             mut inner_size_writer,

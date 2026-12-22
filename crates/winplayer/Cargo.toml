@@ -74,9 +74,11 @@ objc2-foundation = { workspace = true, features = [
     "NSError",
     "NSGeometry",
     "NSLocale",
+    "NSOperation",
     "NSString",
     "NSURL",
     "NSValue",
+    "block2",
     "objc2-core-foundation",
 ] }
 objc2-media-player = { workspace = true, features = [

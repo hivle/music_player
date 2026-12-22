@@ -177,6 +177,22 @@ pub(super) fn scale_factor(w: &WinitWindow) -> f64 {
         .map_or_else(|| w.scale_factor(), |(m, (_, n))| screen_scale(m, &n))
 }
 
+/// Whether winit's news of a change to this scale is out of date. It sends
+/// the scale a window was created with later, from the loop, and by then
+/// the window may be on another screen.
+pub(super) fn stale_scale(w: &WinitWindow, scale: f64) -> bool {
+    w.scale_factor() != scale
+}
+
+/// The window's size in pixels of the scale it is counted in now. (winit
+/// tells it in those of the screen, which may have changed since.)
+pub(super) fn size(w: &WinitWindow) -> Option<(i32, i32)> {
+    let (m, (_, n)) = mtm().zip(native(w))?;
+    let (f, scale) = (n.frame().size, scale_of(m, &n));
+    let px = |v: f64| (v * scale).round() as i32;
+    Some((px(f.width), px(f.height)))
+}
+
 /// The top-left of the window on the screen.
 pub(super) fn origin(w: &WinitWindow) -> Option<(i32, i32)> {
     let (m, (_, n)) = mtm().zip(native(w))?;
@@ -349,6 +365,11 @@ pub(super) fn created(w: &WinitWindow, opts: &WindowOptions) {
         // (A window without a title bar has no full-screen button, and the
         // app no full-screen mode.)
         let mut b = NSWindowCollectionBehavior::FullScreenNone;
+        if opts.owner.is_none() {
+            // In one Space, also on top: AppKit's default for a window at
+            // another level than the normal one is to float in all.
+            b |= NSWindowCollectionBehavior::Managed;
+        }
         if opts.tool || opts.owner.is_some() {
             b |= NSWindowCollectionBehavior::IgnoresCycle;
         }
@@ -433,6 +454,26 @@ fn level_of(opts: &WindowOptions, topmost: bool) -> NSWindowLevel {
     }
 }
 
+/// The level of one of our windows: its own, but never below its owner's,
+/// which would cover it.
+fn level(s: &super::Shared) -> NSWindowLevel {
+    let own = level_of(&s.opts, s.topmost.get());
+    let owner = s.opts.owner.and_then(|o| super::find(o.raw()));
+    owner.map_or(own, |o| own.max(level(&o)))
+}
+
+/// Attaches the window to its owner, if that is on the screen.
+fn attach(s: &super::Shared, n: &NSWindow) {
+    let owner = s.opts.owner.and_then(|o| native_of(o.raw()));
+    if let Some(o) = owner.filter(|o| o.isVisible() && n.parentWindow().is_none()) {
+        // SAFETY: an owner exists before the windows it owns, so there is
+        // no cycle of parents.
+        unsafe { o.addChildWindow_ordered(n, NSWindowOrderingMode::Above) };
+        // (AppKit may have given it its parent's level.)
+        n.setLevel(level(s));
+    }
+}
+
 /// Takes the window from its owner.
 fn detach(n: &NSWindow) {
     if let Some(p) = n.parentWindow() {
@@ -461,23 +502,30 @@ pub(super) fn set_visible(w: &WinitWindow, on: bool, activate: bool) {
         n.orderFrontRegardless();
     }
     let Some(s) = shared(&n) else { return };
-    let owner = s.opts.owner.and_then(|o| native_of(o.raw()));
-    if let Some(o) = owner.filter(|o| o.isVisible()) {
-        // SAFETY: an owner exists before the windows it owns, so there is
-        // no cycle of parents.
-        unsafe { o.addChildWindow_ordered(&n, NSWindowOrderingMode::Above) };
-        // A child gets its parent's level.
-        n.setLevel(level_of(&s.opts, s.topmost.get()));
+    attach(&s, &n);
+    // Those it owns left the screen with it, or were shown without it.
+    let id = Some(crate::ui::WinId::from_raw(s.id.get()));
+    for o in super::windows() {
+        if o.opts.owner == id && o.shown.get() {
+            if let Some(w) = o.win() {
+                set_visible(&w, true, false);
+            }
+        }
     }
 }
 
 pub(super) fn after_hide(_w: &WinitWindow) {}
 
-/// Always on top, for a window that is shown.
-pub(super) fn set_topmost(w: &WinitWindow, on: bool) {
-    let Some((_, n)) = native(w) else { return };
-    if let Some(s) = shared(&n) {
-        n.setLevel(level_of(&s.opts, on));
+/// Always on top (already in the window's state), for a window that is
+/// shown; the windows it owns stay above it.
+pub(super) fn set_topmost(_w: &WinitWindow, _on: bool) {
+    for s in super::windows().iter().filter(|s| s.shown.get()) {
+        if let Some((_, n)) = s.win().and_then(|w| native(&w)) {
+            let to = level(s);
+            if n.level() != to {
+                n.setLevel(to);
+            }
+        }
     }
 }
 
@@ -688,6 +736,8 @@ pub(super) fn system_dark() -> bool {
 pub(super) fn before_init() {
     let (no, yes) = (NSNumber::new_bool(false), NSNumber::new_bool(true));
     let (no, yes): (&AnyObject, &AnyObject) = (&no, &yes);
+    // (AppKit compares this one with the text.)
+    let no_text: &AnyObject = ns_string!("NO");
     let defaults = NSDictionary::from_slices(
         &[
             // AppKit would open the files on the command line as documents,
@@ -700,7 +750,7 @@ pub(super) fn before_init() {
             // windows to reopen after a crash.
             ns_string!("ApplePersistenceIgnoreState"),
         ],
-        &[no, no, yes],
+        &[no_text, no, yes],
     );
     // SAFETY: string keys and numbers, as property lists have them.
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };
@@ -752,11 +802,17 @@ extern "C-unwind" fn reopen(
     _this: &AnyObject,
     _cmd: Sel,
     _app: &NSApplication,
-    visible: Bool,
+    _visible: Bool,
 ) -> Bool {
-    // (With windows in the Dock only, AppKit restores one, but says that
-    // none is visible: showing the window does the same.)
-    if !visible.as_bool() {
+    // (AppKit's own answer may count windows that are not ours, such as the
+    // menu-bar item's. `isVisible` is also true on another Space, where
+    // AppKit goes by itself.)
+    let visible = super::windows()
+        .iter()
+        .filter(|s| s.opts.owner.is_none())
+        .filter_map(|s| s.win().and_then(|w| native(&w)))
+        .any(|(_, n)| n.isVisible() && !n.isMiniaturized());
+    if !visible {
         request(AppRequest::Reopen);
     }
     Bool::YES

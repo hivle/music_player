@@ -1,9 +1,14 @@
 //! File dialogs: `NSOpenPanel` and `NSSavePanel`, not modal. They are
 //! started and answer later, so the loop goes on (a modal one would stop
 //! winit's from inside one of its callbacks).
+//!
+//! The panel belongs to another process of the system, and making one may
+//! run a loop of AppKit's until that answers. Inside a callback of winit's
+//! that ends the program: an event it has put off for later is then handled
+//! too early, and it panics. So the panel is made from the main queue.
 
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -12,13 +17,13 @@ use objc2_app_kit::{
     NSApplication, NSModalPanelWindowLevel, NSModalResponse, NSModalResponseOK, NSOpenPanel,
     NSSavePanel,
 };
-use objc2_foundation::{NSArray, NSString, NSURL};
+use objc2_foundation::{NSArray, NSOperationQueue, NSString, NSURL};
 
 use super::{menu, DialogKind, DialogRequest, DialogResult, Emit, Event};
 
 pub(super) struct Panels {
     emit: Emit,
-    open: Rc<Cell<bool>>,
+    open: Arc<AtomicBool>,
 }
 
 /// The extensions of the first filter (`*.mp3` → `mp3`); none = all files.
@@ -36,15 +41,31 @@ impl Panels {
     pub(super) fn new(emit: Emit) -> Panels {
         Panels {
             emit,
-            open: Rc::default(),
+            open: Arc::default(),
         }
     }
 
     /// False if a dialog is open already.
-    pub(super) fn show(&self, mtm: MainThreadMarker, token: u32, r: DialogRequest) -> bool {
-        if self.open.replace(true) {
+    pub(super) fn show(&self, _mtm: MainThreadMarker, token: u32, r: DialogRequest) -> bool {
+        if self.open.swap(true, Ordering::Relaxed) {
             return false;
         }
+        let me = Panels {
+            emit: self.emit.clone(),
+            open: Arc::clone(&self.open),
+        };
+        let make = RcBlock::new(move || {
+            if let Some(mtm) = MainThreadMarker::new() {
+                me.make(mtm, token, r.clone());
+            }
+        });
+        // SAFETY: the main queue runs the block, on this thread; what it holds
+        // may be dropped on any.
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&make) };
+        true
+    }
+
+    fn make(&self, mtm: MainThreadMarker, token: u32, r: DialogRequest) {
         let opens = (r.kind != DialogKind::SaveFile).then(|| {
             let p = NSOpenPanel::openPanel(mtm);
             p.setCanChooseFiles(r.kind != DialogKind::Folder);
@@ -81,12 +102,12 @@ impl Panels {
 
         let zh = !r.title.is_ascii();
         let edit = menu::add_edit_menu(mtm, zh);
-        let (emit, open, asked) = (self.emit.clone(), Rc::clone(&self.open), panel.clone());
+        let (emit, open, asked) = (self.emit.clone(), Arc::clone(&self.open), panel.clone());
         let done = RcBlock::new(move |response: NSModalResponse| {
             if let Some(i) = &edit {
                 menu::remove(i);
             }
-            open.set(false);
+            open.store(false, Ordering::Relaxed);
             let mut paths = Vec::new();
             if response == NSModalResponseOK {
                 let urls: Vec<Retained<NSURL>> = match &opens {
@@ -103,6 +124,5 @@ impl Panels {
             emit(Event::Dialog { token, result });
         });
         panel.beginWithCompletionHandler(&done);
-        true
     }
 }
