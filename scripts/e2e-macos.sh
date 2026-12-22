@@ -37,6 +37,8 @@ cleanup() {
     code=$?
     set +e
     [ -z "$PID" ] || kill -9 "$PID" 2>/dev/null
+    # (The work folder does not outlive a CI machine.)
+    [ -z "${WP_E2E_SHOTS:-}" ] || cp "$W/app.log" "$W/debug.log" "$SHOTS/" 2>/dev/null
     wait 2>/dev/null
     rm -rf -- "${RUN:?}"
     if [ $code -eq 0 ] && [ -z "${WP_E2E_KEEP:-}" ]; then rm -rf -- "${W:?}"; else echo "e2e: work folder kept: $W" >&2; fi
@@ -47,6 +49,7 @@ fail() {
     echo "e2e: FAILED: $*" >&2
     screencapture -x "$SHOTS/failed.png" 2>/dev/null || true
     [ ! -s "$W/app.log" ] || { echo "e2e: last lines of $W/app.log:" >&2; tail -n 20 "$W/app.log" >&2; }
+    [ ! -s "$W/debug.log" ] || { echo "e2e: the app's log:" >&2; tail -n 150 "$W/debug.log" >&2; }
     exit 1
 }
 warn() { echo "e2e: WARNING: $*" >&2; }

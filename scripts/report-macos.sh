@@ -48,6 +48,7 @@ FIRST="$MUSIC/01 First Tone.wav"; SECOND="$MUSIC/02 Second Tone.wav"; THIRD="$MU
 HOME_DATA="$HOME/Library/Application Support/WinPlayer"
 ID=local.winplayer.WinPlayer
 PID=""
+LOG=""
 bad=0
 
 say() { echo "report: $*"; }
@@ -69,11 +70,26 @@ until_ok() {
 }
 alive() { [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; }
 gone() { ! alive; }
-# The app's main window or strip: "number x y width height".
+# What a part that ran into its time limit left behind. (Only programs from
+# our own folders.)
+sweep() {
+    local p
+    for p in "$BIN" "^$DEBUG/WinPlayer" "^$DEBUG/examples/"; do
+        ! pkill -9 -f "$p" 2>/dev/null || say "ended what was left of $p"
+    done
+}
+# The app's main window or strip: "number x y width height". Without the tool
+# the app's own word for it has to do, and nothing can be clicked.
 window() {
+    if [ ! -x "$TOOL" ]; then
+        alive && { [ -z "$LOG" ] || grep -q 'viewable true' "$LOG"; }
+        return
+    fi
     limit 10 "$TOOL" wins "${PID:-0}" |
         awk '$2 <= 3 && $5 >= 200 && $6 >= 20 && $7 == "onscreen" { print $1, $3, $4, $5, $6; found = 1; exit } END { exit !found }'
 }
+# shellcheck disable=SC2317 # (called through until_ok)
+window_or_end() { gone || window; }
 windows() { limit 10 "$TOOL" wins "${PID:-0}" | awk '$7 == "onscreen" && $5 >= 20 && $6 >= 20' | wc -l | tr -d ' '; }
 # where NAME: what every thread does, now.
 where() {
@@ -93,8 +109,11 @@ look() {
     local id n=0
     sleep 1 # (the window's animation)
     if gone; then wrong "$1: the app is not running"; return; fi
-    limit 10 "$TOOL" wins "$PID" >"$OUT/$1-windows.txt" 2>&1
-    limit 10 "$TOOL" all >"$OUT/$1-all-windows.txt" 2>&1
+    : >"$OUT/$1-windows.txt"
+    if [ -x "$TOOL" ]; then
+        limit 10 "$TOOL" wins "$PID" >"$OUT/$1-windows.txt" 2>&1
+        limit 10 "$TOOL" all >"$OUT/$1-all-windows.txt" 2>&1
+    fi
     ps -o pid,state,time,rss,command -p "$PID" >"$OUT/$1-process.txt" 2>&1
     limit 15 screencapture -x "$OUT/$1-screen.png" || say "no picture of the screen"
     while read -r id; do
@@ -107,7 +126,8 @@ look() {
     else wrong "$1: no window on the screen"; where "$1"; fi
 }
 wait_window() { # NAME
-    until_ok 40 window && return
+    until_ok 40 window_or_end
+    window >/dev/null && return
     gone && { wrong "$1: the app ended before it showed a window"; return 1; }
     wrong "$1: no window after 40 s"
     hang "$1"
@@ -142,7 +162,7 @@ show() { # NAME: what the app said
     say "$1: its log:"; tail -n 120 "$OUT/$1.log"
     ! grep -q '^\[.*PANIC' "$OUT/$1.log" || wrong "$1: a panic: $(grep -m 1 -A 1 '^\[.*PANIC' "$OUT/$1.log" | tr '\n' ' ')"
     ! grep -q '^\[.*EXCEPTION' "$OUT/$1.log" || wrong "$1: an exception: $(grep -m 1 '^\[.*EXCEPTION' "$OUT/$1.log")"
-    grep -q ' active true, ' "$OUT/$1.log" || say "$1: no window was active when the app looked"
+    grep -q 'minimized [a-z]*, active true, ' "$OUT/$1.log" || say "$1: no window was active when the app looked"
     grep -q ' [1-9][0-9]* pictures' "$OUT/$1.log" || wrong "$1: the app has painted nothing"
     grep -q ' the event loop ended with 0' "$OUT/$1.log" || say "$1: the log has no proper end (Quit by the system ends the process inside the loop)"
 }
@@ -164,12 +184,13 @@ fresh() { # SETTINGS...: a data folder of our own
 # its top left).
 press() {
     local at x y
-    at="$(window)" || return 0
+    at="$(window)" && [ -n "$at" ] || return 0
     x="$(echo "$at" | cut -d' ' -f2)"; y="$(echo "$at" | cut -d' ' -f3)"
     limit 10 "$TOOL" click $((x + $1)) $((y + $2))
 }
 need() { # PROGRAM
-    if [ ! -x "$1" ] || [ ! -x "$TOOL" ]; then wrong "$1 or the tool is missing (see setup)"; exit 1; fi
+    [ -x "$TOOL" ] || say "there is no tool (see setup): no window lists, no clicks"
+    [ -x "$1" ] || { wrong "$1 is missing (see setup, and the builds)"; exit 1; }
 }
 trap stop EXIT
 
@@ -346,20 +367,21 @@ do_debug() {
 do_lldb() {
     need "$DEBUG/WinPlayer"
     fresh theme=light
+    # (`breakpoint command add` keeps only the last of several -o. And a
+    # command that fails ends the file: so what needs a process, or may not
+    # be liked by another version, is said when there is one.)
     cat >"$W/lldb.txt" <<EOF
 settings set target.env-vars RUST_BACKTRACE=1
-breakpoint set --name objc_exception_throw
-breakpoint command add 1 -o "bt 40" -o "po \$arg1" -o "continue"
-breakpoint set --name rust_panic
-breakpoint command add 2 -o "bt 60" -o "continue"
-process handle SIGTERM --stop false --notify true --pass true
+breakpoint set --name main --one-shot true --auto-continue true --command "process handle SIGTERM --stop false --notify true --pass true"
+breakpoint set --name objc_exception_throw --auto-continue true --command "bt 40" --command "po \$arg1"
+breakpoint set --func-regex "rust_panic\$" --auto-continue true --command "bt 60"
 process launch --stdout "$OUT/program-output.txt" --stderr "$OUT/program-output.txt" -- "$FIRST"
 EOF
-    WP_LOG="$OUT/program.log" limit 90 lldb --batch --source "$W/lldb.txt" \
+    WP_LOG="$OUT/program.log" limit 150 lldb --batch --source "$W/lldb.txt" \
         --one-line-on-crash "bt all" --one-line-on-crash "register read" --one-line-on-crash "quit 1" \
         "$DEBUG/WinPlayer" >"$OUT/lldb.txt" 2>&1 &
     local debugger=$!
-    until_ok 40 pgrep -f "^$DEBUG/WinPlayer" || wrong "the debugger did not start the app"
+    until_ok 90 pgrep -f "^$DEBUG/WinPlayer" || wrong "the debugger did not start the app"
     sleep 15
     pkill -TERM -f "^$DEBUG/WinPlayer"
     wait $debugger
@@ -371,21 +393,30 @@ EOF
 
 demo() { # NAME PROGRAM ARGS...: a picture of its windows
     local name=$1; shift
+    [ $failed -lt 4 ] || return
     "$@" >"$OUT/$name-output.txt" 2>&1 &
     PID=$!
-    if until_ok 15 window; then
+    until_ok 15 window_or_end
+    if window >/dev/null; then
         sleep 1 # (the popup comes a moment after the window)
-        limit 10 "$TOOL" wins "$PID" >"$OUT/$name-windows.txt"
+        [ ! -x "$TOOL" ] || limit 10 "$TOOL" wins "$PID" >"$OUT/$name-windows.txt"
         limit 15 screencapture -x "$OUT/$name.png"
         gone && wrong "$name: it ended by itself"
+        failed=0
     else
-        wrong "$name: no window"; where "$name"; tail -n 20 "$OUT/$name-output.txt"
+        failed=$((failed + 1))
+        if gone; then
+            wait "$PID"; wrong "$name: exit code $? before it showed a window"; PID=""
+        else
+            wrong "$name: no window"; where "$name"
+        fi
+        tail -n 20 "$OUT/$name-output.txt"
     fi
     stop
 }
 do_demos() {
     need "$DEBUG/examples/screens-demo"
-    local s theme
+    local s theme failed=0
     for theme in light dark; do
         for s in playlist albums songs history lyrics nolyrics menu options picker upnext empty mini ask; do
             demo "$s-$theme" "$DEBUG/examples/screens-demo" --pos 100,60 --theme $theme --screen $s
@@ -394,6 +425,7 @@ do_demos() {
     demo chinese-options "$DEBUG/examples/screens-demo" --pos 100,60 --theme light --screen options --zh
     demo parts-light "$DEBUG/examples/ui-demo" --pos 100,60 --theme light --parts
     demo parts-dark "$DEBUG/examples/ui-demo" --pos 100,60 --theme dark --parts
+    [ $failed -lt 4 ] || wrong "stopped after four demos in a row without a window"
     [ $bad -ne 0 ] || good "every screen opened"
 }
 
@@ -441,6 +473,7 @@ for path in sorted(glob.glob(sys.argv[1] + "/*.ips")):
 PY
 }
 
+sweep
 case "$part" in
     setup) do_setup ;;
     bundle) do_bundle ;;

@@ -20,15 +20,17 @@ func number(_ i: Int) -> Double {
 }
 
 func list(_ pid: Int?) {
-    let options: CGWindowListOption = pid == nil ? [.optionOnScreenOnly] : [.optionAll]
+    // (Nothing = all of them. Swift may not know the name of an option
+    // whose value is 0.)
+    let options: CGWindowListOption = pid == nil ? .optionOnScreenOnly : []
     let all = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
     for w in all {
         func value(_ key: CFString) -> Int {
-            return Int((w[key as String] as? Double) ?? 0)
+            return (w[key as String] as? NSNumber)?.intValue ?? 0
         }
         if let p = pid, value(kCGWindowOwnerPID) != p { continue }
         let bounds = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
-        let b = ["X", "Y", "Width", "Height"].map { Int((bounds[$0] as? Double) ?? 0) }
+        let b = ["X", "Y", "Width", "Height"].map { (bounds[$0] as? NSNumber)?.intValue ?? 0 }
         var line = "\(value(kCGWindowNumber)) \(value(kCGWindowLayer)) \(b[0]) \(b[1]) \(b[2]) \(b[3])"
         line += value(kCGWindowIsOnscreen) != 0 ? " onscreen" : " hidden"
         if pid == nil {
