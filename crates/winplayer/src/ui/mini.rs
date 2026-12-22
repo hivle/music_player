@@ -1,4 +1,4 @@
-//! Mini mode (360 × 64, always on top): cover, the LCD panel (title,
+//! Mini mode (360 × 64, on top unless switched off): cover, the LCD panel (title,
 //! artist, 7-segment elapsed time, a 3px progress line that seeks on
 //! click), the transport, volume and the two caption buttons (back to the
 //! full window, close). Right click opens the settings menu.
@@ -357,7 +357,9 @@ impl Handler for MiniWin {
         let is = |w: Option<WidgetId>| w == Some(e.id);
         match e.kind {
             EventKind::Custom(0) if is(ids.caption) => self.sh.cmd(Command::SetMini(false)),
-            EventKind::Custom(_) if is(ids.caption) => self.sh.cmd(Command::Close),
+            EventKind::Custom(_) if is(ids.caption) => {
+                self.sh.send(Do::CloseButton(Owner::Mini));
+            }
             EventKind::Changed { value, .. } if is(ids.lcd) => {
                 if s.player.duration > 0.0 {
                     self.sh.cmd(Command::Seek(value as f64 * s.player.duration));
@@ -446,6 +448,7 @@ impl Handler for MiniWin {
     }
 
     fn activation(&mut self, _ui: &mut Ui, active: bool, other: Option<WinId>) {
+        self.sh.activation();
         if !active && !self.sh.is_popup(other) {
             self.close_menus();
         }

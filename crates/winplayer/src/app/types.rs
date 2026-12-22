@@ -236,6 +236,10 @@ pub enum CloseAction {
     /// Hide to the notification area (setting "Close button minimises to
     /// tray" is on and the tray icon exists).
     HideToTray,
+    /// The user never chose and the tray icon exists: the title bar's ×
+    /// asks first ([`App::close_answered`](crate::app::App::close_answered)).
+    /// Any other way to close (Alt+F4, the taskbar, `taskkill`) exits.
+    Ask,
     /// Exit: call [`App::quit`](crate::app::App::quit).
     Quit,
 }

@@ -11,7 +11,10 @@
 //!   `SystemMediaTransportControls`; [`media_keys`]: the `RegisterHotKey`
 //!   fallback and `WM_APPCOMMAND` mapping;
 //! * [`dialogs`]: file / folder dialogs, message boxes, Show in Explorer;
-//! * [`icon`]: window and tray icons from the embedded `app.ico`.
+//! * [`icon`]: window and tray icons from the embedded `app.ico`;
+//! * [`front`]: the foreground window — full-screen games that our on-top
+//!   windows give way to, and when "Mini mode when I click away" acts
+//!   (the decisions are portable).
 //!
 //! Off Windows, [`unix`] answers what the app asks the system at start-up
 //! (Music folder, language, legacy code page), gives [`local_time`] its time
@@ -28,6 +31,7 @@ use crate::app::Command;
 
 #[cfg(windows)]
 pub mod dialogs;
+pub mod front;
 #[cfg(windows)]
 pub mod icon;
 #[cfg(windows)]

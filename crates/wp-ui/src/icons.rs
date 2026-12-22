@@ -23,6 +23,10 @@ pub enum Icon {
     ToMini,
     /// Caption: back to the full window, 14.
     ToFull,
+    /// Caption: not always on top (a pushpin lying at an angle), 14.
+    Pin,
+    /// Caption: always on top (the pushpin stuck in, blue), 14.
+    Pinned,
     /// Caption: skin T-shirt, half light / half dark, 16 × 14.
     Skin,
     /// Caption: minimise, 10.
@@ -98,6 +102,8 @@ impl Icon {
             Icon::Gear
             | Icon::ToMini
             | Icon::ToFull
+            | Icon::Pin
+            | Icon::Pinned
             | Icon::Search
             | Icon::Playlist
             | Icon::Albums
@@ -130,6 +136,9 @@ const SKIN_SHIRT: &str = "M5.4 1 L1 3.3 L2.6 6.9 L4.2 6.1 V13 H11.8 V6.1 L13.4 6
 const TO_MINI_FRAME: &str = "M0.5 1 H12 V10 H0.5 Z M1.5 3.5 V9 H11 V3.5 Z";
 const TO_FULL_FRAME: &str = "M1 1 H13 V13 H1 Z M2 4.5 V12 H12 V4.5 Z";
 const TO_FULL_ARROW: &str = "M3.6 10.2 L7.4 6.4 L6 5 H10 V9 L8.6 7.6 L4.8 11.4 Z";
+/// A pushpin from the side: head, collar, flange; the needle is apart.
+const PIN: &str = "M4 1 H10 V2.6 H9.2 V5.8 L11 7.6 V8.9 H3 V7.6 L4.8 5.8 V2.6 H4 Z";
+const PIN_NEEDLE: &str = "M6.4 8.9 H7.6 V12.4 L7 13.4 L6.4 12.4 Z";
 const CROSS: &str = "M1.6 1.6 L8.4 8.4 M8.4 1.6 L1.6 8.4";
 const DD: &str = "M0 0 H7 L3.5 4 Z";
 const SB_UP: &str = "M0 4 H7 L3.5 0 Z";
@@ -266,6 +275,30 @@ pub fn draw(p: &mut Painter, icon: Icon, dest: Rect, color: Rgba) {
             p.fill_path_evenodd(TO_FULL_FRAME, t.c(C::CapGlyph));
             p.fill_path(TO_FULL_ARROW, t.c(C::CapGlyph));
             p.fill_rect(r(2.0, 2.0, 10.0, 2.5), Fill::Pair(t.icon(IconGrad::Blue)));
+        }
+        Icon::Pin => {
+            for (dy, col) in [(1.0, t.c(C::CapGlyphDrop)), (0.0, color)] {
+                p.save_transform(
+                    Xform::rotation_around(45.0, 7.0, 7.0) * Xform::translation(0.0, dy),
+                );
+                p.fill_path(PIN, col);
+                p.fill_path(PIN_NEEDLE, col);
+                p.restore();
+            }
+        }
+        Icon::Pinned => {
+            p.translate(0.0, 1.0);
+            p.fill_path(PIN, t.c(C::CapGlyphDrop));
+            p.restore();
+            p.fill_path(PIN_NEEDLE, color);
+            let hc = t.high_contrast.is_some();
+            if hc {
+                p.fill_path(PIN, color);
+            } else {
+                p.fill_path(PIN, Fill::Pair(t.icon(IconGrad::Blue)));
+                let bs = blue_stroke(p);
+                p.stroke_path(PIN, bs, 0.9, Stroke::Round);
+            }
         }
         Icon::Skin => {
             p.translate(0.0, 1.0);

@@ -493,7 +493,7 @@ fn volume_and_settings() {
     assert_eq!(h.app.theme_mode(), ThemeMode::FollowWindows);
     h.app.set_theme_mode(ThemeMode::Dark);
     assert!(h.take().contains(&AppEvent::ThemeChanged(ThemeMode::Dark)));
-    assert_eq!(h.app.close_action(), CloseAction::Quit);
+    assert_eq!(h.app.close_action(), CloseAction::Ask, "never chosen");
     h.app.set_close_to_tray(true);
     assert_eq!(h.app.close_action(), CloseAction::HideToTray);
     h.app.set_resume_on_start(false);
@@ -809,4 +809,84 @@ fn stale_stall_is_ignored() {
         h.app.now_playing().map(|t| t.path.as_str()),
         Some(b.as_str())
     );
+}
+
+#[test]
+fn the_close_button_asks_until_the_user_has_chosen() {
+    let tmp = TempDir::new("app_close_ask");
+    let ini =
+        |data: &str| std::fs::read_to_string(paths::join(data, "settings.ini")).unwrap_or_default();
+
+    // Not remembered: asks again next time.
+    let data = tmp.path("once");
+    let mut h = Harness::new(&data, None);
+    assert_eq!(h.app.close_action(), CloseAction::Ask);
+    assert_eq!(
+        h.app.close_answered(true, false),
+        Some(CloseAction::HideToTray)
+    );
+    assert!(!ini(&data).contains("close_to_tray"));
+    assert_eq!(h.app.close_action(), CloseAction::Ask);
+    // The question said where the app goes: no hint after it.
+    h.app.note_closed_to_tray();
+    assert!(h.host.notices.borrow().is_empty());
+
+    // "Exit", remembered: the default, but written down as a choice.
+    assert_eq!(h.app.close_answered(false, true), Some(CloseAction::Quit));
+    assert!(ini(&data).contains("general.close_to_tray=0"));
+    assert_eq!(h.app.close_action(), CloseAction::Quit);
+    h.app.quit();
+    drop(h);
+    let mut h = Harness::new(&data, None);
+    assert_eq!(h.app.close_action(), CloseAction::Quit, "after a restart");
+    // The Options item still changes it.
+    h.app.set_close_to_tray(true);
+    assert_eq!(h.app.close_action(), CloseAction::HideToTray);
+
+    // "Keep in tray", remembered.
+    let data = tmp.path("tray");
+    let mut h = Harness::new(&data, None);
+    assert_eq!(
+        h.app.close_answered(true, true),
+        Some(CloseAction::HideToTray)
+    );
+    assert!(ini(&data).contains("general.close_to_tray=1"));
+    assert_eq!(h.app.close_action(), CloseAction::HideToTray);
+}
+
+#[test]
+fn always_on_top_for_the_main_window_and_the_strip() {
+    let tmp = TempDir::new("app_on_top");
+    let data = tmp.path("data");
+    let mut h = Harness::new(&data, None);
+    let state = |h: &Harness| (h.app.on_top(), h.app.mini_on_top());
+    // As before the pin existed: only the strip is on top.
+    assert_eq!(state(&h), (false, true));
+    h.take();
+    h.app.set_on_top(true);
+    assert_eq!(state(&h), (true, true));
+    assert!(h.take().contains(&AppEvent::SettingsChanged));
+    // Trying the pin leaves the strip as it was.
+    h.app.set_on_top(false);
+    assert_eq!(state(&h), (false, true));
+    // Switched off on the strip: off for good, also with the pin on before.
+    h.app.set_on_top(true);
+    h.app.set_mini(true);
+    h.app.set_on_top(false);
+    assert_eq!(state(&h), (false, false));
+    // The pin still holds for both.
+    h.app.set_mini(false);
+    h.app.set_on_top(true);
+    assert_eq!(state(&h), (true, true));
+    assert!(
+        !h.app.over_borderless() && !h.app.auto_mini(),
+        "off by default"
+    );
+    h.app.set_over_borderless(true);
+    h.app.set_auto_mini(true);
+    // Saved at once.
+    drop(h);
+    let h = Harness::new(&data, None);
+    assert_eq!(state(&h), (true, true));
+    assert!(h.app.over_borderless() && h.app.auto_mini());
 }

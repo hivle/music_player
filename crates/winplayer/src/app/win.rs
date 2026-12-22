@@ -190,6 +190,10 @@ impl Host for Inner {
     }
 
     fn notify(&self, notice: &Notice) {
+        // Nothing over an exclusive full-screen game.
+        if shell::front::exclusive_full_screen() {
+            return;
+        }
         // Called from inside the App: `try_borrow` in case the tray is
         // busy (it never is on this path; a skipped notice is harmless).
         if let Ok(mut t) = self.tray.try_borrow_mut() {

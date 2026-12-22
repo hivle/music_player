@@ -388,6 +388,11 @@ impl FakeModel {
                 folders: vec!["C:\\Users\\Demo\\Music".into()],
                 scanning: false,
                 close_to_tray: false,
+                ask_close: true,
+                on_top: false,
+                mini_on_top: true,
+                over_borderless: false,
+                auto_mini: false,
                 resume: true,
                 language: Language::Auto,
                 theme: wp_ui::theme::Mode::FollowWindows,
@@ -1074,7 +1079,25 @@ impl ViewModel for FakeModel {
             }
             Command::Rescan => {}
             Command::SetLanguage(l) => self.settings.language = l,
-            Command::SetCloseToTray(on) => self.settings.close_to_tray = on,
+            Command::SetCloseToTray(on) => {
+                self.settings.close_to_tray = on;
+                self.settings.ask_close = false;
+            }
+            Command::CloseAnswer { tray, remember } => {
+                if remember {
+                    self.apply(Command::SetCloseToTray(tray));
+                }
+            }
+            Command::SetOnTop(on) => {
+                if self.view.mini {
+                    self.settings.mini_on_top = on;
+                    self.settings.on_top &= on;
+                } else {
+                    self.settings.on_top = on;
+                }
+            }
+            Command::SetOverBorderless(on) => self.settings.over_borderless = on,
+            Command::SetAutoMini(on) => self.settings.auto_mini = on,
             Command::SetResume(on) => self.settings.resume = on,
             Command::SetNotify(on) => self.settings.notify = on,
             Command::SetUpdateCheck(on) => {

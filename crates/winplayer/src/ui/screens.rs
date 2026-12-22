@@ -24,6 +24,7 @@ use super::metrics;
 use super::mini::MiniWin;
 use super::model::*;
 use super::popup::{self, Anchor, PopupReq, PopupWin};
+use crate::shell::front::{self, AutoMini, Cover, MainState, Report, Want, Watch};
 
 /// Everything the screens draw, read from the model in one go.
 pub(super) struct Snap {
@@ -80,6 +81,8 @@ pub(super) enum Do {
     Theme(Mode),
     /// The skin button: flip Light ↔ Dark, tell the model.
     FlipTheme,
+    /// The title bar's × of this window: asks the first time, else closes.
+    CloseButton(Owner),
 }
 
 /// Which window a popup hangs from.
@@ -114,6 +117,15 @@ pub(super) struct Shared {
     /// own opener must not reopen it).
     pub closed: Cell<Option<(popup::Kind, Instant)>>,
     pub mini_pos: Cell<Option<(i32, i32)>>,
+    /// Watches the foreground window while "Always on top" or "Mini mode
+    /// when I click away" needs it.
+    watch: Watch,
+    auto: Cell<AutoMini>,
+    /// The strip is (or is about to be) there because the user clicked
+    /// away, not because they asked for it.
+    auto_strip: Cell<bool>,
+    /// The full-screen window in front, and how it covers the screen.
+    cover: Cell<Option<(WinId, Cover)>>,
 }
 
 impl Shared {
@@ -291,6 +303,24 @@ impl Shared {
                     }
                     model_changed = true;
                 }
+                Do::CloseButton(owner) => {
+                    // Asked now: the tray icon may have come or gone since
+                    // the last re-read.
+                    let ask = self
+                        .model
+                        .try_borrow()
+                        .is_ok_and(|m| m.settings().ask_close);
+                    let right = self.owner_win(owner).and_then(|w| match owner {
+                        Owner::Main => w.with::<MainWin, _>(|_, ui| ui.size().0 - 9.0),
+                        Owner::Mini => w.with::<MiniWin, _>(|_, ui| ui.size().0 - 7.0),
+                    });
+                    match right {
+                        Some(r) if ask => {
+                            self.open(PopupReq::AskClose, Anchor::ask_close(owner, r), 0);
+                        }
+                        _ => self.cmd(Command::Close),
+                    }
+                }
                 Do::Close(level) => self.close_popups(level, false),
                 Do::Open(req, anchor, level) => {
                     if model_changed {
@@ -351,6 +381,7 @@ impl Shared {
         } else if !snap.view.mini && mini_alive {
             self.close_mini();
         }
+        self.sync_on_top();
         let main = self.main.borrow().clone();
         if let Some(m) = main.filter(Window::alive) {
             m.with::<MainWin, _>(|h, ui| h.sync(ui, &snap, missed));
@@ -427,6 +458,11 @@ impl Shared {
 
     fn open_mini(self: &Rc<Self>) {
         self.close_popups(0, false);
+        let auto = self.auto_strip.get();
+        let under = self
+            .main_id()
+            .and_then(|m| self.yields_to(m))
+            .filter(|_| auto);
         let pos = self.mini_pos.get().or_else(|| {
             // Default: the main window's top-left.
             let r = self.main.borrow().clone()?.rect()?;
@@ -436,13 +472,18 @@ impl Shared {
             title: "WinPlayer".into(),
             size: (360.0, 64.0),
             pos,
-            topmost: true,
+            // Not over the full-screen window the user went to.
+            topmost: self.snap().settings.mini_on_top && under.is_none(),
             ..WindowOptions::default()
         };
         if let Some(w) = Window::create(opts, MiniWin::new(self.clone())) {
             let snap = self.snap();
             w.with::<MiniWin, _>(|h, ui| h.sync(ui, &snap));
-            w.show(true);
+            // The user is at another window: do not take the keyboard.
+            w.show(!auto);
+            if let Some(f) = under {
+                front::place_below(w.id(), f);
+            }
             *self.mini.borrow_mut() = Some(w);
             let main = self.main.borrow().clone();
             if let Some(m) = main {
@@ -452,6 +493,7 @@ impl Shared {
     }
 
     fn close_mini(self: &Rc<Self>) {
+        self.auto_strip.set(false);
         self.close_popups(0, false);
         let mini = self.mini.borrow_mut().take();
         if let Some(w) = mini {
@@ -463,6 +505,103 @@ impl Shared {
                 m.show(true);
             }
             w.destroy();
+        }
+    }
+
+    // ---- always on top, full-screen windows, mini mode when I click away ----
+
+    /// The main window or the strip was activated or deactivated.
+    pub fn activation(&self) {
+        self.watch.activation();
+    }
+
+    fn main_id(&self) -> Option<WinId> {
+        self.owner_id(Owner::Main)
+    }
+
+    /// The full-screen window that our window `w` has to stay under now.
+    fn yields_to(&self, w: WinId) -> Option<WinId> {
+        let (win, cover) = self.cover.get()?;
+        let over = self.snap.borrow().settings.over_borderless;
+        front::must_yield(cover, front::same_monitor(w, win), over).then_some(win)
+    }
+
+    /// Watches what the settings need watched, and applies "Always on top"
+    /// to both windows.
+    fn sync_on_top(&self) {
+        let snap = self.snap();
+        let st = &snap.settings;
+        let on_top = if snap.view.mini {
+            st.mini_on_top
+        } else {
+            st.on_top
+        };
+        self.watch.set(Want {
+            front: st.auto_mini,
+            cover: on_top,
+        });
+        if !on_top {
+            self.cover.set(None);
+        }
+        for (owner, want) in [(Owner::Main, st.on_top), (Owner::Mini, st.mini_on_top)] {
+            let Some(w) = self.owner_win(owner) else {
+                continue;
+            };
+            let id = w.id();
+            let under = self.yields_to(id).filter(|_| want);
+            let on = want && under.is_none();
+            if front::is_topmost(id) != on {
+                match owner {
+                    Owner::Main => w.with::<MainWin, _>(|_, ui| ui.set_topmost(on)),
+                    Owner::Mini => w.with::<MiniWin, _>(|_, ui| ui.set_topmost(on)),
+                };
+            }
+            // At every look: the full-screen window may only now have come
+            // to the top of the ordinary ones.
+            if let Some(f) = under {
+                front::place_below(id, f);
+            }
+        }
+    }
+
+    /// The foreground window changed, or the one there went full screen or
+    /// back (from the event loop).
+    fn front_changed(&self, r: Report) {
+        self.cover.set(
+            r.window
+                .filter(|_| r.cover != Cover::None)
+                .map(|w| (w, r.cover)),
+        );
+        self.sync_on_top();
+        let snap = self.snap();
+        let mini = self.owner_id(Owner::Mini);
+        if mini.is_some() {
+            // The taskbar button of a strip that came by itself brings the
+            // app back as the user left it.
+            if r.from_taskbar && self.auto_strip.get() && r.window == mini {
+                self.cmd(Command::SetMini(false));
+            }
+            return;
+        }
+        if !snap.settings.auto_mini || snap.view.mini {
+            return;
+        }
+        let Some(main) = self.owner_win(Owner::Main) else {
+            return;
+        };
+        let state = MainState {
+            id: main.id(),
+            on_screen: main.visible() && !main.is_minimized(),
+            // A modal dialog runs inside a command, or disables its owner.
+            enabled: !self.busy.get() && front::is_enabled(main.id()),
+            moving: front::is_moving(),
+        };
+        let mut auto = self.auto.get();
+        let go = auto.report(&r, state);
+        self.auto.set(auto);
+        if go {
+            self.auto_strip.set(true);
+            self.cmd(Command::SetMini(true));
         }
     }
 }
@@ -508,6 +647,8 @@ pub enum Demo {
     FocusList,
     /// The settings menu with its Options submenu open.
     OptionsMenu,
+    /// The question of the first click on ×.
+    AskClose,
 }
 
 /// The screens: main window, mini mode and popups.
@@ -529,7 +670,7 @@ impl Screens {
         if snap.settings.theme != theme::mode() {
             window::set_theme_mode(snap.settings.theme);
         }
-        let sh = Rc::new_cyclic(|me| Shared {
+        let sh = Rc::new_cyclic(|me: &Weak<Shared>| Shared {
             me: me.clone(),
             model,
             queue: RefCell::new(VecDeque::new()),
@@ -545,6 +686,17 @@ impl Screens {
             popups: RefCell::new(Vec::new()),
             closed: Cell::new(None),
             mini_pos: Cell::new(None),
+            watch: {
+                let me = me.clone();
+                Watch::new(move |r| {
+                    if let Some(sh) = me.upgrade() {
+                        sh.front_changed(r);
+                    }
+                })
+            },
+            auto: Cell::new(AutoMini::default()),
+            auto_strip: Cell::new(false),
+            cover: Cell::new(None),
         });
         let w = opts.width.unwrap_or(metrics::MIN_W).max(metrics::MIN_W);
         let h = opts
@@ -567,6 +719,7 @@ impl Screens {
         } else if opts.show {
             main.show(true);
         }
+        sh.sync_on_top();
         Some(Screens { sh })
     }
 
@@ -603,6 +756,10 @@ impl Screens {
         if let Some(w) = w {
             w.show(true);
             w.restore_and_focus();
+        }
+        // A strip that came by itself: the user is back.
+        if self.sh.auto_strip.get() && self.sh.owner_id(Owner::Mini).is_some() {
+            self.sh.cmd(Command::SetMini(false));
         }
     }
 
@@ -686,6 +843,7 @@ impl Screens {
                 // menu exists (`demo_settle`).
                 DEMO_SUB.with(|d| d.set(true));
             }
+            Demo::AskClose => sh.send(Do::CloseButton(Owner::Main)),
             Demo::Picker => {
                 let top = main.with::<MainWin, _>(|h, _| h.top()).unwrap_or(0.0);
                 sh.send(Do::Open(PopupReq::Picker, Anchor::picker(top), 0));

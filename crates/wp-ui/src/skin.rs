@@ -223,6 +223,10 @@ pub enum CapKind {
     Skin,
     /// Settings gear with ▾.
     Settings,
+    /// Always on top, off (a tilted pin).
+    Pin,
+    /// Always on top, on (looks pressed, a blue pin).
+    Pinned,
     /// Go to mini mode.
     Mini,
     /// Back to the full window (in mini mode).
@@ -256,6 +260,7 @@ pub fn caption_segment(
     bottom_radius: (bool, bool),
 ) {
     let t = p.theme;
+    let latched = latched || kind == CapKind::Pinned;
     let face = Rect::new(r.l, r.t, if last { r.r } else { r.r - 1.0 }, r.b);
     // Round the outer bottom corners with the group (clip a rounded fill).
     let fill: Fill = if kind == CapKind::Close {
@@ -336,6 +341,16 @@ pub fn caption_segment(
                 t.c(C::CapGlyph),
             );
         }
+        CapKind::Pin | CapKind::Pinned => icons::draw(
+            p,
+            if kind == CapKind::Pinned {
+                Icon::Pinned
+            } else {
+                Icon::Pin
+            },
+            Rect::xywh(cx - 7.0, cy - 7.0, 14.0, 14.0),
+            t.c(C::CapGlyph),
+        ),
         CapKind::Mini => icons::draw(
             p,
             Icon::ToMini,

@@ -393,13 +393,24 @@ fn caption_items() -> Vec<CapItem> {
         w,
         tooltip: tip,
     };
+    // The pin is first: at the outer end it leaves the others where the
+    // design has them.
     vec![
+        item(CapKind::Pin, 26.0, pin_tooltip(false).into()),
         item(CapKind::Skin, 26.0, theme::skin_tooltip()),
         item(CapKind::Settings, 34.0, tr("Settings", "设置").into()),
         item(CapKind::Mini, 26.0, tr("Mini mode", "迷你模式").into()),
         item(CapKind::Minimize, 26.0, tr("Minimise", "最小化").into()),
         item(CapKind::Close, 38.0, tr("Close", "关闭").into()),
     ]
+}
+
+fn pin_tooltip(on: bool) -> &'static str {
+    if on {
+        tr("Always on top: on (click: off)", "总在最前：开（点击：关）")
+    } else {
+        tr("Always on top: off (click: on)", "总在最前：关（点击：开）")
+    }
 }
 
 fn tab_label(t: Tab) -> &'static str {
@@ -719,13 +730,27 @@ impl MainWin {
             } else {
                 tr("Close", "关闭")
             };
+            let pinned = s.settings.on_top;
+            let pin_changed = old.as_ref().is_some_and(|o| o.settings.on_top != pinned);
             ui.update::<CaptionBar, _>(id, |cb| {
                 if let Some(it) = cb.items.last_mut() {
                     if it.tooltip != tip {
                         it.tooltip = tip.into();
                     }
                 }
+                let kind = if pinned {
+                    CapKind::Pinned
+                } else {
+                    CapKind::Pin
+                };
+                if let Some(it) = cb.items.first_mut().filter(|it| it.kind != kind) {
+                    it.kind = kind;
+                    it.tooltip = pin_tooltip(pinned).into();
+                }
             });
+            if pin_changed {
+                ui.refresh_tooltip(); // the pointer is still on it
+            }
         }
         if let Some(id) = ids.lcd {
             // Nothing loaded: NEXT is not a button (no ▾, no hover).
@@ -1252,7 +1277,7 @@ impl MainWin {
         let ids = self.ids;
         if let Some(id) = ids.caption {
             ui.update::<CaptionBar, _>(id, |cb| {
-                cb.latched = (open == Some(Kind::Settings)).then_some(1);
+                cb.latched = (open == Some(Kind::Settings)).then_some(2);
             });
         }
         if let Some(id) = ids.picker {
@@ -1671,18 +1696,19 @@ impl Handler for MainWin {
         let is = |w: Option<WidgetId>| w == Some(e.id);
         match e.kind {
             EventKind::Custom(i) if is(ids.caption) => match i {
-                0 => self.sh.send(Do::FlipTheme),
-                1 => self.toggle_popup(
+                0 => self.sh.cmd(Command::SetOnTop(!s.settings.on_top)),
+                1 => self.sh.send(Do::FlipTheme),
+                2 => self.toggle_popup(
                     Kind::Settings,
                     PopupReq::Settings,
                     Anchor::settings(self.w - 9.0),
                 ),
-                2 => self.sh.cmd(Command::SetMini(true)),
-                3 => {
+                3 => self.sh.cmd(Command::SetMini(true)),
+                4 => {
                     ui.minimize();
                     self.sh.cmd(Command::Minimized);
                 }
-                _ => self.sh.cmd(Command::Close),
+                _ => self.sh.send(Do::CloseButton(Owner::Main)),
             },
             EventKind::Custom(_) if is(ids.list) => self.list_out(ui),
             EventKind::Custom(1) if is(ids.lyrics) => {
@@ -1821,7 +1847,7 @@ impl Handler for MainWin {
 
     fn theme_changed(&mut self, ui: &mut Ui) {
         if let Some(id) = self.ids.caption {
-            ui.update::<CaptionBar, _>(id, |cb| cb.items[0].tooltip = theme::skin_tooltip());
+            ui.update::<CaptionBar, _>(id, |cb| cb.items[1].tooltip = theme::skin_tooltip());
         }
     }
 
@@ -1905,6 +1931,7 @@ impl Handler for MainWin {
     }
 
     fn activation(&mut self, _ui: &mut Ui, active: bool, other: Option<WinId>) {
+        self.sh.activation();
         if !active && !self.sh.is_popup(other) {
             self.close_menus();
         }

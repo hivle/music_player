@@ -992,6 +992,11 @@ impl ViewModel for Bridge {
             folders: a.folders().to_vec(),
             scanning: a.scan_status().scanning,
             close_to_tray: a.close_to_tray(),
+            ask_close: a.close_action() == CloseAction::Ask,
+            on_top: a.on_top(),
+            mini_on_top: a.mini_on_top(),
+            over_borderless: a.over_borderless(),
+            auto_mini: a.auto_mini(),
             resume: a.resume_on_start(),
             language: match a.language() {
                 app::Language::Auto => Language::Auto,
@@ -1189,6 +1194,18 @@ impl ViewModel for Bridge {
                 }
             }
             Command::SetCloseToTray(on) => self.call(|a| a.set_close_to_tray(on)),
+            Command::CloseAnswer { tray, remember } => {
+                let mut action = None;
+                self.call(|a| action = a.close_answered(tray, remember));
+                match action {
+                    Some(CloseAction::Quit) => self.call(App::quit),
+                    Some(_) => self.shell.hide_window(),
+                    None => {}
+                }
+            }
+            Command::SetOnTop(on) => self.call(|a| a.set_on_top(on)),
+            Command::SetOverBorderless(on) => self.call(|a| a.set_over_borderless(on)),
+            Command::SetAutoMini(on) => self.call(|a| a.set_auto_mini(on)),
             Command::SetResume(on) => self.call(|a| a.set_resume_on_start(on)),
             Command::SetNotify(on) => self.call(|a| a.set_notify_on_track_change(on)),
             Command::SetUpdateCheck(on) => self.call(|a| a.set_update_check(on)),
@@ -3058,6 +3075,52 @@ mod tests {
         f.b.command(Command::Close);
         assert!(f.app.borrow().is_quitting());
         assert_eq!(f.host.notices.borrow().len(), 1);
+    }
+
+    #[test]
+    fn the_close_question_and_its_answers() {
+        let tmp = TempDir::new("bridge_ask");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        assert!(f.b.settings().ask_close);
+        f.b.command(Command::CloseAnswer {
+            tray: true,
+            remember: true,
+        });
+        assert_eq!(f.hidden.get(), 1);
+        let s = f.b.settings();
+        assert!(s.close_to_tray && !s.ask_close);
+        // From now on × closes to the tray, and says nothing more.
+        f.b.command(Command::Close);
+        assert_eq!(f.hidden.get(), 2);
+        assert!(f.host.notices.borrow().is_empty());
+        assert!(!f.app.borrow().is_quitting());
+        f.b.command(Command::CloseAnswer {
+            tray: false,
+            remember: false,
+        });
+        assert!(f.app.borrow().is_quitting());
+
+        // Closed in another way (Alt+F4, taskkill) without a choice: exits
+        // as ever, no question.
+        let tmp = TempDir::new("bridge_ask_other");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        f.b.command(Command::Close);
+        assert!(f.app.borrow().is_quitting());
+        assert_eq!(f.hidden.get(), 0);
+    }
+
+    #[test]
+    fn the_window_switches_reach_the_settings() {
+        let tmp = TempDir::new("bridge_window_switches");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let s = f.b.settings();
+        assert!(!s.on_top && s.mini_on_top && !s.over_borderless && !s.auto_mini);
+        f.b.command(Command::SetOnTop(true));
+        f.b.command(Command::SetOverBorderless(true));
+        f.b.command(Command::SetAutoMini(true));
+        let s = f.b.settings();
+        assert!(s.on_top && s.mini_on_top && s.over_borderless && s.auto_mini);
+        assert!(f.events.borrow().contains(&AppEvent::SettingsChanged));
     }
 
     #[test]

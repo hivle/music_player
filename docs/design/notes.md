@@ -9,7 +9,7 @@ Every edge sits on x=8 and x=330. That now includes the lyric line, which has a 
 - **7-segment LCD** with elapsed time · `NEXT <song> ▾` · `/ 3:47`. It is the only place time appears and the only way into Up next (click NEXT; the right-click menu only offers Play next).
   The total is plain 11px tabular text in the same m:ss format as the list durations. Only the elapsed time uses 7-segment digits.
 - **Slim karaoke lyric line** under the cover and info (current line + translation), drawn as a faint inset display with a 2px accent bar on the left. Click it, the cover, or Lyrics to open full lyrics.
-- **Compact caption group** hanging from the top edge: skin | settings ▾ | mini | minimise | close. There is no maximise.
+- **Compact caption group** hanging from the top edge: pin (added later, see below) | skin | settings ▾ | mini | minimise | close. There is no maximise.
 - **Blue gel Play button** in both themes. Prev and Next stay neutral, so the main action is always the one coloured button.
 - Seek knob with a blue centre dot, the "Click a line to jump there" hint, and "▶ 0:55" on a hovered lyric line.
 
@@ -29,6 +29,15 @@ Every edge sits on x=8 and x=330. That now includes the lyric line, which has a 
 - Download opens the release's https page (it is absent when the version file names none). × hides that version for good and the layout goes back. The text's tooltip is the release's one-line note. The text ellipsizes first; the link and × keep their place on the right at any width.
 - It is not a Tab stop and a click on it leaves the list's keyboard focus alone. Mini mode has no banner. A build without an update address never shows it, and then nothing of it is laid out or drawn.
 
+## Pin, click-away and the × question (added after the mockups)
+- **Pin** (always on top): a 26px button at the left end of the caption group, so every button of the mockup keeps its place. Off: a charcoal (white in dark) pushpin lying at 45°. On: the segment looks pressed, as the gear does while its menu is open, and the pin stands upright in the blue of the other two-colour glyphs. Tooltip "Always on top: off (click: on)" / "总在最前：关（点击：开）".
+- The mini strip has no room for a pin; its right-click menu has the same Options. **"Always on top" in Options is the switch of the window the menu belongs to.** The strip was always on top before there was a pin, and stays so by default. The main window's pin holds for the strip as well; taking the pin out leaves the strip as it was. Switching it off in the strip's menu lets both go.
+- **Full screen**: an on-top window goes under an exclusive full-screen game on any monitor, and under a borderless full-screen window (a borderless game, a video, a browser after F11) on its own monitor, and returns when that window is left. With "Stay on top of borderless full screen" it goes under exclusive ones only. No tray notification appears over an exclusive game.
+  Windows' "full-screen optimizations" run many games that ask for exclusive mode as a borderless window. Windows then reports them as borderless, and WinPlayer cannot tell: with that option on, the window stays above such a game.
+- **Mini mode when I click away** (off by default): only another application's window counts. The desktop, the taskbar, Start, the task switcher, our own popups and dialogs do not, nor does minimising or closing to the tray. While a mouse button is held it waits for the release, so a file can be dragged from Explorer onto the window; a window a file was dropped on stays. The strip does not take the keyboard. Its taskbar button and the tray icon bring the full window back; a strip the user asked for stays a strip.
+- **The × question**: a 262px popup in the name prompt's style under the caption group: band "Close WinPlayer", "Keep playing in the tray, or exit?", a ticked "Remember my choice", **Keep in tray** (default button) and **Exit**. Tab, ←/→, Space and Enter work; Esc or a click elsewhere leaves the window open. The strip's × asks the same. Alt+F4, the taskbar's Close and `taskkill` never ask: without a choice they exit, as before. Without a tray icon × exits.
+- **Options** has three groups now (window; closing, notifications, start; import), then Language: 284px wide, 285px high with the update item, inside the smallest window's 480px.
+
 ## How the themes map (same role, two values)
 | role | light (Silver) | dark (Midnight) |
 |---|---|---|
@@ -45,7 +54,7 @@ The text drop flips: a white emboss in light, a black etch in dark. Colour icons
 Contrast was checked: body and meta text are at least 4.2:1 in both themes. Only the deliberately faded lyric lines go below 4:1.
 
 ## Switching
-- **Skin button (换肤)**: a T-shirt, half light and half dark, is the first caption button, left of the gear. QQ Music 2010 and 千千静听 had a skin button in the same place.
+- **Skin button (换肤)**: a T-shirt, half light and half dark, is left of the gear (the pin, added later, is left of it). QQ Music 2010 and 千千静听 had a skin button in the same place.
   One click flips the visible theme **Light ↔ Dark** and saves that choice.
   The tooltip names the current mode, e.g. "Skin: Light (Follow Windows) · click: Dark".
 - **Settings ▾ → Theme** is now the first group: Light / Dark / Follow Windows as radio items, then Music folders…, About and Exit.

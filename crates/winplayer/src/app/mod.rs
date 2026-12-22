@@ -111,6 +111,18 @@ pub mod keys {
     pub const RESUME: &str = "general.resume";
     /// Close button hides to the tray (default false).
     pub const CLOSE_TO_TRAY: &str = "general.close_to_tray";
+    /// Main window always on top (the pin; default false). The mini strip
+    /// is on top with it. New with the Rust app.
+    pub const ON_TOP: &str = "window.on_top";
+    /// The mini strip stays on top although the main window is not pinned
+    /// (default true, as it always did). New with the Rust app.
+    pub const MINI_ON_TOP: &str = "window.mini.on_top";
+    /// On-top windows stay above borderless full-screen windows too
+    /// (default false). New with the Rust app.
+    pub const OVER_BORDERLESS: &str = "window.over_borderless";
+    /// Mini mode when another application is activated (default false). New
+    /// with the Rust app.
+    pub const AUTO_MINI: &str = "window.auto_mini";
     /// `en`, `zh`, empty = automatic.
     pub const LANGUAGE: &str = "ui.language";
     /// `light`, `dark`, `system` (default).
@@ -1165,12 +1177,97 @@ impl App {
 
     /// Sets "Close button minimises to tray".
     pub fn set_close_to_tray(&mut self, on: bool) {
-        if self.close_to_tray() == on {
+        // Saved also when it is the default: the user has chosen now, and
+        // the close button need not ask any more.
+        let changed = self.close_to_tray() != on;
+        if !changed && self.close_chosen() {
             return;
         }
         self.settings.set_bool(keys::CLOSE_TO_TRAY, on);
         let _ = self.settings.save();
+        if changed {
+            self.emit(AppEvent::SettingsChanged);
+        }
+    }
+
+    /// The user has said what the close button does (or an earlier version
+    /// saved it).
+    fn close_chosen(&self) -> bool {
+        self.settings.has(keys::CLOSE_TO_TRAY)
+    }
+
+    /// The answer to "Keep playing in the tray, or exit?" ([`CloseAction::Ask`]):
+    /// saves it if the user wants it remembered, and says what to do now.
+    /// (No tray icon any more, but it was to be kept: exit is not what the
+    /// user asked for, so nothing happens: `None`.)
+    pub fn close_answered(&mut self, tray: bool, remember: bool) -> Option<CloseAction> {
+        if remember {
+            self.set_close_to_tray(tray);
+        }
+        if !tray {
+            return Some(CloseAction::Quit);
+        }
+        if !self.host.has_tray() {
+            return None;
+        }
+        // The question named the tray: the hint would only repeat it.
+        self.settings.set_bool(keys::TRAY_HINT_SHOWN, true);
+        let _ = self.settings.save();
+        Some(CloseAction::HideToTray)
+    }
+
+    fn set_flag(&mut self, key: &str, default: bool, on: bool) {
+        if self.settings.get_bool(key, default) == on {
+            return;
+        }
+        self.settings.set_bool(key, on);
+        let _ = self.settings.save();
         self.emit(AppEvent::SettingsChanged);
+    }
+
+    /// The main window is pinned: always on top.
+    pub fn on_top(&self) -> bool {
+        self.settings.get_bool(keys::ON_TOP, false)
+    }
+
+    /// The mini strip is always on top: by itself (the default) or because
+    /// the app is pinned.
+    pub fn mini_on_top(&self) -> bool {
+        self.on_top() || self.settings.get_bool(keys::MINI_ON_TOP, true)
+    }
+
+    /// "Always on top", switched for the window on screen. The full window's
+    /// pin holds for the strip too; switched off there, the strip goes back
+    /// to its own setting. Switched off in mini mode, both let go.
+    pub fn set_on_top(&mut self, on: bool) {
+        if !self.nav.mini {
+            self.set_flag(keys::ON_TOP, false, on);
+            return;
+        }
+        self.set_flag(keys::MINI_ON_TOP, true, on);
+        if !on {
+            self.set_flag(keys::ON_TOP, false, false);
+        }
+    }
+
+    /// "Stay on top of borderless full screen".
+    pub fn over_borderless(&self) -> bool {
+        self.settings.get_bool(keys::OVER_BORDERLESS, false)
+    }
+
+    /// Sets "Stay on top of borderless full screen".
+    pub fn set_over_borderless(&mut self, on: bool) {
+        self.set_flag(keys::OVER_BORDERLESS, false, on);
+    }
+
+    /// "Mini mode when I click away".
+    pub fn auto_mini(&self) -> bool {
+        self.settings.get_bool(keys::AUTO_MINI, false)
+    }
+
+    /// Sets "Mini mode when I click away".
+    pub fn set_auto_mini(&mut self, on: bool) {
+        self.set_flag(keys::AUTO_MINI, false, on);
     }
 
     /// "Resume where I left off".
@@ -1201,6 +1298,8 @@ impl App {
     pub fn close_action(&self) -> CloseAction {
         if self.close_to_tray() && self.host.has_tray() {
             CloseAction::HideToTray
+        } else if !self.close_chosen() && self.host.has_tray() {
+            CloseAction::Ask
         } else {
             CloseAction::Quit
         }

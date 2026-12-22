@@ -1,16 +1,19 @@
 //! Skinned popups, drawn as owned tool windows (native menus cannot take
 //! the design's skin): the settings menu, the playlist picker drop-down,
 //! the Up next popup, list context menus, their submenus and the small
-//! name prompt (New playlist / Rename).
+//! name prompt (New playlist / Rename), and the question the title bar's ×
+//! asks the first time ("Keep playing in the tray, or exit?").
 //!
 //! Menus never take activation: the owner window keeps the focus and
 //! forwards keys ([`PopupWin::key`]); a click elsewhere or deactivating
-//! the owner closes them. The name prompt is the exception (it holds an
-//! EDIT).
+//! the owner closes them. The name prompt and the question are the
+//! exceptions: they are activated and take the keys themselves.
 
 use std::rc::Rc;
 
-use wp_ui::keys::{VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP};
+use wp_ui::keys::{
+    VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+};
 
 use wp_ui::geom::Rect;
 use wp_ui::gfx::TextStyle;
@@ -39,7 +42,8 @@ pub(super) enum Kind {
     Context,
     /// A submenu.
     Sub,
-    /// The name prompt.
+    /// The name prompt or the × question: takes the activation, closes
+    /// itself.
     Prompt,
 }
 
@@ -82,6 +86,8 @@ pub(super) enum PopupReq {
     SortBy(u64),
     /// The name prompt.
     Prompt(PromptFor),
+    /// The first click on ×: "Keep playing in the tray, or exit?".
+    AskClose,
 }
 
 impl PopupReq {
@@ -94,7 +100,7 @@ impl PopupReq {
             PopupReq::AddTo(_) | PopupReq::Folders | PopupReq::Options | PopupReq::SortBy(_) => {
                 Kind::Sub
             }
-            PopupReq::Prompt(_) => Kind::Prompt,
+            PopupReq::Prompt(_) | PopupReq::AskClose => Kind::Prompt,
         }
     }
 
@@ -147,6 +153,15 @@ impl Anchor {
         Anchor {
             right_aligned: true,
             ..Anchor::at(Owner::Main, right, 21.0)
+        }
+    }
+
+    /// The × question: under the caption group of the window whose × was
+    /// clicked (`right`: the group's right edge).
+    pub fn ask_close(owner: Owner, right: f32) -> Anchor {
+        Anchor {
+            right_aligned: true,
+            ..Anchor::at(owner, right, 24.0)
         }
     }
 
@@ -278,6 +293,59 @@ pub(super) struct PromptBody {
     what: PromptFor,
 }
 
+/// The parts of the × question that take the keyboard, in Tab order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AskPart {
+    Tray,
+    Exit,
+    Remember,
+}
+
+/// The × question.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct AskBody {
+    remember: bool,
+    focus: AskPart,
+    /// A key moved the focus: show it.
+    keys: bool,
+}
+
+impl AskBody {
+    const W: f32 = 262.0;
+    const H: f32 = 2.0 * PAD + 22.0 + 10.0 + 18.0 + 8.0 + 18.0 + 10.0 + 24.0 + 8.0;
+
+    fn rect(part: AskPart) -> Rect {
+        let buttons = PAD + 22.0 + 10.0 + 18.0 + 8.0 + 18.0 + 10.0;
+        let exit = Rect::xywh(Self::W - PAD - 8.0 - 72.0, buttons, 72.0, 24.0);
+        match part {
+            AskPart::Exit => exit,
+            AskPart::Tray => Rect::xywh(exit.l - 6.0 - 104.0, buttons, 104.0, 24.0),
+            AskPart::Remember => Rect::xywh(
+                PAD + 7.0,
+                PAD + 22.0 + 10.0 + 18.0 + 8.0,
+                Self::W - 2.0 * (PAD + 7.0),
+                18.0,
+            ),
+        }
+    }
+
+    fn at(x: f32, y: f32) -> Option<AskPart> {
+        [AskPart::Tray, AskPart::Exit, AskPart::Remember]
+            .into_iter()
+            .find(|&p| Self::rect(p).contains(x, y))
+    }
+
+    fn step(&mut self, back: bool) {
+        use AskPart::*;
+        self.focus = match (self.focus, back) {
+            (Tray, false) | (Remember, true) => Exit,
+            (Exit, false) | (Tray, true) => Remember,
+            (Remember, false) | (Exit, true) => Tray,
+        };
+        self.keys = true;
+    }
+}
+
 /// A popup's content.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Body {
@@ -291,6 +359,8 @@ pub(super) enum Body {
     UpNext(UpNextBody),
     /// The name prompt.
     Prompt(PromptBody),
+    /// The × question.
+    Ask(AskBody),
 }
 
 const UQ_ROWS: usize = 5;
@@ -305,6 +375,7 @@ impl Body {
                 let foot = if u.data.total > UQ_ROWS { 24.0 } else { 0.0 };
                 (250.0, 2.0 * PAD + 22.0 + rows * 24.0 + foot)
             }
+            Body::Ask(_) => (AskBody::W, AskBody::H),
             Body::Prompt(_) => (250.0, 2.0 * PAD + 22.0 + 8.0 + 22.0 + 8.0 + 24.0 + 8.0),
         }
     }
@@ -559,7 +630,41 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     Mark::None
                 }
             };
+            // The switch is for the window the menu belongs to.
+            let on_top = if s.view.mini {
+                st.mini_on_top
+            } else {
+                st.on_top
+            };
             let mut items = vec![
+                with(
+                    entry(
+                        tr("Always on top", "总在最前"),
+                        Act::Cmd(Command::SetOnTop(!on_top)),
+                    ),
+                    |e| e.mark = check(on_top),
+                ),
+                with(
+                    entry(
+                        tr(
+                            "Stay on top of borderless full screen",
+                            "在无边框全屏窗口之上显示",
+                        ),
+                        Act::Cmd(Command::SetOverBorderless(!st.over_borderless)),
+                    ),
+                    |e| e.mark = check(st.over_borderless),
+                ),
+                with(
+                    entry(
+                        tr(
+                            "Mini mode when I click away",
+                            "点击其他窗口时切换到迷你模式",
+                        ),
+                        Act::Cmd(Command::SetAutoMini(!st.auto_mini)),
+                    ),
+                    |e| e.mark = check(st.auto_mini),
+                ),
+                Item::Sep,
                 with(
                     entry(
                         tr("Close button minimises to tray", "关闭按钮最小化到托盘"),
@@ -593,6 +698,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 ));
             }
             items.extend([
+                Item::Sep,
                 with(
                     entry(
                         tr("Import playlist…", "导入歌单…"),
@@ -617,7 +723,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     |e| e.mark = lang(Language::Chinese),
                 ),
             ]);
-            menu(items, 236.0, true)
+            menu(items, 284.0, true)
         }
         PopupReq::SortBy(id) => {
             let items = vec![
@@ -636,6 +742,11 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
             ];
             menu(items, 140.0, true)
         }
+        PopupReq::AskClose => Body::Ask(AskBody {
+            remember: true,
+            focus: AskPart::Tray,
+            keys: false,
+        }),
         PopupReq::Prompt(what) => {
             let (title, initial) = match what {
                 PromptFor::NewPlaylist | PromptFor::NewWith(_) => (
@@ -670,6 +781,9 @@ pub(super) struct PopupWin {
     edit: Option<Input>,
     /// Prompt buttons: hovered / pressed (0 = OK, 1 = Cancel).
     btn_hover: Option<usize>,
+    /// The × question: hovered and pressed parts.
+    ask_hover: Option<AskPart>,
+    ask_down: Option<AskPart>,
     done: bool,
 }
 
@@ -687,6 +801,8 @@ impl PopupWin {
             drag_to: None,
             edit: None,
             btn_hover: None,
+            ask_hover: None,
+            ask_down: None,
             done: false,
         }
     }
@@ -714,7 +830,7 @@ impl PopupWin {
         match &self.body {
             Body::Menu { items, .. } => items.len(),
             Body::UpNext(u) => u.data.rows.len().min(UQ_ROWS),
-            Body::Prompt(_) => 0,
+            Body::Prompt(_) | Body::Ask(_) => 0,
         }
     }
 
@@ -797,7 +913,7 @@ impl PopupWin {
                 let i = ((y - top) / 24.0) as usize;
                 (i < u.data.rows.len().min(UQ_ROWS)).then_some(i)
             }
-            Body::Prompt(_) => None,
+            Body::Prompt(_) | Body::Ask(_) => None,
         }
     }
 
@@ -885,8 +1001,59 @@ impl PopupWin {
                 self.sh.send(Do::Close(0));
                 self.sh.cmd(Command::UpNextPlay(i));
             }
-            Body::Prompt(_) => {}
+            Body::Prompt(_) | Body::Ask(_) => {}
         }
+    }
+
+    /// A part of the × question was clicked or pressed.
+    fn ask_press(&mut self, ui: &mut Ui, part: AskPart) {
+        let Body::Ask(a) = &mut self.body else { return };
+        if part == AskPart::Remember {
+            a.remember = !a.remember;
+            ui.invalidate();
+        } else if !self.done {
+            self.done = true;
+            let remember = a.remember;
+            self.sh.send(Do::Close(0));
+            self.sh.cmd(Command::CloseAnswer {
+                tray: part == AskPart::Tray,
+                remember,
+            });
+        }
+    }
+
+    /// A key in the × question. True if used.
+    fn ask_key(&mut self, ui: &mut Ui, k: Key) -> bool {
+        let Body::Ask(a) = &mut self.body else {
+            return false;
+        };
+        let focus = a.focus;
+        if k.alt || k.ctrl {
+            return false;
+        }
+        match k.vk {
+            VK_ESCAPE => {
+                self.done = true;
+                self.sh.send(Do::Close(0));
+            }
+            VK_TAB => a.step(k.shift),
+            VK_LEFT | VK_RIGHT if focus != AskPart::Remember => {
+                a.focus = if k.vk == VK_LEFT {
+                    AskPart::Tray
+                } else {
+                    AskPart::Exit
+                };
+                a.keys = true;
+            }
+            // Return on the tick means the default button, as in a dialog.
+            VK_RETURN if k.repeat => {}
+            VK_RETURN if focus == AskPart::Remember => self.ask_press(ui, AskPart::Tray),
+            VK_RETURN => self.ask_press(ui, focus),
+            VK_SPACE if !k.repeat => self.ask_press(ui, focus),
+            _ => return false,
+        }
+        ui.invalidate();
+        true
     }
 
     fn commit(&mut self, ok: bool) {
@@ -1254,6 +1421,69 @@ impl PopupWin {
     }
 }
 
+/// The × question: a band, the question, the tick and the two buttons.
+fn paint_ask(p: &mut Painter, a: &AskBody, hover: Option<AskPart>, press: Option<AskPart>) {
+    let t = p.theme;
+    let (w, h) = (AskBody::W, AskBody::H);
+    skin::menu_body(p, Rect::new(0.0, 0.0, w, h), true, false);
+    let head = Rect::new(PAD, PAD, w - PAD, PAD + 22.0);
+    p.fill_rect(head, t.g(G::MenuHead));
+    p.hline(head.l, head.r, head.b - 1.0, t.c(C::MenuGutterDark));
+    p.text_drop(
+        tr("Close WinPlayer", "关闭 WinPlayer"),
+        Rect::new(head.l + 8.0, head.t, head.r - 6.0, head.b - 1.0),
+        &TextStyle::role(Font::MenuHeader),
+        t.c(C::MenuHeadText),
+        t.c(C::TextDrop),
+    );
+    p.text(
+        tr(
+            "Keep playing in the tray, or exit?",
+            "在托盘中继续播放，还是退出？",
+        ),
+        Rect::new(PAD + 8.0, head.b + 10.0, w - PAD - 8.0, head.b + 28.0),
+        &TextStyle::role(Font::MenuItem),
+        t.c(C::MenuText),
+    );
+    let tick = AskBody::rect(AskPart::Remember);
+    let square = Rect::xywh(tick.l + 1.0, tick.t + 2.0, 14.0, 14.0);
+    skin::field(p, square, hover == Some(AskPart::Remember), 1.0);
+    if a.remember {
+        draw::check(p, square.centered(16.0, 16.0), t.c(C::MenuText));
+    }
+    p.text(
+        tr("Remember my choice", "记住我的选择"),
+        Rect::new(square.r + 6.0, tick.t, tick.r, tick.b),
+        &TextStyle::role(Font::MenuItem),
+        t.c(C::MenuText),
+    );
+    if a.keys && a.focus == AskPart::Remember {
+        skin::focus_ring(p, tick, 0.0, false);
+    }
+    for (part, label) in [
+        (AskPart::Tray, tr("Keep in tray", "留在托盘")),
+        (AskPart::Exit, tr("Exit", "退出")),
+    ] {
+        let r = AskBody::rect(part);
+        let st = match (hover == Some(part), press) {
+            (true, Some(down)) if down == part => State::Pressed,
+            (true, None) => State::Hover,
+            _ => State::Normal,
+        };
+        let (fg, dy) = skin::push_button(p, r, st, false, false, part == AskPart::Tray);
+        p.text_drop(
+            label,
+            r.offset(0.0, dy),
+            &TextStyle::role(Font::Button).center(),
+            fg,
+            t.c(C::TextDrop),
+        );
+        if a.keys && a.focus == part {
+            skin::focus_ring(p, r, 3.0, false);
+        }
+    }
+}
+
 /// The small × button (remove from Up next / folders).
 fn x_button(p: &mut Painter, b: Rect, hot: bool) {
     let t = p.theme;
@@ -1296,6 +1526,7 @@ impl Handler for PopupWin {
                 let u = u.clone();
                 self.paint_up_next(p, &u, w, h, ui.scale());
             }
+            Body::Ask(a) => paint_ask(p, a, self.ask_hover, self.ask_down),
             Body::Prompt(pb) => {
                 let pb = pb.clone();
                 self.paint_prompt(p, &pb, w, h);
@@ -1308,6 +1539,35 @@ impl Handler for PopupWin {
     }
 
     fn mouse(&mut self, ui: &mut Ui, m: MouseEvent) -> bool {
+        if let Body::Ask(_) = &self.body {
+            match m {
+                MouseEvent::Move(x, y) => {
+                    let h = AskBody::at(x, y);
+                    if h != self.ask_hover {
+                        self.ask_hover = h;
+                        ui.invalidate();
+                    }
+                }
+                MouseEvent::Down(x, y) | MouseEvent::Double(x, y) => {
+                    self.ask_down = AskBody::at(x, y);
+                    ui.invalidate();
+                    return true;
+                }
+                MouseEvent::Up(x, y) => {
+                    let down = self.ask_down.take();
+                    ui.invalidate();
+                    if let Some(part) = down.filter(|&d| AskBody::at(x, y) == Some(d)) {
+                        self.ask_press(ui, part);
+                    }
+                }
+                MouseEvent::Leave => {
+                    if self.ask_hover.take().is_some() {
+                        ui.invalidate();
+                    }
+                }
+            }
+            return false;
+        }
         if let Body::Prompt(_) = &self.body {
             let (w, _) = ui.size();
             let btns = self.prompt_buttons(w);
@@ -1448,7 +1708,7 @@ impl Handler for PopupWin {
         if active {
             return;
         }
-        if matches!(self.body, Body::Prompt(_)) {
+        if self.req.kind() == Kind::Prompt {
             // Clicked away: cancel (after this call).
             if !self.done {
                 self.done = true;
@@ -1497,6 +1757,9 @@ impl Handler for PopupWin {
     input::native_messages!();
 
     fn key(&mut self, ui: &mut Ui, k: Key) -> bool {
+        if matches!(self.body, Body::Ask(_)) {
+            return self.ask_key(ui, k);
+        }
         if matches!(self.body, Body::Prompt(_)) {
             if k.vk == VK_RETURN || k.vk == VK_ESCAPE {
                 self.commit(k.vk == VK_RETURN);

@@ -2,7 +2,8 @@
 // invented content of docs/design/mockup/data.js, nothing plays.
 //
 //     screens-demo [--screen playlist|albums|songs|history|lyrics|nolyrics|
-//                            menu|options|picker|upnext|empty|mini]
+//                            menu|options|picker|upnext|empty|mini|ask]
+//                  [--pin] [--auto-mini]
 //                  [--theme light|dark|system] [--mode light|dark|system]
 //                  [--pos X,Y] [--width W] [--height H]
 //                  [--live] [--zh] [--log FILE] [--update VERSION]
@@ -151,6 +152,10 @@ mod demo {
             fake.set_frozen(false);
         }
         fake.apply(Command::ThemeChanged(theme));
+        fake.apply(Command::SetOnTop(args.iter().any(|a| a == "--pin")));
+        fake.apply(Command::SetAutoMini(
+            args.iter().any(|a| a == "--auto-mini"),
+        ));
         match screen.as_str() {
             "albums" => fake.apply(Command::SetTab(Tab::Albums)),
             "songs" => fake.apply(Command::SetTab(Tab::Songs)),
@@ -195,6 +200,7 @@ mod demo {
             "menu" => screens.demo(Demo::SettingsMenu),
             "options" => screens.demo(Demo::OptionsMenu),
             "picker" => screens.demo(Demo::Picker),
+            "ask" => screens.demo(Demo::AskClose),
             "upnext" => screens.demo(Demo::UpNext),
             "songs" => screens.demo(Demo::ContextMenu(31)),
             _ => {}

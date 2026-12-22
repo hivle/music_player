@@ -349,6 +349,17 @@ pub struct SettingsState {
     pub scanning: bool,
     /// Close button minimises to the tray.
     pub close_to_tray: bool,
+    /// The user never said what the close button does, and there is a tray
+    /// icon: the title bar's × asks.
+    pub ask_close: bool,
+    /// The main window is pinned: always on top.
+    pub on_top: bool,
+    /// The mini strip is always on top (by itself or because of the pin).
+    pub mini_on_top: bool,
+    /// On-top windows stay above borderless full-screen windows.
+    pub over_borderless: bool,
+    /// Mini mode when another application is activated.
+    pub auto_mini: bool,
     /// Resume the last song on start.
     pub resume: bool,
     /// UI language.
@@ -507,6 +518,20 @@ pub enum Command {
     SetLanguage(Language),
     /// Close button minimises to the tray.
     SetCloseToTray(bool),
+    /// The title bar's × asked "Keep playing in the tray, or exit?" and this
+    /// is the answer.
+    CloseAnswer {
+        /// Keep playing in the tray (else exit).
+        tray: bool,
+        /// Save it as the close button's setting.
+        remember: bool,
+    },
+    /// "Always on top" for the window on screen (main or mini) on / off.
+    SetOnTop(bool),
+    /// "Stay on top of borderless full screen" on / off.
+    SetOverBorderless(bool),
+    /// "Mini mode when I click away" on / off.
+    SetAutoMini(bool),
     /// Resume the last song on start.
     SetResume(bool),
     /// Tray notification on track change on / off.
@@ -521,8 +546,9 @@ pub enum Command {
     /// Minimise the main window (the screens already did; e.g. to hide the
     /// tray state).
     Minimized,
-    /// The close button / Alt+F4: tray or exit, as the settings say. The
-    /// screens do not close anything themselves.
+    /// Close (the close button once it has nothing to ask, Alt+F4, the
+    /// taskbar, `taskkill`): tray or exit, as the settings say; exit if they
+    /// say nothing. The screens do not close anything themselves.
     Close,
     /// Exit the app (settings menu).
     Exit,
