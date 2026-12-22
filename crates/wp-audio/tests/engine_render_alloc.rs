@@ -239,7 +239,12 @@ fn render_path_never_allocates() {
     thread::sleep(Duration::from_millis(60));
     // The bars come on while it plays (their ring is made here).
     eng.set_visual(true);
-    assert!(watch_bars(&eng, &mut bars, Duration::from_millis(60)));
+    // A busy machine sleeps far longer than asked: wait for them, not for a
+    // fixed time.
+    let until = Instant::now() + Duration::from_secs(2);
+    while !watch_bars(&eng, &mut bars, Duration::from_millis(20)) {
+        assert!(Instant::now() < until, "the bars never came up");
+    }
     eng.seek(0.8);
     eng.set_volume(0.3);
     watch_bars(&eng, &mut bars, Duration::from_millis(40));
