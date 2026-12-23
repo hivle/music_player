@@ -443,6 +443,8 @@ pub struct Ui {
     pub(crate) watched: bool,
     /// See [`Ui::set_concealed`].
     concealed: bool,
+    /// See [`Ui::set_flush_top`].
+    flush_top: bool,
     last_tick: Instant,
     pub(crate) theme: Theme,
 }
@@ -471,6 +473,7 @@ impl Ui {
             probe_on: false,
             watched: false,
             concealed: false,
+            flush_top: false,
             last_tick: Instant::now(),
             theme: theme::current(),
         }
@@ -620,6 +623,7 @@ impl Ui {
 
     /// The top-most visible widget at a point.
     pub fn widget_at(&self, x: f32, y: f32) -> Option<WidgetId> {
+        let y = self.reach(y);
         self.widgets
             .iter()
             .rposition(|w| w.base().visible && w.hit_test(x, y))
@@ -756,6 +760,23 @@ impl Ui {
     /// See [`Ui::set_concealed`].
     pub fn is_concealed(&self) -> bool {
         self.concealed
+    }
+
+    /// The window stands against the top of the screen and is to stay there:
+    /// its top edge does not resize it. A pointer thrown against the edge
+    /// of the screen is on the title bar's buttons then, or drags the window.
+    pub fn set_flush_top(&mut self, on: bool) {
+        self.flush_top = on;
+    }
+
+    /// The outermost line of a window [flush with the top](Self::set_flush_top)
+    /// is its border: what is right below it is meant.
+    fn reach(&self, y: f32) -> f32 {
+        if self.flush_top && (0.0..1.0).contains(&y) {
+            1.0
+        } else {
+            y
+        }
     }
 
     /// The mouse belongs to something in the window until its button is
@@ -977,6 +998,7 @@ impl Ui {
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) {
+        let y = self.reach(y);
         if let Some(id) = self.pressed {
             let inside = self.widgets[id.0 as usize].hit_test(x, y);
             if self.widgets[id.0 as usize].base().hovered != inside {
@@ -1004,6 +1026,7 @@ impl Ui {
     }
 
     fn mouse_down(&mut self, x: f32, y: f32, dbl: bool) -> bool {
+        let y = self.reach(y);
         let Some(id) = self.widget_at(x, y) else {
             return false;
         };
@@ -1032,6 +1055,7 @@ impl Ui {
     }
 
     fn mouse_up(&mut self, x: f32, y: f32) -> bool {
+        let y = self.reach(y);
         let Some(id) = self.pressed.take() else {
             return false;
         };
@@ -1203,7 +1227,8 @@ impl Ui {
         let (ox, oy) = self.plat.client_origin();
         let (x, y) = ((px - ox) as f32 / scale, (py - oy) as f32 / scale);
         let widget = self.widget_at(x, y);
-        if resize != Resize::None && !zoomed {
+        // (The strip of a concealed window is no edge to pull at either.)
+        if resize != Resize::None && !zoomed && !self.concealed {
             let b = self.to_px(5.0).max(4);
             // The caption group hangs from the top edge: over a widget
             // only a thin top band resizes, so the buttons stay clickable
@@ -1213,14 +1238,14 @@ impl Ui {
             } else {
                 b
             };
-            let (t, bo) = (py < wr.top + bt, py >= wr.bottom - b);
+            let (t, bo) = (!self.flush_top && py < wr.top + bt, py >= wr.bottom - b);
             let (l, r) = (px < wr.left + b, px >= wr.right - b);
             if resize == Resize::Both {
                 let c = self.to_px(12.0).max(8);
                 let (lc, rc, tc, bc) = (
                     px < wr.left + c,
                     px >= wr.right - c,
-                    py < wr.top + c,
+                    !self.flush_top && py < wr.top + c,
                     py >= wr.bottom - c,
                 );
                 if (t && lc) || (l && tc) {

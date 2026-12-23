@@ -113,6 +113,12 @@ mouse event without a timer.
 - **The shown place is the truth**: `EdgeHide::shown` is what is saved, what
   the strip and the main window hand to each other, and what a popup, a
   change of monitors or switching the option off goes back to.
+- **At the top of the screen** `Ui::set_flush_top` takes the resizing border
+  from the window's upper edge, so that a click or a drag from the outermost
+  pixel reaches the buttons or moves the window. The strip of a hidden window
+  is no border to pull at either.
+- **Minimised or in the tray** it still hears of a change of monitors or bars,
+  so that it comes back at a place that is right then.
 - **Hidden** counts as not on the screen: `Ui::set_concealed` stops the ticks
   and the sound tap as minimising does, no timer runs, and
   `Screens::is_on_screen` says no, so track notifications appear.

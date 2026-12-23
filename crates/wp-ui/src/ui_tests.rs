@@ -271,6 +271,39 @@ fn hit_areas_edges_first_then_widgets_then_the_handler() {
     );
 }
 
+#[test]
+fn a_window_flush_with_the_top_is_not_resized_there() {
+    let (mut ui, a, _) = ui_with_two();
+    let mut h = Rec::default();
+    let wr = PxRect {
+        left: 0,
+        top: 0,
+        right: 340,
+        bottom: 640,
+    };
+    // (Below the window's border, as the title bar's buttons are.)
+    ui.set_rect(a, Rect::xywh(10.0, 1.0, 40.0, 20.0));
+    let at = |ui: &Ui, h: &mut Rec, r, x, y| ui.hit_area(h, r, false, (x, y), wr);
+    assert_eq!(at(&ui, &mut h, Resize::Vertical, 15, 0), HitArea::Top);
+    ui.set_flush_top(true);
+    // The outermost pixel is the button, or drags the window.
+    assert_eq!(at(&ui, &mut h, Resize::Vertical, 15, 0), HitArea::Client);
+    assert_eq!(at(&ui, &mut h, Resize::Vertical, 170, 0), HitArea::Caption);
+    assert_eq!(at(&ui, &mut h, Resize::Both, 1, 5), HitArea::Left);
+    assert_eq!(at(&ui, &mut h, Resize::Vertical, 170, 638), HitArea::Bottom);
+    // And a click there reaches it.
+    ui.left_down(&mut h, 15.0, 0.0, false);
+    ui.left_up(&mut h, 15.0, 0.0);
+    let clicked = log(&ui, a);
+    assert!(clicked.iter().any(|l| l.contains("up")), "{clicked:?}");
+    // All that is left of a concealed one is its strip.
+    ui.set_concealed(true);
+    assert_eq!(
+        at(&ui, &mut h, Resize::Vertical, 170, 638),
+        HitArea::Caption
+    );
+}
+
 /// Shows a tooltip on a part of the window that drags it.
 struct Sign(WidgetBase);
 

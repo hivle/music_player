@@ -73,6 +73,9 @@ fn in_a_corner_the_edge_it_was_pushed_over_counts() {
     // Docked at the side it does not stick out at the top.
     let d = dock(win(-100, -10, 340, 640), None, &m, 1.0).expect("left");
     assert_eq!(d.shown, win(0, 0, 340, 640));
+    assert!(d.at_top());
+    let d = dock(win(-100, 9, 340, 640), None, &m, 1.0).expect("left");
+    assert!(!d.at_top());
 }
 
 #[test]
@@ -359,8 +362,10 @@ fn it_goes_a_moment_after_the_pointer_left_and_comes_at_once() {
     r.run(u64::from(LEAVE_MS) - 1);
     assert!(r.is_shown());
     r.run(1);
-    assert!(r.m.away() && r.at.top < 0, "the first step comes at once");
-    r.run(120);
+    assert!(r.m.away());
+    r.run(20);
+    assert!((-80..0).contains(&r.at.top), "it starts gently");
+    r.run(100);
     assert!(r.is_hidden());
     r.run(1000);
     assert!(r.is_quiet(), "nothing runs while it is hidden");
@@ -481,6 +486,18 @@ fn asked_for_it_stays_until_it_was_visited() {
 }
 
 #[test]
+fn a_visit_that_is_heard_of_late_counts() {
+    // The app was busy (starting): when it hears that the pointer came, it
+    // is gone already.
+    let mut r = Rig::new(true);
+    r.place(r.at, false);
+    r.step(Event::On);
+    r.step(Event::Off);
+    r.run(600);
+    assert!(r.is_hidden());
+}
+
+#[test]
 fn another_application_ends_the_stay_but_not_the_one_before() {
     let other = |id| Event::Front(InFront::Other(Some(id)));
     let mut r = Rig::hidden();
@@ -574,6 +591,13 @@ fn minimised_or_in_the_tray_nothing_runs() {
     assert_eq!(r.m.shown(), Some(win(500, 0, 340, 640)), "what is saved");
     r.step(Event::ShowMe);
     assert!(r.is_shown() && !r.frames);
+    // The monitor behind it gets smaller meanwhile: it comes back on it.
+    let mut r = Rig::new(false);
+    r.place(win(1585, 100, 340, 640), true);
+    r.run(1000);
+    r.f.up = false;
+    r.screens(&[monitor(rc(0, 0, 1280, 720))]);
+    assert!(r.is_shown() && r.at == win(940, 100, 340, 640) && r.is_quiet());
     // Minimised in the middle of a slide.
     let mut r = Rig::docked();
     r.run(420);
@@ -619,6 +643,18 @@ fn something_that_keeps_pulling_it_back_wins_too() {
     assert!(r.refused && r.is_quiet());
     r.run(5000);
     assert_eq!(r.at, win(500, 0, 340, 640));
+}
+
+#[test]
+fn something_that_moves_it_now_and_then_does_not_end_it() {
+    // (Monitors that come and go, for weeks.)
+    let mut r = Rig::docked();
+    for _ in 0..10 {
+        r.run(60_000);
+        assert!(r.is_hidden());
+        r.place(win(500, 0, 340, 640), false);
+        assert!(!r.refused && r.is_shown());
+    }
 }
 
 #[test]

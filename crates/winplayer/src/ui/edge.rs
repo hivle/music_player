@@ -119,6 +119,7 @@ impl Shared {
             w.on_ui(|ui| {
                 ui.watch_place(false);
                 ui.set_concealed(false);
+                ui.set_flush_top(false);
             });
         }
     }
@@ -297,7 +298,12 @@ impl Shared {
         if w.on_ui(|_| ()).is_none() {
             return;
         }
-        let was = self.edge_docked(o);
+        // Whether it is at an edge, and whether its top is the screen's.
+        let place = || {
+            let d = self.edge.hide.borrow().dock();
+            (d.is_some(), d.is_some_and(|d| d.at_top()))
+        };
+        let was = place();
         for c in self.edge.cues.take() {
             // (Asked each time: a step changes them.)
             let f = self.edge_facts(o, &w);
@@ -315,7 +321,14 @@ impl Shared {
                 Cue::Waited => Event::Waited,
                 Cue::Frame => Event::Frame,
                 Cue::Moved { .. } | Cue::Screens | Cue::Check => {
-                    let Some(rect) = w.put_rect().filter(|_| f.up) else {
+                    // Minimised or in the tray it is nowhere, but where it
+                    // comes back has to be right by then.
+                    let rect = if f.up {
+                        w.put_rect()
+                    } else {
+                        self.edge_shown(o).filter(|_| c == Cue::Screens)
+                    };
+                    let Some(rect) = rect else {
                         continue;
                     };
                     match c {
@@ -337,10 +350,14 @@ impl Shared {
                 return; // given up
             }
         }
-        if self.edge_docked(o) != was {
+        let now = place();
+        if now.1 != was.1 {
+            w.on_ui(|ui| ui.set_flush_top(now.1));
+        }
+        if now.0 != was.0 {
             // On top at the edge, as the pin says elsewhere.
             self.sync_on_top();
-            if !was {
+            if !was.0 {
                 front::raise(w.id());
             }
         }

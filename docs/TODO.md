@@ -86,10 +86,17 @@ and no window manager) and under Wine. Still to check:
 
 - Windows 10 and 11: the taskbar button of a hidden window, a taskbar that
   hides itself (`ABM_GETAUTOHIDEBAREX`), monitors of different scales, a game,
-  the window's shadow beside the strip;
+  the window's shadow beside the strip; how smooth the slide is at 150 % and
+  200 % (under Wine, which paints what comes into view in software, it has few
+  steps there and takes 0.13 s); that Snap leaves the window alone when
+  the pointer is dragged into the edge with it (it has no maximise box, which
+  Snap is said to need; a snapped window would hide at its snapped height);
 - a Mac: nothing but the type check has seen it there. Above all whether
-  AppKit leaves the window off the screen, whether the strip is noticed while
-  another app is active, and the edges with a hidden Dock or menu bar;
+  AppKit leaves the window off the screen (its documentation says that only
+  titled windows are kept on it), whether the strip is noticed while
+  another app is active, the edges with a hidden Dock or menu bar, and what
+  the system's own tiling (macOS 15, drag to an edge) and Stage Manager's
+  strip at the left do to it;
 - GNOME, KDE and Xfce, also on Wayland (through XWayland): that they cut the
   window's frame as well, and keep the strip on top.
 
