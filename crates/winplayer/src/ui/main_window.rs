@@ -1270,8 +1270,8 @@ impl MainWin {
             // on the first one.
             (Some(_), Some(l)) if !l.synced => LyricLineMode::NoLyrics(
                 tr(
-                    "Lyrics without times: click to read",
-                    "歌词没有时间信息，点击查看",
+                    "These lyrics aren't synced. Click to read.",
+                    "此歌词不同步，点击查看",
                 )
                 .into(),
             ),
@@ -1770,7 +1770,7 @@ impl Handler for MainWin {
                     if l.synced {
                         format!("{name} · {}", tr("synced", "同步"))
                     } else {
-                        format!("{name} · {}", tr("no times", "无时间"))
+                        format!("{name} · {}", tr("not synced", "不同步"))
                     }
                 }
                 _ => tr("No .lrc file", "没有 .lrc 文件").into(),
