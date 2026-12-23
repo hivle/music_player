@@ -412,6 +412,10 @@ pub struct SettingsState {
     /// the Mac's menu bar. `None` on the other systems (the entries are
     /// hidden).
     pub menu_bar: Option<(bool, bool)>,
+    /// "Show only in the tray" is chosen. See [`Self::no_button`].
+    pub tray_only: bool,
+    /// There is a tray icon. It may come and go.
+    pub tray_icon: bool,
     /// The system asks for less motion: nothing slides.
     pub less_motion: bool,
     /// The jumping bars (spectrum) in the LCD and the mini strip.
@@ -432,6 +436,15 @@ pub struct SettingsState {
     /// A newer version to mention (not dismissed): the main window shows
     /// the update banner under its title bar while this is set.
     pub update: Option<UpdateInfo>,
+}
+
+impl SettingsState {
+    /// The windows have no taskbar button now (macOS: the app has no Dock
+    /// icon), and minimising hides them in the tray: as chosen, while the
+    /// tray icon is there to bring them back.
+    pub fn no_button(&self) -> bool {
+        self.tray_only && self.tray_icon
+    }
 }
 
 /// A newer version of the app.
@@ -596,6 +609,8 @@ pub enum Command {
     SetMenuBarButtons(bool),
     /// "Song title in the menu bar" on / off (macOS).
     SetMenuBarTitle(bool),
+    /// "Show only in the tray" on / off.
+    SetTrayOnly(bool),
     /// "Jumping bars" on / off.
     SetBars(bool),
     /// Resume the last song on start.
@@ -612,6 +627,9 @@ pub enum Command {
     /// Minimise the main window (the screens already did; e.g. to hide the
     /// tray state).
     Minimized,
+    /// The minimise button of a window that is only in the tray: it hides
+    /// there.
+    HideToTray,
     /// Close (the close button or Alt+F4 once there is nothing to ask;
     /// `taskkill`): keep playing or exit, as the settings say; exit if they
     /// say nothing. The screens do not close anything themselves.

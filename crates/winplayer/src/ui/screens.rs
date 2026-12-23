@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use wp_ui::geom::Rect;
 use wp_ui::theme::{self, Mode};
-use wp_ui::window::{self, CloseBy, WinId, Window, WindowOptions};
+use wp_ui::window::{self, CloseBy, PlaceEvent, WinId, Window, WindowOptions};
 
 use super::main_window::MainWin;
 use super::metrics;
@@ -89,6 +89,10 @@ pub(super) enum Do {
     /// The user closes the window (its ×, Alt+F4, the taskbar): asks the
     /// first time, else closes.
     CloseButton,
+    /// The user minimises a window that has no taskbar button.
+    Minimise,
+    /// Windows minimised such a window without asking.
+    Minimised,
     /// The answer to the message on screen: hand it over, close it.
     Answer(bool),
     /// Show the next message, if none is on screen.
@@ -102,6 +106,20 @@ pub(super) enum Do {
 }
 
 impl Do {
+    /// What minimising a window calls for. Without a button in the taskbar
+    /// it would leave its title at the bottom of the screen (Windows), or an
+    /// icon in the Dock: it hides instead. While a file dialog waits for an
+    /// answer (`busy`) nothing can be done, and the window goes together
+    /// with the dialog: it minimises, and hides after that if it is still
+    /// minimised then.
+    fn minimising(e: PlaceEvent, no_button: bool, busy: bool) -> Option<Do> {
+        match e {
+            PlaceEvent::Minimize if no_button && !busy => Some(Do::Minimise),
+            PlaceEvent::Minimized if no_button => Some(Do::Minimised),
+            _ => None,
+        }
+    }
+
     /// A window was asked to close: its user may be asked back, a program
     /// (`taskkill`) not.
     pub fn closing(by: CloseBy) -> Do {
@@ -501,6 +519,19 @@ impl Shared {
                     model_changed = true;
                 }
                 Do::CloseButton => self.close_button(),
+                Do::Minimise => {
+                    self.minimise();
+                    model_changed = true;
+                }
+                Do::Minimised => {
+                    // (Not one that came back while this waited for a file
+                    // dialog.)
+                    let w = self.owner_win(self.top_owner());
+                    if w.is_some_and(|w| w.is_minimized()) {
+                        self.minimise();
+                        model_changed = true;
+                    }
+                }
                 Do::Close(level) => self.close_popups(level, false),
                 Do::Answer(yes) => {
                     let done = self.messages.borrow_mut().pop_front();
@@ -596,6 +627,51 @@ impl Shared {
         );
     }
 
+    /// The user minimises the window: into the tray if it has no taskbar
+    /// button. Asked now: the tray icon may have gone, and the button is
+    /// back then.
+    fn minimise(self: &Rc<Self>) {
+        self.reread();
+        if !self.snap().settings.no_button() {
+            return self.minimise_window();
+        }
+        if let Ok(mut m) = self.model.try_borrow_mut() {
+            m.command(Command::HideToTray);
+        }
+    }
+
+    /// Minimises the window the user sees.
+    fn minimise_window(&self) {
+        self.close_popups(0, false);
+        if let Some(w) = self.owner_win(self.top_owner()) {
+            w.on_ui(|ui| ui.minimize());
+        }
+    }
+
+    /// A window's [`Handler::place`](wp_ui::window::Handler::place).
+    pub fn window_place(&self, o: Owner, e: PlaceEvent) -> bool {
+        if self.edge_place(o, e) {
+            return true;
+        }
+        let no_button = self.snap.borrow().settings.no_button();
+        let todo = Do::minimising(e, no_button, self.busy.get());
+        let keep = matches!(todo, Some(Do::Minimise));
+        if let Some(d) = todo {
+            self.send(d);
+        }
+        keep
+    }
+
+    /// The windows have a taskbar button, or none.
+    fn sync_button(&self) {
+        let none = self.snap.borrow().settings.no_button();
+        for o in [Owner::Main, Owner::Mini] {
+            if let Some(w) = self.owner_win(o) {
+                w.set_skip_taskbar(none);
+            }
+        }
+    }
+
     /// The window the user sees.
     fn top_owner(&self) -> Owner {
         if self.owner_id(Owner::Mini).is_some() {
@@ -679,6 +755,7 @@ impl Shared {
         }
         self.edge_sync(false);
         self.sync_on_top();
+        self.sync_button();
         let main = self.main.borrow().clone();
         if let Some(m) = main.filter(Window::alive) {
             m.with::<MainWin, _>(|h, ui| h.sync(ui, &snap, missed));
@@ -808,6 +885,7 @@ impl Shared {
             // Not over a full-screen window the user went to (`sync_on_top`
             // follows and knows the strip's own monitor).
             topmost: self.snap().settings.mini_on_top && self.cover.get().is_none(),
+            skip_taskbar: self.snap().settings.no_button(),
             ..WindowOptions::default()
         };
         if let Some(w) = Window::create(opts, MiniWin::new(self.clone())) {
@@ -993,6 +1071,7 @@ impl Screens {
             pos: opts.pos,
             resize: window::Resize::Both,
             min_size: (metrics::MIN_W, metrics::MIN_H),
+            skip_taskbar: snap.settings.no_button(),
             ..WindowOptions::default()
         };
         let main = Window::create(wo, MainWin::new(sh.clone()))?;
@@ -1072,17 +1151,7 @@ impl Screens {
     pub fn to_background(&self, how: Background) {
         match how {
             Background::Tray | Background::Dock => self.hide(),
-            Background::Minimise => self.minimise(),
-        }
-    }
-
-    /// Minimises the window the user sees.
-    fn minimise(&self) {
-        self.sh.close_popups(0, false);
-        if let Some(w) = self.sh.owner_win(Owner::Mini) {
-            w.with::<MiniWin, _>(|_, ui| ui.minimize());
-        } else if let Some(w) = self.sh.owner_win(Owner::Main) {
-            w.with::<MainWin, _>(|_, ui| ui.minimize());
+            Background::Minimise => self.sh.minimise_window(),
         }
     }
 
@@ -1274,6 +1343,28 @@ mod tests {
             Do::closing(CloseBy::Program),
             Do::Cmd(Command::Close)
         ));
+    }
+
+    #[test]
+    fn without_a_button_minimising_hides_but_not_behind_a_dialog() {
+        let does = |e, no_button, busy| Do::minimising(e, no_button, busy);
+        let (ask, done) = (PlaceEvent::Minimize, PlaceEvent::Minimized);
+        for busy in [false, true] {
+            assert!(does(ask, false, busy).is_none() && does(done, false, busy).is_none());
+            assert!(matches!(does(done, true, busy), Some(Do::Minimised)));
+        }
+        assert!(matches!(does(ask, true, false), Some(Do::Minimise)));
+        assert!(does(ask, true, true).is_none());
+        assert!(does(PlaceEvent::PointerOn, true, false).is_none());
+
+        // It came back in the meantime (here: there is no window at all).
+        let model = Rc::new(RefCell::new(FakeModel::new()));
+        let snap = Rc::new(Snap::read(&*model.borrow()));
+        let sh = Shared::new(model.clone(), snap);
+        let n = model.borrow().log.len();
+        sh.send(Do::Minimised);
+        sh.run();
+        assert_eq!(model.borrow().log.len(), n);
     }
 
     #[test]

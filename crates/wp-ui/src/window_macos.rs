@@ -39,10 +39,11 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{sel, AnyThread, ClassType, MainThreadMarker};
 use objc2_app_kit::{
-    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationTerminateReply,
-    NSColor, NSEvent, NSEventMask, NSFloatingWindowLevel, NSMenuDidBeginTrackingNotification,
-    NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSScreen, NSTrackingArea, NSTrackingAreaOptions,
-    NSView, NSWindow, NSWindowCollectionBehavior, NSWindowLevel, NSWindowOrderingMode,
+    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy,
+    NSApplicationTerminateReply, NSColor, NSEvent, NSEventMask, NSFloatingWindowLevel,
+    NSMenuDidBeginTrackingNotification, NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSScreen,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowLevel, NSWindowOrderingMode,
 };
 use objc2_foundation::{
     ns_string, NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSPoint,
@@ -552,7 +553,13 @@ fn detach(n: &NSWindow) {
     }
 }
 
-pub(super) fn before_show(w: &WinitWindow, opts: &WindowOptions, topmost: bool, _activate: bool) {
+pub(super) fn before_show(
+    w: &WinitWindow,
+    opts: &WindowOptions,
+    topmost: bool,
+    _skip_taskbar: bool,
+    _activate: bool,
+) {
     if let Some((_, n)) = native(w) {
         n.setLevel(level_of(opts, topmost));
     }
@@ -597,6 +604,33 @@ pub(super) fn set_topmost(_w: &WinitWindow, _on: bool) {
                 n.setLevel(to);
             }
         }
+    }
+}
+
+/// The app has a Dock icon or not, hidden windows or none: here this is the
+/// app's, not a window's.
+pub(super) const SKIP_IS_THE_APPS: bool = true;
+
+/// Takes the app out of the Dock and Command+Tab, or puts it back: an
+/// "accessory" app has windows and a menu-bar item, but no Dock icon and no
+/// menus in the menu bar. (The key equivalents of those menus go on working
+/// while one of its windows has the keyboard.)
+pub(super) fn set_skip_taskbar(_w: &WinitWindow, on: bool) {
+    let Some(m) = mtm() else { return };
+    let to = if on {
+        NSApplicationActivationPolicy::Accessory
+    } else {
+        NSApplicationActivationPolicy::Regular
+    };
+    let app = NSApplication::sharedApplication(m);
+    if app.activationPolicy() == to {
+        return;
+    }
+    let key = focused().filter(|_| app.isActive()).and_then(super::find);
+    app.setActivationPolicy(to);
+    // The change takes the activation from the app and may hide its windows.
+    if let Some(w) = key.and_then(|s| s.win()) {
+        activate(&w);
     }
 }
 
@@ -797,10 +831,19 @@ pub fn close_key_window() -> bool {
 /// one that belongs to another).
 pub fn minimize_key_window() -> bool {
     let s = focused().and_then(super::find);
-    let Some(w) = s.filter(|s| s.opts.owner.is_none()).and_then(|s| s.win()) else {
+    let Some(s) = s.filter(|s| s.opts.owner.is_none()) else {
         return false;
     };
-    minimize(&w);
+    // (From the menu's action, outside every handler of the window.)
+    super::defer(move || {
+        let mut stays = false;
+        super::dispatch(&s, |ui, h| {
+            stays = ui.tell_place(h, super::PlaceEvent::Minimize)
+        });
+        if let Some(w) = s.win().filter(|_| !stays) {
+            minimize(&w);
+        }
+    });
     true
 }
 

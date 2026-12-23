@@ -723,7 +723,7 @@ impl Handler for MiniWin {
     }
 
     fn place(&mut self, _ui: &mut Ui, e: PlaceEvent) -> bool {
-        self.sh.edge_place(Owner::Mini, e)
+        self.sh.window_place(Owner::Mini, e)
     }
 
     fn files_dropped(&mut self, _ui: &mut Ui, paths: Vec<String>) {

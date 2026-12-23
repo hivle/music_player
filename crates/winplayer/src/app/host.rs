@@ -200,6 +200,12 @@ pub trait Host {
     fn background(&self) -> Option<Background> {
         None
     }
+    /// The tray icon (macOS: the menu-bar item) is there, so that the
+    /// window needs no taskbar button (macOS: no Dock icon) to be found.
+    /// At the start, before there can be one: whether one is about to be.
+    fn tray_icon(&self) -> bool {
+        false
+    }
     /// No window of the app is on screen: the main and the mini window are
     /// hidden (in the tray) or minimised. Only then are tray notifications
     /// shown.

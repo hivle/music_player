@@ -432,6 +432,27 @@ fn windows_live_through_a_loop() {
     assert!(log.take().is_empty());
     w.shared.shown.set(false);
 
+    // Without a taskbar button from the start, and as told while hidden.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let opts = WindowOptions {
+            skip_taskbar: true,
+            ..base()
+        };
+        let (b, _) = window(opts).expect("one more window");
+        let skips = || native::skips_taskbar(&b.shared.win().expect("alive"));
+        for on in [true, false, true] {
+            b.set_skip_taskbar(on);
+            b.show(false);
+            assert_eq!(skips(), on);
+            b.hide();
+            b.show(false);
+            assert_eq!(skips(), on, "also the next time");
+            b.hide();
+        }
+        b.destroy();
+    }
+
     // A drop is one call.
     w.with::<Rec, _>(|_, ui| ui.accept_files(true));
     send(&w, WindowEvent::DroppedFile("/music/One.flac".into()));

@@ -165,9 +165,14 @@ pub enum PlaceEvent {
     },
     /// Monitors, the bars on them or the window's scale changed.
     Screens,
-    /// The window is about to be minimised (Windows only). Answer true to
+    /// The user minimises the window, by other ways than a button of ours:
+    /// the taskbar, the system menu, a key of Windows, Cmd+M. (X11 tells
+    /// nothing of it.) Said without [`Ui::watch_place`] too. Answer true to
     /// keep it.
     Minimize,
+    /// Windows minimised it without asking ("Show desktop"). Said without
+    /// [`Ui::watch_place`] too.
+    Minimized,
 }
 
 /// The modifier keys held down.
@@ -236,6 +241,10 @@ pub struct WindowOptions {
     pub topmost: bool,
     /// No taskbar button (tool window).
     pub tool: bool,
+    /// Starts without a taskbar button ([`Window::set_skip_taskbar`]).
+    ///
+    /// [`Window::set_skip_taskbar`]: crate::window::Window::set_skip_taskbar
+    pub skip_taskbar: bool,
     /// A click in it does not activate it (a menu: its owner keeps the
     /// keyboard and forwards keys).
     pub no_activate: bool,
@@ -254,6 +263,7 @@ impl Default for WindowOptions {
             min_size: (80.0, 24.0),
             topmost: false,
             tool: false,
+            skip_taskbar: false,
             no_activate: false,
             quit_on_close: false,
         }
@@ -347,7 +357,7 @@ pub trait Handler: Any {
     /// The visible theme changed (already repainting).
     fn theme_changed(&mut self, _ui: &mut Ui) {}
     /// Something about the window's place or the pointer on it changed (only
-    /// after [`Ui::watch_place`]). The answer counts for
+    /// after [`Ui::watch_place`], but for the last two). The answer counts for
     /// [`PlaceEvent::Minimize`] alone.
     fn place(&mut self, _ui: &mut Ui, _e: PlaceEvent) -> bool {
         false
@@ -1354,7 +1364,8 @@ impl Ui {
 
     /// Tells the handler, if it wants to know.
     pub(crate) fn tell_place(&mut self, h: &mut dyn Handler, e: PlaceEvent) -> bool {
-        self.watched && h.place(self, e)
+        let always = matches!(e, PlaceEvent::Minimize | PlaceEvent::Minimized);
+        (self.watched || always) && h.place(self, e)
     }
 
     /// The mouse capture went to another window.

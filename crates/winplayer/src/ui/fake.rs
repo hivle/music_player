@@ -440,6 +440,8 @@ impl FakeModel {
                 over_borderless: false,
                 edge_hide: false,
                 menu_bar: cfg!(target_os = "macos").then_some((true, true)),
+                tray_only: false,
+                tray_icon: true,
                 less_motion: false,
                 bars: true,
                 resume: true,
@@ -1308,6 +1310,7 @@ impl ViewModel for FakeModel {
                     m.1 = on;
                 }
             }
+            Command::SetTrayOnly(on) => self.settings.tray_only = on,
             Command::SetBars(on) => self.settings.bars = on,
             Command::SetResume(on) => self.settings.resume = on,
             Command::SetNotify(on) => self.settings.notify = on,
@@ -1330,6 +1333,7 @@ impl ViewModel for FakeModel {
             | Command::OpenPaths(_)
             | Command::OpenUpdate
             | Command::Minimized
+            | Command::HideToTray
             | Command::Close
             | Command::Exit => {}
         }

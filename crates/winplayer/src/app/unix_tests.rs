@@ -341,6 +341,7 @@ fn a_lost_tray_brings_the_window_back() {
     f.start(&[]);
     f.quiet_shell();
     assert!(!f.sink.inner.has_tray());
+    assert!(!f.sink.host().tray_icon(), "the window needs its button");
     f.desktop(Event::TrayChanged(false));
     f.pump_for(30);
     assert!(!f.saw(&AppEvent::ShowWindow));

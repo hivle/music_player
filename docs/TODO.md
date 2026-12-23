@@ -113,6 +113,37 @@ Known gaps:
   edge. The taskbar button of the hidden window, if that is still the active
   one, minimises it first; the second click brings it.
 
+## Show only in the tray
+
+Built (`docs/ARCHITECTURE.md`, "Only in the tray"). Setting:
+`window.tray_only`. Tried on a virtual display with Openbox and a pretend tray
+that came and went, and under Wine 9. Still to check:
+
+- Windows 10 and 11: that the button goes and comes at once and stays away
+  after a theme change, on a second monitor's taskbar and after Explorer was
+  restarted; that the window stays in Alt+Tab and Task View (Windows
+  may list it only once it was activated: right after switching the option on,
+  and for a strip that came because the user clicked away); what "Show
+  desktop" (Win+D) and Win+M do with it, and whether the second press brings
+  it back or leaves it in the tray. If the button does not go at once: for a
+  change of style Microsoft's documentation has the window hidden and shown
+  again, which would blink; `ITaskbarList` stands in for that here;
+- a Mac: only the type check has seen it. The Dock icon going and coming
+  while the app runs, whether the window keeps the keyboard then, the
+  shortcuts without the menus, and full-screen Spaces;
+- GNOME, KDE and Xfce: their taskbars, and whether Alt+Tab still shows the
+  window (GNOME's and Openbox's leave out windows without a button).
+
+Known gaps:
+
+- Nothing says that Explorer is gone (there is no taskbar then either). The
+  minimise button asks when it is clicked, and minimises.
+- macOS: an icon behind the notch, or taken from the menu bar in the system
+  settings while the app runs, is not noticed at once. Opening WinPlayer again
+  always shows the window.
+- Linux: a window minimised by the window manager's own key stays minimised;
+  the tray icon brings it back.
+
 ## Jumping bars
 
 Built (`docs/design/notes.md`, "Jumping bars"; `docs/ARCHITECTURE.md`, "The

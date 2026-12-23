@@ -55,6 +55,8 @@ pub struct FakeHost {
     pub shown: RefCell<Vec<(Option<String>, PlayState)>>,
     /// What "keep playing in the background" does.
     pub background: std::cell::Cell<Option<Background>>,
+    /// There is a tray icon.
+    pub tray_icon: std::cell::Cell<bool>,
     /// No window is on screen (tray notifications are shown).
     pub hidden: std::cell::Cell<bool>,
     /// The tray notifications shown.
@@ -83,6 +85,10 @@ impl Host for FakeHost {
 
     fn background(&self) -> Option<Background> {
         self.background.get()
+    }
+
+    fn tray_icon(&self) -> bool {
+        self.tray_icon.get()
     }
 
     fn ui_hidden(&self) -> bool {
@@ -184,6 +190,7 @@ impl Harness {
             timers: RefCell::new(HashMap::new()),
             shown: RefCell::new(Vec::new()),
             background: std::cell::Cell::new(Some(Background::Tray)),
+            tray_icon: std::cell::Cell::new(true),
             hidden: std::cell::Cell::new(false),
             notices: RefCell::new(Vec::new()),
         });

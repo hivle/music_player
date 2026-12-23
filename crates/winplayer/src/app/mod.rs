@@ -126,6 +126,9 @@ pub mod keys {
     /// A window at the edge of the screen hides there (default false). New
     /// with the Rust app.
     pub const EDGE_HIDE: &str = "window.edge_hide";
+    /// The windows have no taskbar button (macOS: the app no Dock icon)
+    /// while there is a tray icon (default false). New with the Rust app.
+    pub const TRAY_ONLY: &str = "window.tray_only";
     /// The jumping bars in the LCD and the mini strip (default true, unless
     /// the system asks for less motion). New with the Rust app.
     pub const BARS: &str = "window.bars";
@@ -1397,6 +1400,22 @@ impl App {
     /// Sets "Song title in the menu bar".
     pub fn set_menu_bar_title(&mut self, on: bool) {
         self.set_flag(keys::MENU_BAR_TITLE, true, on);
+    }
+
+    /// "Show only in the tray", as the user chose it. It holds while there
+    /// is a tray icon ([`has_tray_icon`](Self::has_tray_icon)).
+    pub fn tray_only(&self) -> bool {
+        self.settings.get_bool(keys::TRAY_ONLY, false)
+    }
+
+    /// Sets "Show only in the tray".
+    pub fn set_tray_only(&mut self, on: bool) {
+        self.set_flag(keys::TRAY_ONLY, false, on);
+    }
+
+    /// There is a tray icon now ([`Host::tray_icon`]).
+    pub fn has_tray_icon(&self) -> bool {
+        self.host.tray_icon()
     }
 
     /// "Jumping bars": as the user chose; else on, unless the system asks

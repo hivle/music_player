@@ -235,7 +235,7 @@ impl PlatformWin {
                 }
                 return;
             }
-            native::before_show(win, &s.opts, s.topmost.get(), activate);
+            native::before_show(win, &s.opts, s.topmost.get(), s.skip.get(), activate);
             native::set_visible(win, true, activate);
             s.on_screen.set(None);
             s.shown.set(true);
@@ -1444,6 +1444,8 @@ struct Shared {
     /// Shown by the app ([`Window::show`]), minimised or not.
     shown: Cell<bool>,
     topmost: Cell<bool>,
+    /// No taskbar button.
+    skip: Cell<bool>,
     zoomed: Cell<bool>,
     /// The rectangle when it last was not maximised.
     normal: Cell<Option<PxRect>>,
@@ -1770,6 +1772,15 @@ fn destroy(s: &Rc<Shared>) {
             destroy(&o);
         }
     }
+    if is_active(s) && !native::SKIP_IS_THE_APPS {
+        // Window managers pass a closed dialog's focus on to its owner, but
+        // some (Openbox) not to one without a taskbar button.
+        let owner = s.opts.owner.and_then(|o| find(o.raw()));
+        let owner = owner.filter(|o| o.skip.get() && o.shown.get());
+        if let Some(w) = owner.and_then(|o| o.win()) {
+            native::activate(&w);
+        }
+    }
     s.gone_from_screen();
     s.shown.set(false);
     watch_presses();
@@ -1886,6 +1897,7 @@ impl Window {
             size: Cell::new((0, 0)),
             shown: Cell::new(false),
             topmost: Cell::new(topmost),
+            skip: Cell::new(false),
             zoomed: Cell::new(false),
             normal: Cell::new(None),
             origin_stub: Cell::new(None),
@@ -1940,7 +1952,9 @@ impl Window {
         }
         s.now_sized(size);
         flush_pending(s);
-        Some(Window { shared })
+        let w = Window { shared };
+        w.set_skip_taskbar(w.shared.opts.skip_taskbar);
+        Some(w)
     }
 
     fn plat(&self) -> PlatformWin {
@@ -2030,6 +2044,20 @@ impl Window {
     /// Stops a timer of the app.
     pub fn kill_timer(&self, id: usize) {
         self.plat().kill_timer(id.max(USER_TIMER_BASE));
+    }
+
+    /// Without a taskbar button from now on, or with one again. The window
+    /// stays as it is on the screen, and keeps the keyboard. Also while a
+    /// handler of it runs. On macOS it is the Dock icon, and the app's: the
+    /// last window told decides.
+    pub fn set_skip_taskbar(&self, on: bool) {
+        self.plat().on(|s, win| {
+            // A hidden window gets it when it is shown.
+            let told = s.shown.get() || native::SKIP_IS_THE_APPS;
+            if s.skip.replace(on) != on && told {
+                native::set_skip_taskbar(win, on);
+            }
+        });
     }
 
     /// Hides the window.

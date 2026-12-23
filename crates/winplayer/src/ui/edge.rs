@@ -253,8 +253,8 @@ impl Shared {
         self.edge.owner.get().is_some() && self.edge.hide.borrow().hidden()
     }
 
-    /// A window's [`Handler::place`](wp_ui::window::Handler::place).
-    pub(in crate::ui) fn edge_place(&self, o: Owner, e: PlaceEvent) -> bool {
+    /// The part of [`Shared::window_place`] that is the edge's.
+    pub(super) fn edge_place(&self, o: Owner, e: PlaceEvent) -> bool {
         let c = match e {
             PlaceEvent::PointerOn => Cue::On,
             PlaceEvent::PointerOff => Cue::Off,
@@ -272,6 +272,7 @@ impl Shared {
                 }
                 return show;
             }
+            PlaceEvent::Minimized => return false,
         };
         // (On Windows each step of a slide says so too.)
         let own = c == Cue::Moved { by_user: false }

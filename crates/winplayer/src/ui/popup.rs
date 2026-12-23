@@ -844,6 +844,13 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 ),
                 with(
                     entry(
+                        text::tray_only::option(),
+                        Act::Cmd(Command::SetTrayOnly(!st.tray_only)),
+                    ),
+                    |e| e.mark = check(st.tray_only),
+                ),
+                with(
+                    entry(
                         tr("Notify on track change", "切换歌曲时通知"),
                         Act::Cmd(Command::SetNotify(!st.notify)),
                     ),
@@ -858,13 +865,15 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 ),
             ];
             // Only what works here: the window manager may not have the one
-            // or not allow the other, and closing may only be able to exit.
+            // or not allow the other, closing may only be able to exit, and
+            // without a tray icon the taskbar button is the only one.
             items.retain(|i| match i {
                 Item::Entry(e) => match e.act {
                     Act::Cmd(Command::SetOnTop(_)) => top_works,
                     Act::Cmd(Command::SetOverBorderless(_)) => over_works,
                     Act::Cmd(Command::SetEdgeHide(_)) => edge_works,
                     Act::Cmd(Command::SetCloseToTray(_)) => st.background.is_some(),
+                    Act::Cmd(Command::SetTrayOnly(_)) => st.tray_icon,
                     _ => true,
                 },
                 _ => true,
@@ -2382,6 +2391,32 @@ mod tests {
         assert!(e.enabled && e.text.ends_with('…'));
         let ask = PopupReq::Uninstall(Rc::default());
         assert_eq!(ask.kind(), Kind::Prompt);
+    }
+
+    #[test]
+    fn only_in_the_tray_is_offered_where_there_is_one() {
+        let entry = |tray_icon, tray_only| {
+            let mut s = Snap::read(&super::super::fake::FakeModel::new());
+            s.settings.tray_icon = tray_icon;
+            s.settings.tray_only = tray_only;
+            let Body::Menu { items, .. } = build(&PopupReq::Options, &s) else {
+                panic!("not a menu");
+            };
+            let is = |i: &Item, want: fn(&Command) -> bool| matches!(i, Item::Entry(e) if matches!(&e.act, Act::Cmd(c) if want(c)));
+            let at = |want| items.iter().position(|i| is(i, want));
+            let close = at(|c| matches!(c, Command::SetCloseToTray(_))).expect("there");
+            at(|c| matches!(c, Command::SetTrayOnly(_))).map(|i| {
+                assert_eq!(i, close + 1, "by the other tray option");
+                let Item::Entry(e) = &items[i] else {
+                    unreachable!()
+                };
+                (e.act.clone(), e.mark == Mark::Check)
+            })
+        };
+        let act = |on| Act::Cmd(Command::SetTrayOnly(on));
+        assert_eq!(entry(true, false), Some((act(true), false)));
+        assert_eq!(entry(true, true), Some((act(false), true)));
+        assert_eq!(entry(false, true), None);
     }
 
     #[test]

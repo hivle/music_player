@@ -1181,6 +1181,8 @@ impl ViewModel for Bridge {
             over_borderless: a.over_borderless(),
             edge_hide: a.edge_hide(),
             menu_bar: cfg!(target_os = "macos").then(|| (a.menu_bar_buttons(), a.menu_bar_title())),
+            tray_only: a.tray_only(),
+            tray_icon: a.has_tray_icon(),
             less_motion: a.less_motion(),
             bars: a.bars(),
             resume: a.resume_on_start(),
@@ -1417,6 +1419,7 @@ impl ViewModel for Bridge {
             Command::SetEdgeHide(on) => self.call(|a| a.set_edge_hide(on)),
             Command::SetMenuBarButtons(on) => self.call(|a| a.set_menu_bar_buttons(on)),
             Command::SetMenuBarTitle(on) => self.call(|a| a.set_menu_bar_title(on)),
+            Command::SetTrayOnly(on) => self.call(|a| a.set_tray_only(on)),
             Command::SetBars(on) => self.call(|a| a.set_bars(on)),
             Command::SetResume(on) => self.call(|a| a.set_resume_on_start(on)),
             Command::SetNotify(on) => self.call(|a| a.set_notify_on_track_change(on)),
@@ -1433,6 +1436,14 @@ impl ViewModel for Bridge {
             }
             Command::DismissUpdate => self.call(App::dismiss_update),
             Command::Minimized => {}
+            Command::HideToTray => {
+                self.shell.to_background(Background::Tray);
+                // (The hint speaks of the icon as Windows and Linux have it.
+                // On a Mac a click on it opens its menu.)
+                if !cfg!(target_os = "macos") {
+                    self.call(App::note_closed_to_tray);
+                }
+            }
             Command::Close => {
                 let action = self.read_opt(App::close_action);
                 match action {
@@ -3453,7 +3464,7 @@ mod tests {
         let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
         let s = f.b.settings();
         assert!(!s.on_top && s.mini_on_top && !s.over_borderless);
-        assert!(!s.edge_hide, "off by default");
+        assert!(!s.edge_hide && !s.tray_only, "off by default");
         f.b.command(Command::SetOnTop(true));
         f.b.command(Command::SetOverBorderless(true));
         f.b.command(Command::SetEdgeHide(true));
@@ -3499,6 +3510,41 @@ mod tests {
             assert!(!f.app.borrow().settings().get_bool(key, true));
             assert!(f.events.borrow().contains(&AppEvent::SettingsChanged));
         }
+    }
+
+    #[test]
+    fn only_in_the_tray_holds_while_there_is_one() {
+        let tmp = TempDir::new("bridge_tray_only");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let s = f.b.settings();
+        assert!(s.tray_icon && !s.no_button());
+        f.b.command(Command::SetTrayOnly(true));
+        assert!(f.b.settings().no_button());
+        assert!(f
+            .app
+            .borrow()
+            .settings()
+            .get_bool("window.tray_only", false));
+        assert!(f.events.borrow().contains(&AppEvent::SettingsChanged));
+        // The tray goes: the button is back, the choice stays.
+        f.host.tray_icon.set(false);
+        let s = f.b.settings();
+        assert!(s.tray_only && !s.no_button());
+        f.host.tray_icon.set(true);
+        assert!(f.b.settings().no_button());
+
+        // Closing is as it was: not chosen yet, so it asks.
+        assert!(f.b.settings().ask_close);
+        // Minimising hides, never exits, and says once where the app went.
+        f.b.command(Command::HideToTray);
+        assert_eq!(f.went.get(), Some(Background::Tray));
+        f.b.command(Command::HideToTray);
+        assert_eq!(f.hidden.get(), 2);
+        let said = usize::from(!cfg!(target_os = "macos"));
+        assert_eq!(f.host.notices.borrow().len(), said);
+        assert!(f.b.settings().ask_close && !f.app.borrow().is_quitting());
+        f.b.command(Command::SetTrayOnly(false));
+        assert!(!f.b.settings().no_button());
     }
 
     #[test]

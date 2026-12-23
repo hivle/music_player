@@ -82,6 +82,8 @@ fn remove(item: &NSStatusItem) {
 pub(super) struct Status {
     mtm: MainThreadMarker,
     items: RefCell<Option<Items>>,
+    /// Whether it was tried to make them.
+    made: Cell<bool>,
     /// Kept for the menu's items and the buttons, which hold it weakly.
     target: Retained<Target>,
     look: Cell<Look>,
@@ -90,10 +92,17 @@ pub(super) struct Status {
 }
 
 impl Status {
-    pub(super) fn new(mtm: MainThreadMarker, target: Retained<Target>, zh: bool) -> Rc<Status> {
+    /// `lost` is called if there is none after all.
+    pub(super) fn new(
+        mtm: MainThreadMarker,
+        target: Retained<Target>,
+        zh: bool,
+        lost: impl FnOnce() + 'static,
+    ) -> Rc<Status> {
         let s = Rc::new(Status {
             mtm,
             items: RefCell::new(None),
+            made: Cell::new(false),
             target,
             look: Cell::default(),
             state: RefCell::default(),
@@ -103,9 +112,24 @@ impl Status {
         wp_ui::window::defer(move || {
             if let Some(s) = weak.upgrade() {
                 s.create();
+                s.made.set(true);
+                if !s.is_there() {
+                    lost();
+                }
             }
         });
         s
+    }
+
+    /// The item is in the menu bar, or about to be. (It may still be behind
+    /// a notch: nothing tells.)
+    pub(super) fn is_there(&self) -> bool {
+        !self.made.get()
+            || self
+                .items
+                .borrow()
+                .as_ref()
+                .is_some_and(|i| i.note.isVisible())
     }
 
     /// Takes effect with the next [`update`](Self::update).
