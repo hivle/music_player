@@ -198,6 +198,17 @@ impl Log {
     }
 }
 
+#[test]
+fn a_window_going_over_an_edge_is_cut_there() {
+    let size = (340, 640);
+    assert_eq!(cut_by(size, (0, 0)), None);
+    // Over the top it stands at: its upper rows stay.
+    assert_eq!(cut_by(size, (0, -636)), Some(px(0, 0, 340, 4)));
+    assert_eq!(cut_by(size, (-100, 0)), Some(px(0, 0, 240, 640)));
+    // Over the right one: its left columns, moved along.
+    assert_eq!(cut_by(size, (336, 0)), Some(px(336, 0, 4, 640)));
+}
+
 struct Rec {
     log: Log,
     /// Destroys this window from inside its own handler.
@@ -229,6 +240,10 @@ impl Handler for Rec {
             w.destroy();
             assert!(w.alive(), "destroyed once its handler returns");
         }
+    }
+    fn place(&mut self, _ui: &mut Ui, e: PlaceEvent) -> bool {
+        self.log.add(format!("{e:?}"));
+        false
     }
     fn close(&mut self, _ui: &mut Ui, by: CloseBy) -> bool {
         assert_eq!(by, CloseBy::Program, "nobody is there");
@@ -372,6 +387,44 @@ fn windows_live_through_a_loop() {
     menu.with::<Rec, _>(|_, ui| ui.plat.capture());
     assert_eq!(log.take(), ["Leave"]);
     menu.plat().release_capture();
+
+    // Its place and the pointer on it are told to who asks for it.
+    send(&w, WindowEvent::HoveredFileCancelled);
+    screens_changed();
+    assert!(log.take().is_empty());
+    w.on_ui(|ui| ui.watch_place(true));
+    send(&w, moved(50.0, 60.0));
+    send(&w, moved(51.0, 60.0));
+    screens_changed();
+    let left = WindowEvent::CursorLeft {
+        device_id: winit::event::DeviceId::dummy(),
+    };
+    send(&w, left.clone());
+    send(&w, left);
+    let told = log.take();
+    let place: Vec<_> = told.iter().filter(|l| !l.starts_with("Move(")).collect();
+    assert_eq!(place, ["PointerOn", "Screens", "PointerOff", "Leave"]);
+    // What the app does itself is no news.
+    w.put((60, 70), (0, 0));
+    place_changed(&w.shared, false);
+    assert!(w.shared.moving.get().is_none());
+    // Over the edge it goes only in looks, and no one is asked to move it.
+    w.put((60, 70), (0, -40));
+    assert_eq!(w.rect().map(|r| (r.left, r.top)), Some((60, 70)));
+    if native::CUTS {
+        assert_eq!(w.put_rect().map(|r| (r.left, r.top)), Some((60, 30)));
+    }
+    w.put((60, 70), (0, 0));
+    assert_eq!(w.put_rect(), w.rect());
+    // What somebody else does is, a little later.
+    native::place(&w.shared.win().expect("alive"), (90, 70), None);
+    place_changed(&w.shared, false);
+    assert!(w.shared.moving.get().is_some() && log.take().is_empty());
+    check_place(&w.shared);
+    assert_eq!(log.take(), ["Moved { by_user: false }"]);
+    w.on_ui(|ui| ui.watch_place(false));
+    screens_changed();
+    assert!(log.take().is_empty());
     w.shared.shown.set(false);
 
     // A drop is one call.

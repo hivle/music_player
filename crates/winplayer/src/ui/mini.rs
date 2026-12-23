@@ -18,8 +18,8 @@ use wp_ui::skin::{self, CapKind};
 use wp_ui::theme::{Font, C, G};
 use wp_ui::widgets::*;
 use wp_ui::window::{
-    CloseBy, Cx, Event, EventKind, Handler, Hit, Key, MouseButton, Ui, Widget, WidgetBase,
-    WidgetId, WinId,
+    CloseBy, Cx, Event, EventKind, Handler, Hit, Key, MouseButton, PlaceEvent, Ui, Widget,
+    WidgetBase, WidgetId, WinId,
 };
 
 use super::bars;
@@ -530,6 +530,10 @@ impl Handler for MiniWin {
         self.schedule(ui, &p, loaded);
     }
 
+    fn timer(&mut self, ui: &mut Ui, id: usize) {
+        self.sh.edge_timer(Owner::Mini, ui, id);
+    }
+
     fn animation(&mut self, ui: &mut Ui, running: bool) {
         // Hidden or minimised, too: the bars come back from rest.
         if let Some(id) = self.ids.lcd.filter(|_| !running) {
@@ -573,14 +577,25 @@ impl Handler for MiniWin {
     }
 
     fn button_down(&mut self, _ui: &mut Ui, _button: MouseButton) {
+        // (A drag begins where the window belongs, not in mid-slide.)
+        self.sh.edge_now(Owner::Mini);
         self.close_menus();
     }
 
     fn activation(&mut self, _ui: &mut Ui, active: bool, other: Option<WinId>) {
         self.sh.activation();
+        if active && other.is_none() {
+            self.sh.edge_activated(Owner::Mini);
+        } else {
+            self.sh.edge_look();
+        }
         if !active && !self.sh.is_popup(other) {
             self.close_menus();
         }
+    }
+
+    fn place(&mut self, _ui: &mut Ui, e: PlaceEvent) -> bool {
+        self.sh.edge_place(Owner::Mini, e)
     }
 
     fn files_dropped(&mut self, _ui: &mut Ui, paths: Vec<String>) {

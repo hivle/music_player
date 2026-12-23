@@ -15,7 +15,7 @@
 //! never overlap, and every pixel names one point.
 
 use crate::keys::{VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP};
-use crate::ui::PxRect;
+use crate::ui::{Bars, Monitor, PxRect};
 use crate::widget::Key;
 
 /// A rectangle in points, measured down from the top-left corner of the
@@ -85,6 +85,26 @@ impl Screens {
     /// The screens' areas in pixels.
     pub(super) fn monitors(&self) -> Vec<PxRect> {
         self.0.iter().map(|s| self.px_rect(s, s.frame)).collect()
+    }
+
+    /// The screens with their work areas. `bars`: what hides itself, on
+    /// every screen (nobody says on which).
+    pub(super) fn layout(&self, bars: Bars) -> Vec<Monitor> {
+        self.0
+            .iter()
+            .map(|s| Monitor {
+                rect: self.px_rect(s, s.frame),
+                work: self.px_rect(s, s.visible),
+                // In points they lie side by side.
+                desk: PxRect {
+                    left: round(s.frame.x),
+                    top: round(s.frame.y),
+                    right: round(s.frame.x + s.frame.w),
+                    bottom: round(s.frame.y + s.frame.h),
+                },
+                bars,
+            })
+            .collect()
     }
 
     /// What the menu bar and the Dock leave free of the area `monitor`
@@ -302,6 +322,17 @@ mod tests {
         assert_eq!(s.work_area(m[1]), rect(2880, -335, 4800, 650));
         // Not one of them: itself.
         assert_eq!(s.work_area(rect(1, 2, 3, 4)), rect(1, 2, 3, 4));
+        // In points neighbours touch, also where their pixels do not.
+        let hidden = Bars {
+            left: true,
+            ..Bars::default()
+        };
+        let l = s.layout(hidden);
+        assert_eq!(l.iter().map(|m| m.rect).collect::<Vec<_>>(), m);
+        assert_eq!(l[1].work, rect(2880, -335, 4800, 650));
+        assert_eq!(l[1].desk, rect(1440, -180, 3360, 900));
+        assert_eq!(l[0].desk.right, l[1].desk.left);
+        assert_eq!((l[2].desk.right, l[2].bars), (l[0].desk.left, hidden));
     }
 
     #[test]

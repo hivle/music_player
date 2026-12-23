@@ -126,6 +126,9 @@ pub mod keys {
     /// Mini mode when another application is activated (default false). New
     /// with the Rust app.
     pub const AUTO_MINI: &str = "window.auto_mini";
+    /// A window at the edge of the screen hides there (default false). New
+    /// with the Rust app.
+    pub const EDGE_HIDE: &str = "window.edge_hide";
     /// The jumping bars in the LCD and the mini strip (default true, unless
     /// the system asks for less motion). New with the Rust app.
     pub const BARS: &str = "window.bars";
@@ -1322,6 +1325,16 @@ impl App {
         self.set_flag(keys::AUTO_MINI, false, on);
     }
 
+    /// "Hide at the screen edge".
+    pub fn edge_hide(&self) -> bool {
+        self.settings.get_bool(keys::EDGE_HIDE, false)
+    }
+
+    /// Sets "Hide at the screen edge".
+    pub fn set_edge_hide(&mut self, on: bool) {
+        self.set_flag(keys::EDGE_HIDE, false, on);
+    }
+
     /// "Jumping bars": as the user chose; else on, unless the system asks
     /// for less motion.
     pub fn bars(&self) -> bool {
@@ -1333,7 +1346,8 @@ impl App {
         self.set_flag(keys::BARS, !self.less_motion(), on);
     }
 
-    fn less_motion(&self) -> bool {
+    /// The system asks for less motion.
+    pub fn less_motion(&self) -> bool {
         self.settings.get_bool(keys::LESS_MOTION, self.less_motion)
     }
 

@@ -39,8 +39,8 @@ use wp_ui::skin::{self, CapKind};
 use wp_ui::theme::{self, Font, C, G};
 use wp_ui::widgets::*;
 use wp_ui::window::{
-    self, CloseBy, Cx, Event, EventKind, Handler, Hit, Key, MouseButton, Ui, Widget, WidgetBase,
-    WidgetId, WinId,
+    self, CloseBy, Cx, Event, EventKind, Handler, Hit, Key, MouseButton, PlaceEvent, Ui, Widget,
+    WidgetBase, WidgetId, WinId,
 };
 
 use crate::shell::front;
@@ -1406,6 +1406,11 @@ impl MainWin {
         }
     }
 
+    /// The search box has the keyboard.
+    pub fn is_typing(&self, ui: &Ui) -> bool {
+        ui.active() && self.edit.as_ref().is_some_and(|e| e.has_focus(ui))
+    }
+
     fn drop_edit(&mut self, ui: &mut Ui) {
         if let Some(ed) = self.edit.take() {
             ed.close(ui);
@@ -1688,6 +1693,7 @@ impl InputOwner for MainWin {
                 }
             }
             InputEvent::FocusLost => {
+                self.sh.edge_look();
                 if self.edit.as_ref().is_some_and(|e| e.text(ui).is_empty()) {
                     ui.set_timer(TIMER_EDIT, 1);
                 }
@@ -2062,6 +2068,9 @@ impl Handler for MainWin {
     }
 
     fn timer(&mut self, ui: &mut Ui, id: usize) {
+        if self.sh.edge_timer(Owner::Main, ui, id) {
+            return;
+        }
         if id == TIMER_EDIT {
             ui.kill_timer(id);
             if self.edit.as_ref().is_some_and(|e| e.text(ui).is_empty()) {
@@ -2071,14 +2080,25 @@ impl Handler for MainWin {
     }
 
     fn button_down(&mut self, _ui: &mut Ui, _button: MouseButton) {
+        // (A drag begins where the window belongs, not in mid-slide.)
+        self.sh.edge_now(Owner::Main);
         self.close_menus();
     }
 
     fn activation(&mut self, _ui: &mut Ui, active: bool, other: Option<WinId>) {
         self.sh.activation();
+        if active && other.is_none() {
+            self.sh.edge_activated(Owner::Main);
+        } else {
+            self.sh.edge_look();
+        }
         if !active && !self.sh.is_popup(other) {
             self.close_menus();
         }
+    }
+
+    fn place(&mut self, _ui: &mut Ui, e: PlaceEvent) -> bool {
+        self.sh.edge_place(Owner::Main, e)
     }
 
     fn files_dropped(&mut self, _ui: &mut Ui, paths: Vec<String>) {

@@ -77,8 +77,8 @@ use crate::theme::{self, HighContrast, Mode, Theme, C, G};
 use crate::ui::HitArea;
 
 pub use crate::ui::{
-    trace, CloseBy, Handler, Hit, Modifiers, MouseButton, MouseEvent, PxRect, Resize, Ui, WinId,
-    WindowOptions, USER_TIMER_BASE,
+    trace, Bars, CloseBy, Handler, Hit, Modifiers, Monitor, MouseButton, MouseEvent, PlaceEvent,
+    PxRect, Resize, Ui, WinId, WindowOptions, USER_TIMER_BASE,
 };
 pub use crate::widget::{Cx, Event, EventKind, Key, TipPlace, Widget, WidgetBase, WidgetId};
 
@@ -120,6 +120,12 @@ const FOCUS_TIMER: usize = usize::MAX;
 /// last, about 6 s after the first: nothing wakes for it any more then.
 const FOCUS_FIRST_MS: u32 = 50;
 const FOCUS_LAST_MS: u32 = 3200;
+
+/// Runs from the first news of a window at another place until no button is
+/// held ([`Shared::moving`]): nobody says that a drag by the window manager
+/// is over.
+const PLACE_TIMER: usize = usize::MAX - 1;
+const PLACE_MS: u32 = 50;
 
 /// Message numbers in the wake-up trace, as Windows has them.
 const TRACE_TIMER: u32 = 0x113;
@@ -181,6 +187,20 @@ impl PlatformWin {
 
     pub(crate) fn move_to(&self, x: i32, y: i32) {
         self.on(|_, win| native::place(win, (x, y), None));
+    }
+
+    /// Tells the window's handler of its place and of the monitors
+    /// ([`Handler::place`]), or no more.
+    pub(crate) fn watch_place(&self, on: bool) {
+        let Some(s) = self.shared() else { return };
+        s.watched.set(on);
+        if !on {
+            s.over.set(false);
+            s.moving.set(None);
+            self.kill_timer(PLACE_TIMER);
+        }
+        self.on(|_, win| native::watch_pointer(win, on));
+        native::watch_screens(windows().iter().any(|s| s.watched.get()));
     }
 
     pub(crate) fn rect(&self) -> PxRect {
@@ -405,6 +425,36 @@ pub fn work_area_at(x: i32, y: i32) -> Option<PxRect> {
 /// be on one that is gone).
 pub fn on_screen(x: i32, y: i32) -> bool {
     native::monitors().iter().any(|m| m.contains(x, y))
+}
+
+/// All monitors.
+pub fn monitors() -> Vec<Monitor> {
+    native::layout()
+}
+
+/// Whether windows can be put off the screen and stay there, on top of
+/// others, as far as one can tell before it is tried. Asks the window
+/// manager; cheap, but not free.
+pub fn edge_support() -> bool {
+    native::edge_support()
+}
+
+/// The monitors or the bars on them changed (called from the loop).
+fn screens_changed() {
+    for s in windows().iter().filter(|s| s.watched.get()) {
+        dispatch(s, |ui, h| {
+            ui.tell_place(h, PlaceEvent::Screens);
+        });
+    }
+}
+
+/// Whether the user is dragging or resizing one of our windows (known only
+/// of those with [`Ui::watch_place`]).
+pub fn being_moved() -> bool {
+    let dragged = |s: &Rc<Shared>| {
+        s.moving.get().is_some_and(|m| m.held) || (s.watched.get() && s.drag.get().is_some())
+    };
+    windows().iter().any(dragged)
 }
 
 // ---------------------------------------------------------------------------
@@ -737,6 +787,20 @@ pub fn place_below(w: WinId, above: WinId) {
     }
 }
 
+/// Puts a window that is to stay on top above the others, where no window
+/// manager does it.
+pub fn raise(w: WinId) {
+    if let Some(win) = find(w.raw()).and_then(|s| s.win()) {
+        native::raise(&win);
+    }
+}
+
+/// Whether a window, also another application's, still exists and is on the
+/// screen (as far as that is known).
+pub fn is_there(w: WinId) -> bool {
+    native::is_there(w.raw())
+}
+
 /// Whether two windows are on the same monitor (a full-screen window over
 /// several is on each of them).
 pub fn same_monitor(w: WinId, other: WinId) -> bool {
@@ -907,6 +971,13 @@ fn round_rows(w: i32, h: i32, d: i32) -> Vec<PxRect> {
     }
     out.push(px(0, r, w, h - 2 * r));
     out
+}
+
+/// What is left of a window of this size (client px) that goes away `by`
+/// from its place, over the edge it stands at; `None`: all of it.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn cut_by((w, h): (i32, i32), by: (i32, i32)) -> Option<PxRect> {
+    (by != (0, 0)).then(|| intersect(&px(0, 0, w, h), &px(by.0, by.1, w, h)))
 }
 
 /// Which edges a hit area moves: (left, top, right, bottom).
@@ -1343,6 +1414,15 @@ struct Drag {
     rect: PxRect,
 }
 
+/// A window that is or was on the move ([`PLACE_TIMER`]).
+#[derive(Clone, Copy)]
+struct Moving {
+    /// A mouse button was held meanwhile.
+    held: bool,
+    /// Its size changed too.
+    sized: bool,
+}
+
 /// Whether the window can be seen.
 #[derive(Clone, Copy)]
 struct OnScreen {
@@ -1398,6 +1478,15 @@ struct Shared {
     /// pointer there on the screen; a drag begins with the next motion.
     pressed_frame: Cell<Option<(HitArea, (i32, i32))>>,
     drag: Cell<Option<Drag>>,
+    /// The handler wants [`PlaceEvent`]s; it was last told that the pointer
+    /// is on the window.
+    watched: Cell<bool>,
+    over: Cell<bool>,
+    /// Where the app put the window last ([`Window::put`]): no news. And how
+    /// far away from there it looks, where that is only looks.
+    put: Cell<Option<(i32, i32)>>,
+    away: Cell<(i32, i32)>,
+    moving: Cell<Option<Moving>>,
     /// Where the input method was told to be (`None` = off).
     ime: Cell<Option<PxRect>>,
     pending_layout: Cell<bool>,
@@ -1580,7 +1669,10 @@ fn menu_key(vk: u16, m: Modifiers) {
 /// menus' owners are told so (the keyboard stays where it is).
 fn pressed_at(x: i32, y: i32) {
     let all = windows();
-    let hit = |s: &Rc<Shared>| s.shown.get() && PlatformWin(s.id.get()).rect().contains(x, y);
+    // (One of which only a strip is on the screen is as good as not there.)
+    let hit = |s: &Rc<Shared>| {
+        s.shown.get() && s.away.get() == (0, 0) && PlatformWin(s.id.get()).rect().contains(x, y)
+    };
     if all.iter().any(hit) {
         return;
     }
@@ -1812,6 +1904,11 @@ impl Window {
             icon: Cell::new(CursorIcon::Default),
             pressed_frame: Cell::new(None),
             drag: Cell::new(None),
+            watched: Cell::new(false),
+            over: Cell::new(false),
+            put: Cell::new(None),
+            away: Cell::new((0, 0)),
+            moving: Cell::new(None),
             ime: Cell::new(None),
             pending_layout: Cell::new(false),
             pending_capture: Cell::new(false),
@@ -1885,6 +1982,56 @@ impl Window {
         self.plat().work_area()
     }
 
+    /// Puts the window at this place of the screen (pixels), or so far away
+    /// `by` from it, over the edge of the screen. Also while a handler of it
+    /// runs. Minimised or hidden, it comes back there.
+    ///
+    /// On X11 it never leaves its place: window managers do not let windows
+    /// go where they cannot be seen. What would be over the edge is cut off
+    /// instead, which looks the same but for what the rest shows.
+    pub fn put(&self, home: (i32, i32), by: (i32, i32)) {
+        let s = &self.shared;
+        let Some(w) = s.win() else { return };
+        let to = if native::CUTS {
+            if s.away.replace(by) != by {
+                native::cut(&w, cut_by(s.size.get(), by));
+            }
+            home
+        } else {
+            (home.0 + by.0, home.1 + by.1)
+        };
+        if s.put.replace(Some(to)) != Some(to) || s.origin() != to {
+            native::place(&w, to, None);
+        }
+    }
+
+    /// Where [`Window::put`] has got it. (On X11: where it would be; at home
+    /// if the window manager shows all of it.)
+    pub fn put_rect(&self) -> Option<PxRect> {
+        let r = self.rect()?;
+        let (dx, dy) = self.shared.away.get();
+        if (dx, dy) == (0, 0) || !self.shared.win().is_some_and(|w| native::is_cut(&w)) {
+            return Some(r);
+        }
+        Some(px(r.left + dx, r.top + dy, r.width(), r.height()))
+    }
+
+    /// [`Ui::set_timer`], also while a handler of the window runs.
+    pub fn set_timer(&self, id: usize, ms: u32) {
+        self.plat().set_timer(id.max(USER_TIMER_BASE), ms, 10);
+    }
+
+    /// The same for a short movement: the system may not put it off to save
+    /// a wake-up.
+    pub fn set_exact_timer(&self, id: usize, ms: u32) {
+        self.plat().set_timer(id.max(USER_TIMER_BASE), ms, 0);
+    }
+
+    /// Stops a timer of the app.
+    pub fn kill_timer(&self, id: usize) {
+        self.plat().kill_timer(id.max(USER_TIMER_BASE));
+    }
+
     /// Hides the window.
     pub fn hide(&self) {
         self.plat().hide();
@@ -1925,6 +2072,20 @@ impl Window {
             let h: &mut dyn Any = st.handler.as_mut() as &mut dyn Any;
             let h = h.downcast_mut::<H>()?;
             let r = f(h, &mut st.ui);
+            st.ui.dispatch_events(st.handler.as_mut());
+            r
+        };
+        flush_pending(&self.shared);
+        Some(r)
+    }
+
+    /// Runs `f` with the window's [`Ui`], whatever its handler is. `None` if
+    /// the window is busy.
+    pub fn on_ui<R>(&self, f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let r = {
+            let mut st = self.shared.state.try_borrow_mut().ok()?;
+            let st = &mut *st;
+            let r = f(&mut st.ui);
             st.ui.dispatch_events(st.handler.as_mut());
             r
         };
@@ -2043,9 +2204,16 @@ fn fire_timers() {
                 if trace::on() {
                     trace::record(TRACE_TIMER, id as u32);
                 }
-                if id == FOCUS_TIMER {
-                    check_focus(&s);
-                    continue;
+                match id {
+                    FOCUS_TIMER => {
+                        check_focus(&s);
+                        continue;
+                    }
+                    PLACE_TIMER => {
+                        check_place(&s);
+                        continue;
+                    }
+                    _ => {}
                 }
                 dispatch(&s, |ui, h| ui.timer_fired(h, id));
             }
@@ -2155,11 +2323,13 @@ fn on_event(s: &Rc<Shared>, e: WindowEvent) {
                 s.note_place(&w);
             }
             flush_pending(s);
+            place_changed(s, true);
         }
         WindowEvent::Moved(_) => {
             if let Some(w) = s.win() {
                 s.note_place(&w);
             }
+            place_changed(s, false);
         }
         #[cfg(target_os = "macos")]
         WindowEvent::ScaleFactorChanged { scale_factor, .. }
@@ -2187,6 +2357,9 @@ fn on_event(s: &Rc<Shared>, e: WindowEvent) {
             s.pending_layout.set(true);
             s.dirty.borrow_mut().add(None);
             flush_pending(s);
+            dispatch(s, |ui, h| {
+                ui.tell_place(h, PlaceEvent::Screens);
+            });
         }
         WindowEvent::ThemeChanged(t) => now_dark(t == winit::window::Theme::Dark),
         // (X11 does not say whether it was Alt+F4, the title bar or the
@@ -2212,8 +2385,15 @@ fn on_event(s: &Rc<Shared>, e: WindowEvent) {
         WindowEvent::CursorMoved { position, .. } => {
             s.pointer.set((position.x, position.y));
             s.moved.set(true);
+            if in_client(s) {
+                pointer_on(s, true);
+            }
             pointer_moved(s);
         }
+        WindowEvent::CursorEntered { .. } => pointer_on(s, true),
+        // Files dragged by another application, which has the mouse.
+        WindowEvent::HoveredFile(_) if s.accept.get() => pointer_on(s, true),
+        WindowEvent::HoveredFileCancelled => pointer_on(s, false),
         // Also sent for a motion that leaves the pointer at the same place
         // in the window, because the window moved with it.
         WindowEvent::AxisMotion { .. } if s.drag.get().is_some() => drag_on(s),
@@ -2232,6 +2412,7 @@ fn on_event(s: &Rc<Shared>, e: WindowEvent) {
             }
         }
         WindowEvent::CursorLeft { .. } => {
+            pointer_on(s, false);
             if s.drag.get().is_none() && !PlatformWin(s.id.get()).has_capture() {
                 s.pointer.set((-1.0, -1.0));
                 pointer_left(s);
@@ -2272,6 +2453,8 @@ fn on_event(s: &Rc<Shared>, e: WindowEvent) {
             if let Some(p) = path.to_str() {
                 s.files.borrow_mut().push(p.to_string());
             }
+            // (Told again by the pointer itself, now that it is free.)
+            pointer_on(s, false);
         }
         _ => {}
     }
@@ -2468,6 +2651,58 @@ fn key_pressed(s: &Rc<Shared>, k: Key, text: Option<&str>) {
     }
 }
 
+// ---- the window's place ----
+
+/// The pointer came onto the window or left it.
+fn pointer_on(s: &Rc<Shared>, on: bool) {
+    if s.watched.get() && s.over.replace(on) != on {
+        let e = if on {
+            PlaceEvent::PointerOn
+        } else {
+            PlaceEvent::PointerOff
+        };
+        dispatch(s, |ui, h| {
+            ui.tell_place(h, e);
+        });
+    }
+}
+
+/// The window is at another place or (`sized`) has another size.
+fn place_changed(s: &Rc<Shared>, sized: bool) {
+    if !s.watched.get() {
+        return;
+    }
+    let now = s.moving.get();
+    if now.is_none() && !sized && s.put.get() == Some(s.origin()) {
+        return; // the app did it
+    }
+    s.moving.set(Some(Moving {
+        held: now.is_some_and(|m| m.held) || native::button_held(),
+        sized: now.is_some_and(|m| m.sized) || sized,
+    }));
+    if now.is_none() {
+        PlatformWin(s.id.get()).set_timer(PLACE_TIMER, PLACE_MS, PLACE_MS / 2);
+    }
+}
+
+fn check_place(s: &Rc<Shared>) {
+    let held = native::button_held();
+    let Some(m) = s.moving.get().filter(|_| !held) else {
+        // (Still dragged: again after the same time.)
+        if let Some(m) = s.moving.get() {
+            s.moving.set(Some(Moving { held: true, ..m }));
+        }
+        return;
+    };
+    s.moving.set(None);
+    PlatformWin(s.id.get()).kill_timer(PLACE_TIMER);
+    if m.held || m.sized || s.put.get() != Some(s.origin()) {
+        dispatch(s, |ui, h| {
+            ui.tell_place(h, PlaceEvent::Moved { by_user: m.held });
+        });
+    }
+}
+
 // ---- the pointer ----
 
 fn in_client(s: &Shared) -> bool {
@@ -2590,7 +2825,9 @@ fn left_up(s: &Rc<Shared>) {
     if s.drag.get().is_some() {
         drag_on(s);
         s.drag.set(None);
-        return;
+        return dispatch(s, |ui, h| {
+            ui.tell_place(h, PlaceEvent::Moved { by_user: true });
+        });
     }
     if in_client(s) || PlatformWin(s.id.get()).has_capture() {
         let (x, y) = pointer_dips(s);

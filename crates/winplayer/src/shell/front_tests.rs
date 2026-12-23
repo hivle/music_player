@@ -241,15 +241,19 @@ fn a_game_across_two_monitors_is_on_both() {
 
 #[test]
 fn what_is_watched_follows_the_settings() {
-    assert_eq!(Want::of(false, false), Want::default(), "costs nothing");
+    assert_eq!(
+        Want::of(false, false, false),
+        Want::default(),
+        "costs nothing"
+    );
     let cover_only = Want {
         front: false,
         cover: true,
     };
-    assert_eq!(Want::of(true, false), cover_only);
+    assert_eq!(Want::of(true, false, false), cover_only);
     // Also with the main window not pinned: the strip that comes by itself
     // must not come over a game.
-    assert!(Want::of(false, true).cover && Want::of(false, true).front);
+    assert!(Want::of(false, true, false).cover && Want::of(false, true, false).front);
 }
 
 // ---- mini mode when I click away ----

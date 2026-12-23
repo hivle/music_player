@@ -1,10 +1,13 @@
 //! What is in front of the user: which window is the foreground window, and
-//! whether it is a full-screen one. Two features need it:
+//! whether it is a full-screen one. Three features need it:
 //!
 //! * **always on top** must never sit over a full-screen game or video
 //!   ([`classify`], [`must_yield`]);
 //! * **mini mode when I click away** acts when the main window loses the
-//!   activation to another application ([`AutoMini`]).
+//!   activation to another application ([`AutoMini`]);
+//! * a window that **hides at the screen edge** is on top there, and one the
+//!   user asked for goes when they turn to another application
+//!   ([`super::edge`]).
 //!
 //! The decisions are pure functions of plain facts, tested on every
 //! platform. The facts come from [`Watch`], which on Windows is a
@@ -13,7 +16,7 @@
 //! foreground window's own thread (a browser going full screen with F11
 //! stays the foreground window). On Linux it is the window manager's
 //! `_NET_ACTIVE_WINDOW` and that window's `_NET_WM_STATE_FULLSCREEN`, whose
-//! changes the X server announces. Nothing polls, and with neither feature
+//! changes the X server announces. Nothing polls, and with none of them
 //! in use nothing is hooked at all.
 //!
 //! # Exclusive and borderless full screen
@@ -261,24 +264,27 @@ pub struct Want {
 impl Want {
     /// What the settings need. `on_top`: the window on screen is to stay on
     /// top. Mini mode by itself needs to know about full-screen windows
-    /// before the strip exists: it must not appear over one.
-    pub fn of(on_top: bool, auto_mini: bool) -> Want {
+    /// before the strip exists: it must not appear over one. `docked`: the
+    /// window is at a screen edge and hides there, where it is on top too,
+    /// and goes when another application is activated.
+    pub fn of(on_top: bool, auto_mini: bool, docked: bool) -> Want {
         Want {
-            front: auto_mini,
-            cover: on_top || auto_mini,
+            front: auto_mini || docked,
+            cover: on_top || auto_mini || docked,
         }
     }
 }
 
 #[cfg(windows)]
 pub use win::{
-    exclusive_full_screen, is_enabled, is_moving, is_topmost, place_below, same_monitor, Watch,
+    exclusive_full_screen, in_menu, is_enabled, is_moving, is_there, is_topmost,
+    own_window_at_pointer, place_below, pointer_on_taskbar, raise, same_monitor, Watch,
 };
 
 #[cfg(not(windows))]
 pub use portable::{
-    dialog_open, is_enabled, is_moving, is_topmost, on_top_support, place_below, same_monitor,
-    Watch,
+    dialog_open, in_menu, is_enabled, is_moving, is_there, is_topmost, on_top_support,
+    own_window_at_pointer, place_below, pointer_on_taskbar, raise, same_monitor, Watch,
 };
 
 /// The watch on wp-ui's window backend, which on X11 hears of the active
@@ -290,7 +296,9 @@ mod portable {
 
     use wp_ui::window::{self, FrontKind};
 
-    pub use wp_ui::window::{is_topmost, on_top_support, place_below, same_monitor};
+    pub use wp_ui::window::{
+        is_there, is_topmost, on_top_support, place_below, raise, same_monitor,
+    };
 
     use super::{Cover, Front, Report, Want, WinId};
 
@@ -450,8 +458,24 @@ mod portable {
     }
 
     /// (The window manager moves windows; they stay active meanwhile.)
+    /// Known only while one may hide at the screen edge.
     pub fn is_moving() -> bool {
+        window::being_moved()
+    }
+
+    /// (The windows have no system menu of ours.)
+    pub fn in_menu() -> bool {
         false
+    }
+
+    /// The window under the pointer if it is of this process.
+    pub fn own_window_at_pointer() -> Option<WinId> {
+        window::under_pointer().0
+    }
+
+    /// Whether the taskbar is under the pointer.
+    pub fn pointer_on_taskbar() -> bool {
+        window::under_pointer().1
     }
 }
 
@@ -483,13 +507,14 @@ mod win {
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, GetClassNameW,
         GetCursorPos, GetDesktopWindow, GetForegroundWindow, GetGUIThreadInfo, GetShellWindow,
-        GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, KillTimer,
-        RegisterClassExW, SetTimer, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx,
-        WindowFromPoint, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND, GA_ROOT,
-        GUITHREADINFO, GUI_INMOVESIZE, GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT, HC_ACTION, HHOOK,
-        HWND_MESSAGE, OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WH_MOUSE_LL,
-        WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_LBUTTONUP, WM_MBUTTONUP,
-        WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOPMOST,
+        GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, KillTimer, RegisterClassExW, SetTimer, SetWindowPos, SetWindowsHookExW,
+        UnhookWindowsHookEx, WindowFromPoint, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND,
+        GA_ROOT, GUITHREADINFO, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE,
+        GUI_SYSTEMMENUMODE, GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT, HC_ACTION, HHOOK, HWND_MESSAGE,
+        OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WH_MOUSE_LL, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE,
+        WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOPMOST,
     };
 
     use super::*;
@@ -996,7 +1021,7 @@ mod win {
     }
 
     /// The top-level window under the pointer if it is of this process.
-    fn own_window_at_pointer() -> Option<WinId> {
+    pub fn own_window_at_pointer() -> Option<WinId> {
         let h = window_at_pointer()?;
         let mut pid = 0;
         // SAFETY: plain queries; the out-parameter is a live local.
@@ -1007,7 +1032,8 @@ mod win {
         own.then(|| WinId::from_hwnd(h))
     }
 
-    fn pointer_on_taskbar() -> bool {
+    /// Whether the taskbar is under the pointer.
+    pub fn pointer_on_taskbar() -> bool {
         window_at_pointer()
             .and_then(class_of)
             .is_some_and(|c| is_taskbar_class(&c))
@@ -1073,8 +1099,28 @@ mod win {
         unsafe { IsWindowEnabled(w.hwnd()).as_bool() }
     }
 
+    /// Whether the window still exists and is on the screen.
+    pub fn is_there(w: WinId) -> bool {
+        // SAFETY: plain queries; a stale handle answers no.
+        unsafe { IsWindowVisible(w.hwnd()).as_bool() && !IsIconic(w.hwnd()).as_bool() }
+    }
+
+    /// (A window that is on top stays there.)
+    pub fn raise(_w: WinId) {}
+
     /// Whether the user is moving or resizing a window of this thread.
     pub fn is_moving() -> bool {
+        gui_flags() & GUI_INMOVESIZE.0 != 0
+    }
+
+    /// Whether a menu of the system's is open over a window of this thread
+    /// (the window menu, the tray icon's).
+    pub fn in_menu() -> bool {
+        gui_flags() & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0 | GUI_SYSTEMMENUMODE.0) != 0
+    }
+
+    /// What this thread's windows are busy with.
+    fn gui_flags() -> u32 {
         let mut gi = GUITHREADINFO {
             cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
@@ -1082,7 +1128,10 @@ mod win {
         // SAFETY: a correctly sized struct; the window is of this thread.
         unsafe {
             let tid = windows::Win32::System::Threading::GetCurrentThreadId();
-            GetGUIThreadInfo(tid, &mut gi).is_ok() && gi.flags.0 & GUI_INMOVESIZE.0 != 0
+            match GetGUIThreadInfo(tid, &mut gi) {
+                Ok(()) => gi.flags.0,
+                Err(_) => 0,
+            }
         }
     }
 }

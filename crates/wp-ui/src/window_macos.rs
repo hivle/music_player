@@ -55,7 +55,7 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window as WinitWindow, WindowAttributes};
 
 use super::mac_logic::{self, Points, Screens};
-use crate::ui::{HitArea, Modifiers, PxRect, WindowOptions};
+use crate::ui::{Bars, HitArea, Modifiers, Monitor, PxRect, WindowOptions};
 use crate::widget::Key;
 
 /// The level of tooltips: above menus, which have tooltips too.
@@ -243,6 +243,46 @@ pub(super) fn monitors() -> Vec<PxRect> {
     mtm().map_or_else(Vec::new, |m| screens(m).monitors())
 }
 
+/// The screens with their work areas.
+pub(super) fn layout() -> Vec<Monitor> {
+    mtm().map_or_else(Vec::new, |m| screens(m).layout(hidden_bars()))
+}
+
+/// A menu bar or a Dock that hides itself comes out at its edge when the
+/// pointer is there, and no work area shows it: the user's settings do.
+fn hidden_bars() -> Bars {
+    let own = NSUserDefaults::standardUserDefaults();
+    let dock = NSUserDefaults::initWithSuiteName(
+        NSUserDefaults::alloc(),
+        Some(ns_string!("com.apple.dock")),
+    );
+    let hides = (dock.as_ref()).is_some_and(|d| d.boolForKey(ns_string!("autohide")));
+    let side = (dock.filter(|_| hides))
+        .and_then(|d| d.stringForKey(ns_string!("orientation")))
+        .map(|s| s.to_string());
+    Bars {
+        // (In the settings of all apps, which every app sees.)
+        top: own.boolForKey(ns_string!("_HIHideMenuBar")),
+        left: side.as_deref() == Some("left"),
+        right: side.as_deref() == Some("right"),
+    }
+}
+
+/// Whether windows can be put off the screen and stay there: AppKit keeps
+/// only those with a title bar on it.
+pub(super) fn edge_support() -> bool {
+    true
+}
+
+/// (See `window_x11.rs`: here windows go off the screen.)
+pub(super) const CUTS: bool = false;
+
+pub(super) fn cut(_w: &WinitWindow, _part: Option<PxRect>) {}
+
+pub(super) fn is_cut(_w: &WinitWindow) -> bool {
+    false
+}
+
 /// The part of a screen that the menu bar and the Dock leave free.
 pub(super) fn work_area(monitor: PxRect) -> PxRect {
     mtm().map_or(monitor, |m| screens(m).work_area(monitor))
@@ -395,6 +435,37 @@ pub(super) fn created(w: &WinitWindow, opts: &WindowOptions) {
         )
     };
     view.addTrackingArea(&area);
+}
+
+/// Hears of the pointer coming and going, also while another app is active,
+/// or no more. (winit's own tracking rectangle is an old call whose
+/// documentation does not promise that.)
+pub(super) fn watch_pointer(w: &WinitWindow, on: bool) {
+    let Some((view, _)) = native(w) else { return };
+    let options = NSTrackingAreaOptions::MouseEnteredAndExited
+        | NSTrackingAreaOptions::ActiveAlways
+        | NSTrackingAreaOptions::InVisibleRect;
+    for a in view
+        .trackingAreas()
+        .iter()
+        .filter(|a| a.options() == options)
+    {
+        view.removeTrackingArea(&a);
+    }
+    if on {
+        // SAFETY: as in `created`; winit's view implements `mouseEntered:`
+        // and `mouseExited:`.
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                options,
+                Some(&view),
+                None,
+            )
+        };
+        view.addTrackingArea(&area);
+    }
 }
 
 /// The window is about to be destroyed.
@@ -818,9 +889,11 @@ extern "C-unwind" fn reopen(
     // (AppKit's own answer may count windows that are not ours, such as the
     // menu-bar item's. `isVisible` is also true on another Space, where
     // AppKit goes by itself.)
+    // (Nor does one that is hidden at the edge of the screen count.)
     let visible = super::windows()
         .iter()
         .filter(|s| s.opts.owner.is_none())
+        .filter(|s| !s.state.try_borrow().is_ok_and(|st| st.ui.is_concealed()))
         .filter_map(|s| s.win().and_then(|w| native(&w)))
         .any(|(_, n)| n.isVisible() && !n.isMiniaturized());
     if !visible {
