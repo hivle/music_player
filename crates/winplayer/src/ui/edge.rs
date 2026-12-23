@@ -81,7 +81,8 @@ impl Edge {
 
 impl Shared {
     /// Follows the option and the change between main window and strip.
-    pub(super) fn edge_sync(&self) {
+    /// `start`: the app has just opened its window.
+    pub(super) fn edge_sync(&self, start: bool) {
         let on = self.snap.borrow().settings.edge_hide;
         let want = on.then(|| match self.owner_id(Owner::Mini) {
             Some(_) => Owner::Mini,
@@ -95,8 +96,9 @@ impl Shared {
         let Some(o) = want else { return };
         let Some(w) = self.owner_win(o) else { return };
         // A window the user opened stays until they have been at it; the
-        // strip that came by itself need not.
-        let kept = !(o == Owner::Mini && self.auto_strip.get());
+        // strip that came by itself need not, nor a window that was there
+        // when the option was switched on.
+        let kept = (start || had.is_some()) && !(o == Owner::Mini && self.auto_strip.get());
         *self.edge.hide.borrow_mut() = EdgeHide::new(kept);
         self.edge.owner.set(Some(o));
         w.on_ui(|ui| ui.watch_place(true));
@@ -133,15 +135,25 @@ impl Shared {
         if self.edge.owner.get() != Some(o) {
             return;
         }
-        // Away from the edges only a new place matters.
-        if self.edge.hide.borrow().dock().is_none() && !matches!(c, Cue::Moved { .. }) {
+        // Away from the edges only its place matters. (News of that is not
+        // heard while it is minimised or in the tray: asked when it is back.)
+        let docked = self.edge.hide.borrow().dock().is_some();
+        if !docked && !matches!(c, Cue::Moved { .. } | Cue::ShowMe) {
             let e = match c {
                 Cue::On => Event::On,
                 Cue::Off => Event::Off,
                 _ => return,
             };
-            self.edge.hide.borrow_mut().step(e, &Facts::default());
+            let f = Facts {
+                over: c == Cue::On,
+                ..Facts::default()
+            };
+            self.edge.hide.borrow_mut().step(e, &f);
             return;
+        }
+        if c == Cue::ShowMe {
+            let mut cues = self.edge.cues.borrow_mut();
+            cues.push(Cue::Moved { by_user: false });
         }
         self.edge.cues.borrow_mut().push(c);
         if !self.edge.due.replace(true) {
@@ -315,7 +327,9 @@ impl Shared {
                 Cue::Waited => Event::Waited,
                 Cue::Frame => Event::Frame,
                 Cue::Moved { .. } | Cue::Screens | Cue::Check => {
-                    let Some(rect) = w.put_rect().filter(|_| f.up) else {
+                    // (Not on the screen it has a size, but no place.)
+                    let away = self.edge_shown(o).filter(|_| c == Cue::Screens);
+                    let Some(rect) = (if f.up { w.put_rect() } else { away }) else {
                         continue;
                     };
                     match c {
@@ -340,7 +354,7 @@ impl Shared {
         if self.edge_docked(o) != was {
             // On top at the edge, as the pin says elsewhere.
             self.sync_on_top();
-            if !was {
+            if !was && self.yields_to(w.id()).is_none() {
                 front::raise(w.id());
             }
         }
@@ -381,7 +395,9 @@ impl Shared {
                 Act::Wait(Some(ms)) => w.set_timer(TIMER_WAIT, ms),
                 Act::Wait(None) => w.kill_timer(TIMER_WAIT),
                 Act::Frames(true) => {
-                    front::raise(w.id());
+                    if !f.covered {
+                        front::raise(w.id());
+                    }
                     w.set_exact_timer(TIMER_FRAME, edge::FRAME_MS);
                 }
                 Act::Frames(false) => w.kill_timer(TIMER_FRAME),

@@ -45,6 +45,8 @@ const STRIP: f32 = 4.0;
 const SPARE: f32 = 12.0;
 /// A window at the side keeps this much above the screen's bottom (DIPs).
 const KEEP: f32 = 48.0;
+/// So much of a window's top is needed to take hold of it (DIPs).
+const HANDLE: f32 = 12.0;
 
 /// An edge a window can hide at. (Never the bottom one.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,18 +237,46 @@ fn again(old: &Dock, size: (i32, i32), all: &[Monitor], scale: f32) -> Result<Do
         },
         bottom: t + size.1,
     };
+    let Some(m) = nearest(r, all) else {
+        return Err(corner(r));
+    };
+    flush(r, old.side, m, all, scale).ok_or(inside(r, m))
+}
+
+/// The monitor most of the window is on, or the one it is least far from.
+fn nearest(r: PxRect, all: &[Monitor]) -> Option<&Monitor> {
     let far = |m: &&Monitor| {
         let dx = (m.rect.left - r.right).max(r.left - m.rect.right).max(0);
         let dy = (m.rect.top - r.bottom).max(r.top - m.rect.bottom).max(0);
         i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)
     };
-    let Some(m) = monitor_of(r, all).or_else(|| all.iter().min_by_key(far)) else {
-        return Err(corner(r));
-    };
-    flush(r, old.side, m, all, scale).ok_or((
+    monitor_of(r, all).or_else(|| all.iter().min_by_key(far))
+}
+
+/// The window's corner when all of it is on the monitor.
+fn inside(r: PxRect, m: &Monitor) -> (i32, i32) {
+    (
         within(r.left, m.work.left, m.work.right - r.width()),
         within(r.top, m.work.top, m.work.bottom - r.height()),
-    ))
+    )
+}
+
+/// Too little of the window's top is on a monitor to take hold of it: where
+/// it is brought back to.
+fn lost(r: PxRect, all: &[Monitor], scale: f32) -> Option<(i32, i32)> {
+    let handle = PxRect {
+        bottom: r.top + 2 * px(HANDLE, scale),
+        ..r
+    };
+    let seen = |m: &Monitor| {
+        let (a, b) = (handle, m.rect);
+        a.right.min(b.right) - a.left.max(b.left) >= px(KEEP, scale).min(r.width())
+            && a.bottom.min(b.bottom) - a.top.max(b.top) >= px(HANDLE, scale)
+    };
+    if all.iter().any(seen) {
+        return None;
+    }
+    nearest(r, all).map(|m| inside(r, m))
 }
 
 /// Where a window of another size goes that takes the place of `r`, docked
@@ -313,6 +343,7 @@ pub enum Event<'a> {
         scene: Scene<'a>,
     },
     /// Monitors, bars or the window's scale changed; the window's size now.
+    /// Also said of a window that is not up.
     Screens {
         /// Width and height (px).
         size: (i32, i32),
@@ -449,7 +480,14 @@ impl EdgeHide {
             } => self.placed(rect, by_user, scene, &mut out),
             Event::Screens { size, scene } => self.screens(size, scene, &mut out),
             Event::On => {
-                self.tracked = true;
+                // (Not over it any more, or not yet: what it leaves next may
+                // go unsaid.)
+                self.tracked = f.over;
+                self.visited = true;
+                if self.hidden() {
+                    // It has stayed away until now: nothing is pulling at it.
+                    self.strikes = 0;
+                }
                 if self.going() && !f.covered {
                     self.slide(false, f, &mut out);
                 }
@@ -594,8 +632,15 @@ impl EdgeHide {
     }
 
     fn placed(&mut self, r: PxRect, by_user: bool, scene: Scene, out: &mut Vec<Act>) {
-        if self.given_up {
+        if self.given_up || scene.all.is_empty() {
             return;
+        }
+        if let Some(d) = self.dock.filter(|_| !by_user) {
+            // The system moves windows when the monitors change, and may do
+            // so before it says that they did.
+            if !scene.all.iter().any(|m| m.rect == d.monitor) {
+                return self.screens((r.width(), r.height()), scene, out);
+            }
         }
         match self.phase {
             // Late news of the slide itself.
@@ -616,6 +661,12 @@ impl EdgeHide {
         self.dock = dock(r, old.map(|d| d.side), scene.all, scene.scale);
         let Some(d) = self.dock else {
             self.now_at = corner(r);
+            // Not where the user put it, and out of their reach (the
+            // monitors changed while it was away): brought back, once.
+            let back = lost(r, scene.all, scene.scale).filter(|_| !by_user);
+            if let Some(to) = back.filter(|&to| self.tidied.replace(to) != Some(to)) {
+                self.move_to(to, out);
+            }
             return;
         };
         // Put in order once: a window manager that has other ideas about the
@@ -632,10 +683,14 @@ impl EdgeHide {
 
     fn screens(&mut self, size: (i32, i32), scene: Scene, out: &mut Vec<Act>) {
         let Some(old) = self.dock else { return };
+        if scene.all.is_empty() {
+            return; // between two layouts
+        }
         let new = again(&old, size, scene.all, scene.scale);
         if new == Ok(old) {
             return;
         }
+        self.strikes = 0;
         self.set_phase(Phase::Shown, out);
         self.dock = new.ok();
         // (The system may have moved the window meanwhile: said again even if

@@ -210,6 +210,8 @@ pub struct MainState {
     pub enabled: bool,
     /// It is being moved or resized.
     pub moving: bool,
+    /// It is at a screen edge, where it hides instead.
+    pub docked: bool,
 }
 
 /// Decides when "Mini mode when I click away" acts: once each time the main
@@ -238,6 +240,11 @@ impl AutoMini {
             // The taskbar (perhaps our own button, which minimises), the
             // desktop or the task switcher: what comes next decides.
             Front::Shell => false,
+            // (Until it is active again, also if it leaves the edge.)
+            Front::Other if main.docked => {
+                self.armed = false;
+                false
+            }
             Front::Other if !self.armed || r.held || !main.enabled || main.moving => false,
             // Never over an exclusive game; when the user is back at an
             // ordinary window is soon enough.

@@ -422,6 +422,11 @@ fn windows_live_through_a_loop() {
     assert!(w.shared.moving.get().is_some() && log.take().is_empty());
     check_place(&w.shared);
     assert_eq!(log.take(), ["Moved { by_user: false }"]);
+    // Also when it comes back to where the app had put it.
+    native::place(&w.shared.win().expect("alive"), (60, 70), None);
+    place_changed(&w.shared, false);
+    check_place(&w.shared);
+    assert_eq!(log.take(), ["Moved { by_user: false }"]);
     w.on_ui(|ui| ui.watch_place(false));
     screens_changed();
     assert!(log.take().is_empty());

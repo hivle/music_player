@@ -1807,6 +1807,34 @@ fn dropped_paths(wp: WPARAM) -> Vec<String> {
     paths
 }
 
+/// Asks for a message when the pointer leaves the window (or, with
+/// `TME_NONCLIENT`, its frame). False if none will come: ask again at the
+/// next motion.
+///
+/// Where the pointer is not over the window any more, or another window is
+/// still in front of it (it has only just been opened there), the request is
+/// dropped. Windows then says so with a message at once, Wine does not; a
+/// window that hides at the screen edge (`sure`) would wait for it forever.
+fn track_leave(hwnd: HWND, flags: TRACKMOUSEEVENT_FLAGS, sure: bool) -> bool {
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: flags,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    // SAFETY: correctly sized structs, our own window.
+    unsafe {
+        if TrackMouseEvent(&mut tme).is_err() {
+            return false;
+        }
+        if !sure {
+            return true;
+        }
+        tme.dwFlags = TME_QUERY;
+        TrackMouseEvent(&mut tme).is_ok() && tme.hwndTrack == hwnd && tme.dwFlags & flags == flags
+    }
+}
+
 /// Tells the handler, if it wants to know, that the pointer came onto the
 /// window or left it.
 fn pointer_on(st: &mut State, on: bool) {
@@ -1964,13 +1992,7 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
             WM_MOUSEMOVE => {
                 if !st.tracking_leave {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    st.tracking_leave = TrackMouseEvent(&mut tme).is_ok();
+                    st.tracking_leave = track_leave(hwnd, TME_LEAVE, st.ui.watched);
                     // (There is one request at a time: this ends the other,
                     // which may not say so.)
                     st.tracking_nc_leave &= !st.ui.watched;
@@ -1999,13 +2021,8 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     st.ui.caption_moved(st.handler.as_mut(), x, y)
                 };
                 if (tip || st.ui.watched) && !st.tracking_nc_leave {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE | TME_NONCLIENT,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    st.tracking_nc_leave = TrackMouseEvent(&mut tme).is_ok();
+                    st.tracking_nc_leave =
+                        track_leave(hwnd, TME_LEAVE | TME_NONCLIENT, st.ui.watched);
                     st.tracking_leave &= !st.ui.watched;
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)

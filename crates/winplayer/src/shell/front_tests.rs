@@ -270,6 +270,7 @@ fn main_state() -> MainState {
         on_screen: true,
         enabled: true,
         moving: false,
+        docked: false,
     }
 }
 
@@ -332,6 +333,24 @@ fn minimised_hidden_and_mini_do_not_switch() {
     assert!(!a.report(&rep(Front::Shell), main_state()));
     assert!(!a.report(&rep(Front::Other), away));
     // Shown without the activation: not until it has been active.
+    assert!(!a.report(&rep(Front::Other), main_state()));
+}
+
+#[test]
+fn at_a_screen_edge_it_hides_instead() {
+    let docked = MainState {
+        docked: true,
+        ..main_state()
+    };
+    // Active at the edge, then dragged away from it (no new report of its
+    // activation): the next click away counts.
+    let mut a = AutoMini::default();
+    assert!(!a.report(&own(10), docked));
+    assert!(a.report(&rep(Front::Other), main_state()));
+    // Clicked away while at the edge: it only hides, and does not turn into
+    // the strip later while the user is elsewhere.
+    let mut a = armed();
+    assert!(!a.report(&rep(Front::Other), docked));
     assert!(!a.report(&rep(Front::Other), main_state()));
 }
 

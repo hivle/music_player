@@ -716,3 +716,113 @@ fn a_new_scale_changes_its_size_and_place() {
     r.run(600);
     assert_eq!(r.at.left, 1920 - 6);
 }
+
+#[test]
+fn the_monitors_may_change_while_it_is_not_on_the_screen() {
+    // Docked at the right edge, minimised (or in the tray), and the edge
+    // moves in: it does not come back where there is nothing any more.
+    let mut r = Rig::new(false);
+    r.place(win(1585, 100, 340, 640), true);
+    r.run(1000);
+    assert!(r.is_hidden());
+    r.f.up = false;
+    r.screens(&[monitor(rc(0, 0, 1280, 720))]);
+    assert_eq!(r.at, win(940, 100, 340, 640));
+    r.run(3000);
+    assert!(r.is_quiet());
+    r.f.up = true;
+    r.step(Event::ShowMe);
+    assert!(r.is_shown() && r.at.left == 940);
+}
+
+#[test]
+fn the_window_may_move_before_the_change_of_monitors_is_told() {
+    let small = [monitor(rc(0, 0, 1280, 720))];
+    let mut r = Rig::new(false);
+    r.place(win(1585, 100, 340, 640), true);
+    r.run(1000);
+    // The system pulled it back somehow.
+    r.all = small.to_vec();
+    r.place(win(1000, 60, 340, 640), false);
+    assert!(r.is_shown() && r.at == win(940, 100, 340, 640));
+    let moves = r.moves;
+    r.screens(&small);
+    assert_eq!(r.moves, moves);
+    // For a moment there may be none at all.
+    r.screens(&[]);
+    r.all = Vec::new();
+    r.place(r.at, false);
+    assert!(r.is_shown() && r.moves == moves);
+}
+
+#[test]
+fn being_pulled_back_now_and_then_is_no_fight() {
+    // Games that change the resolution, each time while it is hidden.
+    let mut r = Rig::hidden();
+    let (big, small) = (r.all.clone(), [monitor(rc(0, 0, 1280, 720))]);
+    for _ in 0..5 {
+        for all in [&small[..], &big[..]] {
+            r.place(win(500, 0, 340, 640), false);
+            r.screens(all);
+            r.run(1500);
+            assert!(!r.refused && r.is_hidden());
+        }
+    }
+    // Something else, but the user had it in between.
+    for _ in 0..5 {
+        r.place(win(500, 0, 340, 640), false);
+        r.run(1500);
+        r.enter();
+        r.run(300);
+        r.leave();
+        r.run(1500);
+        assert!(!r.refused && r.is_hidden());
+    }
+}
+
+#[test]
+fn a_window_out_of_reach_is_brought_back_once() {
+    let m = single();
+    // It comes back after the monitor it was on is gone, or got smaller.
+    for lost in [
+        win(2500, 100, 340, 640),
+        win(1890, 100, 340, 640),
+        win(500, -300, 340, 640),
+        win(500, 1075, 340, 64),
+    ] {
+        let mut r = Rig::new(true);
+        r.place(lost, false);
+        let all = |r: PxRect| r.left >= 0 && r.top >= 0 && r.right <= 1920 && r.bottom <= 1040;
+        assert!(all(r.at), "{lost:?} -> {:?}", r.at);
+        // Not again and again.
+        r.wm = |_| (2500, 100);
+        r.place(lost, false);
+        let moves = r.moves;
+        for _ in 0..5 {
+            r.place(lost, false);
+        }
+        assert_eq!(r.moves, moves, "{lost:?}");
+    }
+    // Where the user puts it is their business.
+    let mut r = Rig::new(true);
+    r.place(win(500, 1060, 340, 640), true);
+    assert_eq!(r.moves, 0);
+    assert_eq!(lost(win(1800, 500, 340, 640), &m, 1.0), None);
+    assert_eq!(lost(win(-200, 500, 340, 640), &m, 1.0), None);
+}
+
+#[test]
+fn a_window_that_opened_under_the_pointer_is_left_even_unsaid() {
+    // The strip opens where the main window was, under the pointer: the
+    // system says so before the pointer is found on it, and then never says
+    // that it left.
+    let mut r = Rig::new(true);
+    r.place(win(500, 0, 360, 64), false);
+    r.step(Event::On);
+    r.f.over = true;
+    r.run(3000);
+    assert!(r.is_shown());
+    r.f.over = false;
+    r.run(1500);
+    assert!(r.is_hidden() && r.is_quiet());
+}

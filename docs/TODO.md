@@ -86,7 +86,8 @@ and no window manager) and under Wine. Still to check:
 
 - Windows 10 and 11: the taskbar button of a hidden window, a taskbar that
   hides itself (`ABM_GETAUTOHIDEBAREX`), monitors of different scales, a game,
-  the window's shadow beside the strip;
+  the window's shadow beside the strip, and a change of resolution while it
+  is hidden (Wine tells windows nothing of that; the message was sent by hand);
 - a Mac: nothing but the type check has seen it there. Above all whether
   AppKit leaves the window off the screen, whether the strip is noticed while
   another app is active, and the edges with a hidden Dock or menu bar;

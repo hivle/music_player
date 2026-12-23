@@ -2696,7 +2696,12 @@ fn check_place(s: &Rc<Shared>) {
     };
     s.moving.set(None);
     PlatformWin(s.id.get()).kill_timer(PLACE_TIMER);
-    if m.held || m.sized || s.put.get() != Some(s.origin()) {
+    let elsewhere = s.put.get() != Some(s.origin());
+    if elsewhere {
+        // (Coming back to where the app once put it is news again.)
+        s.put.set(None);
+    }
+    if m.held || m.sized || elsewhere {
         dispatch(s, |ui, h| {
             ui.tell_place(h, PlaceEvent::Moved { by_user: m.held });
         });

@@ -618,7 +618,7 @@ impl Shared {
         } else if !snap.view.mini && mini_alive {
             self.close_mini();
         }
-        self.edge_sync();
+        self.edge_sync(false);
         self.sync_on_top();
         let main = self.main.borrow().clone();
         if let Some(m) = main.filter(Window::alive) {
@@ -855,17 +855,13 @@ impl Shared {
         let Some(main) = self.owner_win(Owner::Main) else {
             return;
         };
-        if self.edge_docked(Owner::Main) {
-            // It hides at the edge instead.
-            self.auto.set(AutoMini::default());
-            return;
-        }
         let state = MainState {
             id: main.id(),
             on_screen: main.visible() && !main.is_minimized(),
             // A modal dialog runs inside a command, or disables its owner.
             enabled: !self.busy.get() && !self.message_open() && front::is_enabled(main.id()),
             moving: front::is_moving(),
+            docked: self.edge_docked(Owner::Main),
         };
         let mut auto = self.auto.get();
         let go = auto.report(&r, state);
@@ -963,7 +959,7 @@ impl Screens {
         } else if opts.show {
             main.show(true);
         }
-        sh.edge_sync();
+        sh.edge_sync(true);
         sh.sync_on_top();
         Some(Screens { sh })
     }
@@ -1059,6 +1055,12 @@ impl Screens {
         {
             w.hide();
         }
+    }
+
+    /// A file dialog of another process, which the window waited for, is
+    /// gone. (On Windows dialogs run inside a command.)
+    pub fn dialog_closed(&self) {
+        self.sh.edge_look();
     }
 
     /// Whether the main or the mini window is on screen.

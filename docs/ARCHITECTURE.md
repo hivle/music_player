@@ -112,7 +112,10 @@ mouse event without a timer.
   offered again until the next start.
 - **The shown place is the truth**: `EdgeHide::shown` is what is saved, what
   the strip and the main window hand to each other, and what a popup, a
-  change of monitors or switching the option off goes back to.
+  change of monitors or switching the option off goes back to. Monitors may
+  change while the window is minimised or in the tray: a docked one is put
+  right then, any other is looked at when it is shown again and brought back
+  if nothing of its top can be reached.
 - **Hidden** counts as not on the screen: `Ui::set_concealed` stops the ticks
   and the sound tap as minimising does, no timer runs, and
   `Screens::is_on_screen` says no, so track notifications appear.

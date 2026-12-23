@@ -395,6 +395,9 @@ pub enum UiRequest {
     /// The desktop's dark / light preference is now this
     /// (`wp_ui::theme::set_system`, then `wp_ui::window::apply_theme`).
     ColorScheme(ColorScheme),
+    /// The file dialog is gone, whatever its answer: a window that waited
+    /// for that may hide at the screen edge again.
+    DialogClosed,
 }
 
 /// What a [`Confirm`] looks like.
@@ -667,6 +670,7 @@ impl Inner {
                     return;
                 };
                 front::dialog_open(false);
+                self.ask_ui(UiRequest::DialogClosed);
                 match result {
                     DialogResult::Picked(files) => {
                         self.deliver(Pending::Picked(job, files, owner));
