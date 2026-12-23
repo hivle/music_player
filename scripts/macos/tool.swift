@@ -43,13 +43,14 @@ func list(_ pid: Int?) {
 }
 
 func mouse(_ type: CGEventType, _ at: CGPoint) {
+    let source = CGEventSource(stateID: .hidSystemState)
     let e = CGEvent(
-        mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left)
+        mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: .left)
     if type != .mouseMoved {
         e?.setIntegerValueField(.mouseEventClickState, value: 1)
     }
     e?.post(tap: .cghidEventTap)
-    usleep(80_000)
+    usleep(120_000)
 }
 
 switch command {

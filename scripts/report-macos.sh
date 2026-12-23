@@ -372,6 +372,19 @@ bar() {
     if until_ok 5 bar_count "$2"; then good "$1: $2 items in the menu bar"
     else wrong "$1: not $2 items in the menu bar (no room, or not windows of this process: see the picture)"; fi
 }
+# bar_press NAME COMMAND: the same button as VoiceOver presses it.
+bar_press() {
+    local n said
+    n="$(grep -c "from the desktop: Command($2)" "$LOG")"
+    said="$(limit 20 osascript -e "tell application \"System Events\" to tell (first process whose unix id is $PID) to perform action \"AXPress\" of (first menu bar item of menu bar 2 whose description is \"$1\")" 2>&1)"
+    sleep 1
+    n="$(($(grep -c "from the desktop: Command($2)" "$LOG") - n))"
+    if [ $n -eq 1 ]; then good "pressed by accessibility: $1"
+    else
+        wrong "pressed by accessibility, $1 should be $2 once, was $n times: $said"
+        limit 20 osascript -e "tell application \"System Events\" to tell (first process whose unix id is $PID) to get {description, title, role, enabled} of every menu bar item of menu bar 2" 2>&1
+    fi
+}
 in_front() { limit 10 lsappinfo info -only name "$(lsappinfo front)" 2>/dev/null; }
 # bar_click N COMMAND: clicks our item N with another app in front.
 bar_click() {
@@ -398,6 +411,7 @@ key() { limit 10 "$TOOL" key "$1"; sleep 0.2; }
 switch_buttons() {
     local n
     n="$(sed -n '/PopupReq::Options => {/,/SetMenuBarButtons(!/p' crates/winplayer/src/ui/popup.rs | grep -c 'Command::Set[A-Za-z]*(!')"
+    n=$((n - 1)) # ("Stay over borderless full screen" is not there on a Mac.)
     press 60 11 # (the window's title: it is active now)
     sleep 0.5
     press 224 11; sleep 1
@@ -419,6 +433,13 @@ do_menubar() {
     bar_click 3 PlayPause; bar paused 4
     bar_click 3 PlayPause; bar_click 4 Next; bar next 4
     bar_click 2 Prev
+    bar_press Pause PlayPause; bar pressed 4; bar_press Play PlayPause; bar_press Next Next
+    # Does the tool's click reach the menu bar at all? Of the item right of
+    # ours, which is the system's.
+    local own
+    own="$(bar_items | tail -n 1 | awk '{ print $1 + $3 + 16 }')"
+    limit 10 "$TOOL" click "${own:-800}" 12
+    sleep 2; limit 15 screencapture -x -C "$OUT/system-item-screen.png"; key 53
     # The note still opens the menu.
     local at
     at="$(bar_items | head -n 1)"
