@@ -30,7 +30,7 @@ use super::main_window::{c, close_tooltip};
 use super::model::*;
 use super::popup::{Anchor, Kind, PopupReq};
 use super::screens::{Do, Owner, Shared, Snap};
-use super::text::tr;
+use super::text::{self, tr};
 
 /// The mini LCD: title, artist, elapsed time and progress. Emits
 /// `Changed { value }` when the progress line is clicked.
@@ -321,7 +321,7 @@ impl MiniWin {
             bars: None,
         }));
         let mut prev = RoundButton::new(c(194.0, 18.0, 26.0, 26.0), Transport::Prev, false, 11.0);
-        prev.base.tooltip = tr("Previous", "上一首").into();
+        prev.base.tooltip = text::skip_tip(false);
         ids.prev = Some(ui.add(prev));
         ids.play = Some(ui.add(RoundButton::new(
             c(224.0, 14.0, 34.0, 34.0),
@@ -330,7 +330,7 @@ impl MiniWin {
             15.0,
         )));
         let mut next = RoundButton::new(c(262.0, 18.0, 26.0, 26.0), Transport::Next, false, 11.0);
-        next.base.tooltip = tr("Next", "下一首").into();
+        next.base.tooltip = text::skip_tip(true);
         ids.next = Some(ui.add(next));
         let mut list = WidgetBase::new(c(295.0, 14.0, 34.0, 34.0));
         list.tooltip = tr("Choose a song", "选择歌曲").into();
@@ -668,6 +668,12 @@ impl Handler for MiniWin {
 
     fn key(&mut self, _ui: &mut Ui, k: Key) -> bool {
         if self.sh.popup_open().is_some() && self.sh.popup_key(k) {
+            return true;
+        }
+        if let Some(c) = text::skip_key(k) {
+            if let Some(c) = c {
+                self.sh.cmd(c);
+            }
             return true;
         }
         if k.ctrl || k.alt {

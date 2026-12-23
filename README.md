@@ -26,6 +26,7 @@ Mini mode:
 - **Now Playing:** large cover and synced `.lrc` lyrics with a karaoke-style highlight. Bilingual lyrics show the translation under each line. Click a line to seek.
 - **Playback:** MP3, FLAC, WAV and OGG built in; M4A/AAC, ALAC and WMA through Windows. Gapless playback, CUE sheets, and one button that cycles sequential, repeat all, repeat one and shuffle.
 - **Chinese, Japanese and Korean:** file names, tags and lyrics display correctly, including old GBK, Big5 and Shift-JIS encoded tags and files. The interface is in English or Simplified Chinese.
+- **Keys:** Space plays and pauses, Left / Right jump 5 seconds, Ctrl+Left / Ctrl+Right go to the previous / next song (⌘ on a Mac), Up / Down change the volume, Ctrl+F searches. The keyboard's own media keys work from any application.
 - **Windows integration:** media keys and the Windows media flyout, tray icon, single instance (opening a file plays it in the running window), and drag and drop from Explorer.
 - **Tray:** with Options → "Notify on track change" (off by default), a quiet notification names each song as it starts while the window is hidden or minimised. Scrolling the mouse wheel over the tray icon changes the volume.
 - **Closing:** the first time you close the window (× or Alt+F4), WinPlayer asks whether to keep playing in the tray or exit, and remembers the answer. Settings ▾ → Options → "Close button minimises to tray" changes it later. On a Linux desktop without a tray, "keep playing" minimises the window instead.

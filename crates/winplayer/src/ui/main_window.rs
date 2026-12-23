@@ -609,13 +609,13 @@ impl MainWin {
         ids.volume = Some(ui.add(Slider::new(c(274.0, 139.0, 56.0, 16.0), 0.7, 11.0)));
 
         let mut prev = RoundButton::new(c(8.0, 163.0, 24.0, 24.0), Transport::Prev, false, 10.0);
-        prev.base.tooltip = tr("Previous", "上一首").into();
+        prev.base.tooltip = text::skip_tip(false);
         ids.prev = Some(ui.add(prev));
         let mut play = RoundButton::new(c(35.0, 159.0, 32.0, 32.0), Transport::Play, true, 14.0);
         play.base.tooltip = tr("Play", "播放").into();
         ids.play = Some(ui.add(play));
         let mut next = RoundButton::new(c(70.0, 163.0, 24.0, 24.0), Transport::Next, false, 10.0);
-        next.base.tooltip = tr("Next", "下一首").into();
+        next.base.tooltip = text::skip_tip(true);
         ids.next = Some(ui.add(next));
 
         let mut shuffle = Button::toggle(
@@ -2025,6 +2025,12 @@ impl Handler for MainWin {
         }
         if k.ctrl && k.vk == u16::from(b'T') {
             self.sh.send(Do::FlipTheme);
+            return true;
+        }
+        if let Some(c) = text::skip_key(k) {
+            if let Some(c) = c {
+                self.sh.cmd(c);
+            }
             return true;
         }
         if k.ctrl || k.alt {

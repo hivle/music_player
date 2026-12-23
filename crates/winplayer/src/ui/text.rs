@@ -7,6 +7,11 @@
 
 use std::cell::Cell;
 
+use wp_ui::keys::{VK_LEFT, VK_RIGHT};
+use wp_ui::window::Key;
+
+use super::model::Command;
+
 thread_local! {
     static ZH: Cell<bool> = const { Cell::new(false) };
 }
@@ -29,6 +34,35 @@ pub fn tr(en: &'static str, zh: &'static str) -> &'static str {
     } else {
         en
     }
+}
+
+/// Ctrl+Left / Ctrl+Right (⌘ on macOS), in the app's own windows only:
+/// another song. Held down it goes one song, not many.
+pub(super) fn skip_key(k: Key) -> Option<Option<Command>> {
+    if !k.ctrl || k.alt || k.shift {
+        return None;
+    }
+    let c = match k.vk {
+        VK_LEFT => Command::Prev,
+        VK_RIGHT => Command::Next,
+        _ => return None,
+    };
+    Some((!k.repeat).then_some(c))
+}
+
+/// The tooltip of Next or Previous, with its key.
+pub(super) fn skip_tip(next: bool) -> String {
+    let (name, arrow) = if next {
+        (tr("Next", "下一首"), "\u{2192}")
+    } else {
+        (tr("Previous", "上一首"), "\u{2190}")
+    };
+    let key = if cfg!(target_os = "macos") {
+        "\u{2318}"
+    } else {
+        "Ctrl+"
+    };
+    format!("{name} ({key}{arrow})")
 }
 
 thread_local! {
@@ -201,6 +235,44 @@ pub fn short_path(path: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wp_ui::keys::VK_SPACE;
+
+    #[test]
+    fn ctrl_and_an_arrow_skip_one_song() {
+        let k = |vk| Key {
+            vk,
+            ctrl: true,
+            shift: false,
+            alt: false,
+            repeat: false,
+        };
+        assert_eq!(skip_key(k(VK_RIGHT)), Some(Some(Command::Next)));
+        assert_eq!(skip_key(k(VK_LEFT)), Some(Some(Command::Prev)));
+        // Held down: taken, but no second song.
+        let held = Key {
+            repeat: true,
+            ..k(VK_RIGHT)
+        };
+        assert_eq!(skip_key(held), Some(None));
+        // Without Ctrl the arrows seek; with others they are not ours.
+        for other in [
+            Key {
+                ctrl: false,
+                ..k(VK_RIGHT)
+            },
+            Key {
+                shift: true,
+                ..k(VK_RIGHT)
+            },
+            Key {
+                alt: true,
+                ..k(VK_RIGHT)
+            },
+            k(VK_SPACE),
+        ] {
+            assert_eq!(skip_key(other), None);
+        }
+    }
 
     #[test]
     fn a_title_starts_with_what_was_typed() {
