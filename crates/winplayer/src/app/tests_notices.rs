@@ -65,7 +65,15 @@ fn a_track_that_starts_while_hidden_is_announced_once() {
     let mut h = Harness::new(&tmp.path("data"), Some(&m));
     h.app.start(&[]);
     wait_scan(&mut h);
-    assert!(h.app.notify_on_track_change(), "on by default");
+    // Off until the user asks for it.
+    assert!(!h.app.notify_on_track_change());
+    h.host.hidden.set(true);
+    play_from(&mut h, &files, 0);
+    assert_eq!(h.app.state(), PlayState::Playing);
+    assert_eq!(armed(&h, Timer::TrackNotice), None);
+    assert!(notices(&h).is_empty());
+    h.host.hidden.set(false);
+    h.app.set_notify_on_track_change(true);
 
     // A window is on screen: nothing is armed, nothing is shown.
     play_from(&mut h, &files, 0);
@@ -158,6 +166,7 @@ fn repeat_one_announces_the_track_once() {
     h.app.start(&[]);
     wait_scan(&mut h);
     h.host.hidden.set(true);
+    h.app.set_notify_on_track_change(true);
     h.app.set_repeat(Repeat::One);
     play_from(&mut h, &files, 0);
     h.app.on_timer(Timer::TrackNotice);
@@ -180,6 +189,7 @@ fn the_paused_session_restore_is_not_announced() {
         let mut h = Harness::new(&data, Some(&m));
         h.app.start(&[]);
         wait_scan(&mut h);
+        h.app.set_notify_on_track_change(true);
         play_from(&mut h, &files, 1);
         h.app.quit();
     }

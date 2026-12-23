@@ -8,7 +8,7 @@
 //!   restore) through the one-shot [`Timer::TrackNotice`]; a skip within
 //!   [`TRACK_NOTICE_DELAY_MS`] restarts the timer, so only the track that is
 //!   still playing a second later is announced. Setting `tray.notify`
-//!   (default on);
+//!   (default off);
 //! * once ever (`tray.hint_shown`), when the window is first closed to the
 //!   tray: that WinPlayer is still there (a minimised window is in the
 //!   window list, and needs no such hint).
@@ -106,9 +106,9 @@ pub fn track_notice(t: &TrackInfo) -> Notice {
 impl App {
     // ---- tray notifications ------------------------------------------------
 
-    /// "Notify on track change" (`tray.notify`, default on).
+    /// "Notify on track change" (`tray.notify`, default off).
     pub fn notify_on_track_change(&self) -> bool {
-        self.settings.get_bool(keys::TRAY_NOTIFY, true)
+        self.settings.get_bool(keys::TRAY_NOTIFY, false)
     }
 
     /// Sets "Notify on track change".

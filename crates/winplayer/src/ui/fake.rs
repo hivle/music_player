@@ -445,7 +445,7 @@ impl FakeModel {
                 resume: true,
                 language: Language::Auto,
                 theme: wp_ui::theme::Mode::FollowWindows,
-                notify: true,
+                notify: false,
                 update_check: None,
                 update: None,
             },

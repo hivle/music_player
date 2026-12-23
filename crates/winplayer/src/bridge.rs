@@ -3299,7 +3299,7 @@ mod tests {
         let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
         // No update address in this build: the toggle does not exist.
         let s = f.b.settings();
-        assert!(s.notify, "on by default");
+        assert!(!s.notify, "off by default");
         assert_eq!((s.update_check, s.update), (None, None));
         f.b.command(Command::SetUpdateCheck(true));
         f.b.command(Command::OpenUpdate);
@@ -3307,11 +3307,11 @@ mod tests {
         assert!(f.urls.borrow().is_empty());
         assert_eq!(f.b.settings().update_check, None);
 
-        f.b.command(Command::SetNotify(false));
-        assert!(!f.b.settings().notify);
-        assert!(f.events.borrow().contains(&AppEvent::SettingsChanged));
         f.b.command(Command::SetNotify(true));
         assert!(f.b.settings().notify);
+        assert!(f.events.borrow().contains(&AppEvent::SettingsChanged));
+        f.b.command(Command::SetNotify(false));
+        assert!(!f.b.settings().notify);
 
         // Closing to the tray says once where the app went; an ordinary
         // close (exit) says nothing.

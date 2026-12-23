@@ -376,6 +376,7 @@ fn notifications_only_while_no_window_is_on_screen() {
     f.start(&[]);
     f.quiet_shell();
     assert!(f.sink.host().ui_hidden());
+    f.app.borrow_mut().set_notify_on_track_change(true);
     f.sink.with_app(|a| a.open_paths(&alpha(&m))).unwrap();
     f.render(0.05);
     f.pump_until("armed", |f| f.app.borrow().track_notice);

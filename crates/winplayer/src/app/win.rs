@@ -1389,6 +1389,7 @@ mod tests {
         };
         assert_eq!(f.sink.host().background(), Some(to));
         assert_eq!(f.sink.host().ui_hidden(), has_tray);
+        f.app.borrow_mut().set_notify_on_track_change(true);
         f.sink
             .with_app(|a| a.open_paths(&[wp_core::paths::join(&m, "Alpha/01 Dawn.wav")]))
             .unwrap();
