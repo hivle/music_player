@@ -1198,6 +1198,8 @@ impl ViewModel for Bridge {
                 version: n.version,
                 notes: n.notes.unwrap_or_default(),
                 has_link: n.url.is_some(),
+                install: n.install,
+                step: n.step,
             }),
         })
     }
@@ -1434,6 +1436,8 @@ impl ViewModel for Bridge {
                     self.shell.open_url(&u);
                 }
             }
+            Command::InstallUpdate => self.call(App::install_update),
+            Command::CancelUpdate => self.call(App::cancel_update),
             Command::DismissUpdate => self.call(App::dismiss_update),
             Command::Minimized => {}
             Command::HideToTray => {
@@ -3275,11 +3279,11 @@ mod tests {
 
     fn with_update(body: &'static str) -> impl FnOnce(&mut crate::app::AppConfig) {
         move |c| {
-            c.update = Some(crate::app::UpdateConfig {
-                url: "https://updates.invalid/v.txt".into(),
-                current: "2.0.0".into(),
-                fetcher: std::sync::Arc::new(Canned(body)),
-            });
+            c.update = Some(crate::app::UpdateConfig::reminder(
+                "https://updates.invalid/v.txt".into(),
+                "2.0.0".into(),
+                std::sync::Arc::new(Canned(body)),
+            ));
         }
     }
 
@@ -3314,8 +3318,14 @@ mod tests {
         assert!(!s.notify, "off by default");
         assert_eq!((s.update_check, s.update), (None, None));
         f.b.command(Command::SetUpdateCheck(true));
-        f.b.command(Command::OpenUpdate);
-        f.b.command(Command::DismissUpdate);
+        for c in [
+            Command::OpenUpdate,
+            Command::InstallUpdate,
+            Command::CancelUpdate,
+            Command::DismissUpdate,
+        ] {
+            f.b.command(c);
+        }
         assert!(f.urls.borrow().is_empty());
         assert_eq!(f.b.settings().update_check, None);
 
@@ -3566,9 +3576,17 @@ mod tests {
                 version: "2.1.0".into(),
                 notes: "Tidier".into(),
                 has_link: true,
+                ..UpdateInfo::default()
             })
         );
         assert_eq!(f.b.generation().get(), gen, "the list is not rebuilt");
+        // This copy cannot replace itself: a click could only have come from
+        // a banner that is gone.
+        f.b.command(Command::InstallUpdate);
+        assert_eq!(
+            f.b.settings().update.unwrap().step,
+            crate::update::Step::Offer
+        );
         f.b.command(Command::OpenUpdate);
         assert_eq!(f.urls.borrow().as_slice(), ["https://example.org/get"]);
         // A tampered settings.ini cannot make the notice open something

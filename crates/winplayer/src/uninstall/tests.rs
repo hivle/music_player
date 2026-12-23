@@ -597,6 +597,53 @@ fn an_installed_program_goes_as_uninstall_sh_does_it() {
     assert_eq!(*sys.finished.borrow(), [false, true]);
 }
 
+/// What an update leaves when it is cut off goes with the program; a copy
+/// the user made does not.
+#[test]
+fn leftovers_of_an_update_go_with_the_program() {
+    let tmp = TempDir::new("uninst_update");
+    let root = Path::new(&tmp.0);
+    let left = [
+        "app/WinPlayer.before-update.exe",
+        "app/WinPlayer.update.exe",
+        "app/WinPlayer.exe.update-part",
+    ];
+    let theirs = [
+        "app/WinPlayer.old.exe",
+        "app/WinPlayer 2.0.exe",
+        "app/Other.before-update.exe",
+    ];
+    put(root, &["app/WinPlayer.exe"]);
+    put(root, &left);
+    put(root, &theirs);
+    fs::create_dir(root.join("trash")).unwrap();
+    let sys = Fake {
+        trash: Some(root.join("trash")),
+        ..Fake::default()
+    };
+    let exe = root.join("app/WinPlayer.exe");
+    // The program is in its own data folder: none of them is a stranger.
+    let plan = |p| Plan::new(&places(root.join("app")), p);
+    let kept = plan(Program::Keep(exe.clone(), Keep::Permission));
+    assert!(kept.leftovers.is_empty());
+    let plan = plan(Program::Trash(exe));
+    let names: Vec<String> = stays(&plan).into_iter().map(|s| s.0).collect();
+    assert_eq!(
+        names,
+        [
+            "Other.before-update.exe",
+            "WinPlayer 2.0.exe",
+            "WinPlayer.old.exe"
+        ]
+    );
+    assert!(perform(&plan, false, &sys).is_clean());
+    assert!(left.iter().all(|f| root.join(f).exists()));
+    assert!(perform(&plan, true, &sys).is_clean());
+    let mut want = set(&theirs);
+    want.extend(set(&["app/", "trash/", "trash/WinPlayer.exe"]));
+    assert_eq!(tree(root), want);
+}
+
 #[test]
 fn the_program_goes_to_the_trash_or_is_shown() {
     let tmp = TempDir::new("uninst_trash");

@@ -1342,6 +1342,16 @@ impl Window {
         }
     }
 
+    /// Shows a hidden window minimised.
+    pub fn show_minimized(&self) {
+        if self.alive() {
+            // SAFETY: plain call on our own window.
+            unsafe {
+                let _ = ShowWindow(self.hwnd(), SW_SHOWMINNOACTIVE);
+            }
+        }
+    }
+
     /// Whether the window is shown.
     pub fn visible(&self) -> bool {
         // SAFETY: plain query on our own (or an invalid) handle.

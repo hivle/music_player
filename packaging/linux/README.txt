@@ -9,7 +9,8 @@ Remove:     ./uninstall.sh    (your settings and playlists stay;
             or, in the app, Options > "Uninstall WinPlayer..."
 Or run ./winplayer from this folder without installing it.
 
-To update, unpack the new version, run its install.sh and restart WinPlayer.
+To update, click "Update" when WinPlayer says that there is a newer version.
+Or unpack the new version, run its install.sh and restart WinPlayer.
 
 What it needs
 -------------

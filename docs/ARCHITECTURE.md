@@ -62,11 +62,12 @@ New with the Rust app (no C++ counterpart), all in `crates/winplayer`:
 | `shell::diag` | what the app says about itself in the file `WP_LOG` names, off Windows: the steps of the start with their times, the App's events, what the desktop asked for, panics, every Objective-C exception as it is thrown, and `wp_ui::window::describe` after 0, 1, 5 and 15 s. Nothing is set up without it | — |
 | `wp_audio::tap`, `wp_audio::spectrum` | the jumping bars, sound side: a copy of what is being heard, and the FFT that turns it into levels and caps (`AudioEngine::set_visual`, `update_spectrum`) | `tap_tests.rs`, `spectrum_tests.rs` |
 | `wp_ui::bars`, `ui::bars` | the jumping bars, on screen: the blocks on whole device pixels, used by the LCD and the mini strip; and what moves them (below) | in `bars.rs`, `widgets_tests.rs` |
-| `update` | the update reminder's portable part (version file, numeric version compare, once-a-day rule, `Fetcher` trait) and the WinHTTP download (Windows). Inert unless `WP_UPDATE_URL` is set at build time | in `update.rs` (Linux) |
+| `update` | the version file, numeric version compare, once-a-day rule, `Fetcher` trait, and the WinHTTP download (Windows). Inert unless `WP_UPDATE_URL` is set at build time | in `update/mod.rs` |
+| `update::{package, install, restart, unpack, sha256}`, `app::updating` | "Update" in the banner (below): which copies can be replaced and by what (pure), the download and the exchange of the files, the hand-over to the new version, the `.tar.gz`, the hash; the App's part | `package.rs`, `sha256.rs`, `unpack.rs`, `update/install_tests.rs`, `update/restart_tests.rs`, `app/tests_updating.rs` |
 | `uninstall`, `ui::uninstall` | the clean uninstall: the plan, its execution, what the systems differ in; the question and the report (below) | `uninstall/tests.rs`, in `ui/uninstall.rs`, `bridge.rs` |
 
-The app makes no network request except that optional update check, and
-names no host anywhere in its source.
+The app makes no network request except that optional update check and, on a
+click, the download of the update, and names no host anywhere in its source.
 
 **Dropped on purpose** (the lean UI never used them): the equalizer and the
 rest of `core/dsp.*`, balance, and the output-device picker (`list_devices` / `set_device`). The engine keeps volume,
@@ -110,6 +111,84 @@ that was seen, and the view stays put while songs come and go, also during a
 scan. `cargo test --release -p winplayer long_queue -- --ignored
 --nocapture` measures it with 10 000 songs.
 
+### Updating in one click
+
+The banner's "Update" (`Command::InstallUpdate`) is there on Windows and Linux,
+if the version file has a package for the kind of program that runs and
+`package::place` says that it can be replaced: a plain file in a folder the
+user may write to, no development build. Everywhere else, and on a Mac, the
+banner has "Download", which opens the page. Nothing of this runs without the
+click.
+
+**The version file** (`key=value` lines, at most 4 KB). Besides `version=`,
+`url=` and `notes=` it has for each kind (`windows`, `linux` = the `.tar.gz`,
+`appimage`)
+
+    KIND.url=https://…       on the host the version file itself comes from
+    KIND.sha256=…            64 hexadecimal digits
+    KIND.size=…              bytes, at most 64 MB
+
+A kind without all three, or on another host, counts as missing. Unknown keys
+are ignored, so older versions read the file as well. The release job
+writes it with `KIND.file=NAME` in place of `KIND.url`; the site adds the
+addresses. Hash and address come from the same `https` answer, so the site is
+what is trusted: this protects against a damaged or wrong file, not against
+someone who controls the site.
+
+**On the click** (`install::run`, a worker thread; the banner shows `Job::step`,
+and × calls `Job::cancel`):
+
+1. The version file is fetched again; nothing that is not newer is taken.
+2. The package is written beside the program, hashed on the way and once more
+   from the disk. Size and SHA-256 must be right before anything looks at it. Redirects may lead to
+   another host, but only to `https`.
+3. It must be a program for this computer (`is_program`), and it must run:
+   `WinPlayer --version` has to answer with the version announced. That finds
+   a system it is too new for before anything is touched.
+4. `exchange` puts it in the place of the program and keeps the old one.
+5. The App saves everything and quits, and `main`, as the last thing it does,
+   runs `restart::Restart`.
+
+Up to 4 whatever goes wrong only leaves a line in the banner (`Failure`), with
+"Download" beside it.
+
+**The files** (`package::Beside`), for `WinPlayer.exe` and `winplayer`:
+
+| what | Windows | Linux |
+|---|---|---|
+| downloaded so far | `WinPlayer.exe.update-part` | `winplayer.update-part` |
+| the new one, checked | `WinPlayer.update.exe` | `winplayer.update` |
+| the one before | `WinPlayer.before-update.exe` | `winplayer.before-update` |
+
+On Linux the old program gets its second name (a hard link) and the new one
+then takes the first in one step: there is a whole program under the usual name
+at every moment. Windows lets nothing take the place of a program that runs,
+but that one can be renamed, so there are two renames, one right after the
+other. If the power fails between them, `WinPlayer.exe` is missing and both
+others are whole programs; whichever the user starts takes the name again
+(`install::repair`). If the second rename fails, the old program gets its name
+back, or a copy takes it if something keeps it from being renamed
+(`put_back`). A process that is asked to end meanwhile waits for the
+second rename (`Job::cancel`).
+
+**The hand-over** (`update::restart`). The old process has no window any more
+and has given up the mutex or the lock, so the new one does not meet it as "the
+instance". It starts the new one, with how things were (playing, mini mode and
+where, in the tray) in the variable `WP_AFTER_UPDATE`, and waits on a pipe. The
+new one says that it runs two seconds after its start (`Timer::Settled`, so
+its event loop turns). If it ends with an error before that, or says nothing
+for a minute, the old process stops it, puts the old program back and starts
+that, whose banner says that the new version does not start. Else the old
+program is deleted: by the old process on Linux, by the new one on Windows,
+where it is in use until the old process has gone. What a crash leaves is
+deleted by the next start that has run for two seconds.
+
+An AppImage is replaced as the file `$APPIMAGE` names. For an installed copy
+(`install.sh`) the menu entry and the icons are written too, where they differ,
+once the new version runs. A program unpacked anywhere else is replaced alone:
+the README and scripts in its folder stay, since a file of that name there may
+be the user's.
+
 ### Clean uninstall
 
 Options → "Uninstall WinPlayer…". There is no installer, so the app removes
@@ -132,6 +211,9 @@ in `playlists`; those are the user's files and stay. Right before each deletion
 path, on Unix also device and inode), so a link put in its place is not
 followed. For its first 0.9 s the question takes no click on "Uninstall": the
 second click of a double click in the menu could land there.
+
+What an update left beside the program goes with it (`Plan::leftovers`), by the
+exact names above.
 
 **A new file in the data folder has to be added to `OWN_FILES` (or
 `is_own_file`) and to `packaging/linux/uninstall.sh`**, or it stays behind.
@@ -277,6 +359,7 @@ place and the keyboard.
   | `harfrust` | text shaping (ligatures, marks, complex scripts), in place of DirectWrite |
   | `skrifa` | glyph outlines, metrics and hinting from font files |
   | `fontdb` | finds the installed fonts and picks a family and weight |
+  | `flate2` | unpacks the `.tar.gz` of an update (Linux only; in the tree through `lofty` and `image` already) |
   | `image` | JPEG and PNG covers in, JPEG thumbnails out, in place of WIC (features `jpeg`, `png` only) |
   | `libc` | local time (`localtime_r`), worker priority |
   | `winit` | windows, input and input methods (X11; Cocoa on macOS) |

@@ -19,6 +19,9 @@
 //!   data folder itself may be reached through one; then the link stays, and
 //!   so does the empty folder it leads to.)
 //! * A folder goes only if it is empty then; nothing is deleted recursively.
+//! * With the program goes what an update left beside it, by the exact names
+//!   the updater gives ([`crate::update::package::Beside`]). A copy the user
+//!   made under another name stays.
 //! * A "data folder" that is or holds something else of the user's (the home
 //!   folder, a music folder, a disk) is left alone altogether.
 //!
@@ -34,6 +37,8 @@ pub(crate) mod tests;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+
+use crate::update::install::leftovers;
 
 pub use program::{Keep, Program};
 
@@ -184,6 +189,8 @@ pub struct Plan {
     pub unread: Vec<Failure>,
     /// What can be done about the program itself.
     pub program: Program,
+    /// What an update that was cut off left beside it: goes with it.
+    pub leftovers: Vec<PathBuf>,
     /// Which folders were looked in: only in these very ones is anything
     /// deleted.
     pub(crate) looked: Vec<(PathBuf, FolderId)>,
@@ -282,7 +289,12 @@ impl Plan {
         }
         // (A program kept in its own data folder is not a stranger there.)
         if let Some(p) = plan.program.path().map(Path::to_owned) {
-            plan.stays.retain(|s| s.path != p);
+            let left = leftovers(&p);
+            plan.stays
+                .retain(|s| s.path != p && !left.contains(&s.path));
+            if plan.program.can_go() {
+                plan.leftovers = left;
+            }
         }
         // What matters most first; the covers last.
         plan.files.sort_by_cached_key(|f| {
@@ -441,6 +453,9 @@ pub fn perform(plan: &Plan, program: bool, system: &dyn System) -> Report {
         delete_file(plan, f, failed);
     }
     let mut installed = false;
+    for f in plan.leftovers.iter().filter(|_| program) {
+        note(f, std::fs::remove_file(f), failed);
+    }
     match &plan.program {
         _ if !program => {}
         Program::Installed { files, .. } => {

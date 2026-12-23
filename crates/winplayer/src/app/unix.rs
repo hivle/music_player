@@ -1156,6 +1156,12 @@ impl Sink {
         }
     }
 
+    /// The app started with its window hidden in the tray, which has yet to
+    /// say that it is there. (The App looks a moment later.)
+    pub fn started_in_tray(&self) {
+        self.inner.hidden_to_tray.set(true);
+    }
+
     /// The desktop's dark / light preference as last reported.
     pub fn color_scheme(&self) -> ColorScheme {
         self.inner

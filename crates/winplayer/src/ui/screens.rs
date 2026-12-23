@@ -644,6 +644,9 @@ impl Shared {
     fn minimise_window(&self) {
         self.close_popups(0, false);
         if let Some(w) = self.owner_win(self.top_owner()) {
+            if !w.visible() {
+                return w.show_minimized(); // the start after an update
+            }
             w.on_ui(|ui| ui.minimize());
         }
     }
@@ -1007,6 +1010,18 @@ pub struct StartOptions {
     pub height: Option<f32>,
     /// Show the window now (false: start hidden, e.g. in the tray).
     pub show: bool,
+    /// Where the strip starts in mini mode (`None` = at the main window's
+    /// place).
+    pub mini_pos: Option<(i32, i32)>,
+}
+
+/// How the windows were when the app ended ([`Screens::left`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Left {
+    /// The user had sent them to the background.
+    pub away: Option<Background>,
+    /// Where the strip was, in mini mode.
+    pub mini_pos: Option<(i32, i32)>,
 }
 
 /// States the screens can be put in without a pointer (screenshots, tests).
@@ -1078,6 +1093,10 @@ impl Screens {
         main.with::<MainWin, _>(|h, ui| h.sync(ui, &snap, false));
         *sh.main.borrow_mut() = Some(main.clone());
         if snap.view.mini {
+            let on = opts
+                .mini_pos
+                .filter(|&(x, y)| window::on_screen(x + 60, y + 10));
+            sh.mini_pos.set(on);
             sh.open_mini();
         } else if opts.show {
             main.show(true);
@@ -1153,6 +1172,21 @@ impl Screens {
             Background::Tray | Background::Dock => self.hide(),
             Background::Minimise => self.sh.minimise_window(),
         }
+    }
+
+    /// How the windows are now, for a start that brings them back.
+    pub fn left(&self) -> Left {
+        let mini = self.sh.mini.borrow().clone();
+        let main = self.sh.main.borrow().clone();
+        let mini_pos = mini.as_ref().and_then(|w| {
+            let r = self.sh.edge_shown(Owner::Mini).or_else(|| w.rect())?;
+            Some((r.left, r.top))
+        });
+        let away = mini.or(main).and_then(|w| match w.visible() {
+            false => Some(Background::Tray),
+            true => w.is_minimized().then_some(Background::Minimise),
+        });
+        Left { away, mini_pos }
     }
 
     /// Hides every window.

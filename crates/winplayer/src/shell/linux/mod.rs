@@ -685,7 +685,7 @@ impl Drop for Desktop {
 static SCRIPT_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
-fn script_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn script_lock() -> std::sync::MutexGuard<'static, ()> {
     SCRIPT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 

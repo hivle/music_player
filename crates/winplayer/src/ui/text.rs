@@ -10,7 +10,7 @@ use std::cell::Cell;
 use wp_ui::keys::{VK_LEFT, VK_RIGHT};
 use wp_ui::window::Key;
 
-use super::model::Command;
+use super::model::{Command, UpdateFailure};
 
 thread_local! {
     static ZH: Cell<bool> = const { Cell::new(false) };
@@ -259,6 +259,30 @@ pub fn short_path(path: &str, max: usize) -> String {
         short
     } else {
         format!("…{sep}{}", parts[n - 1])
+    }
+}
+
+/// The banner's line when an update did not work. Short: it has to fit
+/// beside "Download" in the narrowest window.
+pub fn update_failed(why: UpdateFailure, version: &str) -> String {
+    use UpdateFailure::*;
+    match why {
+        Connection => tr("The download did not finish", "下载没有完成").to_owned(),
+        NotReady => tr("The update is not ready yet", "更新尚未就绪").to_owned(),
+        Damaged => tr("The downloaded file is damaged", "下载的文件已损坏").to_owned(),
+        DiskFull => tr("Not enough space on the disk", "磁盘空间不足").to_owned(),
+        NoAccess => tr("The program could not be replaced", "无法替换程序文件").to_owned(),
+        WontStart if is_chinese() => format!("新版本 {version} 无法运行"),
+        WontStart => format!("Version {version} does not start"),
+    }
+}
+
+/// More about it, as a tooltip.
+pub fn update_failed_tip(version: &str) -> String {
+    if is_chinese() {
+        format!("版本 {version} 没有安装，当前版本继续使用")
+    } else {
+        format!("Version {version} was not installed; this version goes on")
     }
 }
 

@@ -227,16 +227,30 @@ impl PlatformWin {
     }
 
     pub(crate) fn show(&self, activate: bool) {
+        self.show_as(activate, false);
+    }
+
+    fn show_as(&self, activate: bool, minimized: bool) {
         self.on(|s, win| {
-            let activate = activate && !s.opts.no_activate;
+            let activate = activate && !minimized && !s.opts.no_activate;
             if s.shown.get() {
                 if activate {
                     native::activate(win);
                 }
                 return;
             }
-            native::before_show(win, &s.opts, s.topmost.get(), s.skip.get(), activate);
+            native::before_show(
+                win,
+                &s.opts,
+                s.topmost.get(),
+                s.skip.get(),
+                activate,
+                minimized,
+            );
             native::set_visible(win, true, activate);
+            if minimized {
+                native::minimize(win);
+            }
             s.on_screen.set(None);
             s.shown.set(true);
             s.want_focus.set(activate);
@@ -2083,6 +2097,11 @@ impl Window {
     /// Shows the window.
     pub fn show(&self, activate: bool) {
         self.plat().show(activate);
+    }
+
+    /// Shows a hidden window minimised.
+    pub fn show_minimized(&self) {
+        self.plat().show_as(false, true);
     }
 
     /// Whether the window is shown.

@@ -559,6 +559,7 @@ pub(super) fn before_show(
     topmost: bool,
     _skip_taskbar: bool,
     _activate: bool,
+    _minimized: bool,
 ) {
     if let Some((_, n)) = native(w) {
         n.setLevel(level_of(opts, topmost));

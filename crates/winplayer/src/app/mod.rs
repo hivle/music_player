@@ -40,6 +40,7 @@ mod playlists;
 mod queue;
 mod session;
 mod types;
+mod updating;
 
 #[cfg(test)]
 mod tests;
@@ -47,6 +48,8 @@ mod tests;
 mod tests_edge;
 #[cfg(test)]
 mod tests_notices;
+#[cfg(test)]
+mod tests_updating;
 #[cfg(test)]
 pub(crate) mod testutil;
 
@@ -165,6 +168,9 @@ pub mod keys {
     pub const UPDATE_NOTES: &str = "update.notes";
     /// The version whose notice the user closed.
     pub const UPDATE_DISMISSED: &str = "update.dismissed";
+    /// The kinds of program ([`crate::update::Kind::name`]) there is a
+    /// package of it for, with spaces between.
+    pub const UPDATE_PACKAGES: &str = "update.packages";
 }
 
 /// A track's title for display: the title tag, else the file name without
@@ -329,6 +335,8 @@ struct Inbox {
     lyrics: Mutex<Option<(u64, Option<Lyrics>)>>,
     /// The update check's answer (`Some(None)` = it failed).
     update: Mutex<Option<Option<crate::update::Manifest>>>,
+    /// What an update that was asked for came to.
+    install: Mutex<Vec<(Arc<crate::update::install::Job>, updating::Answer)>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -462,6 +470,7 @@ pub struct App {
     update_running: bool,
     /// This run of the app has asked already.
     update_asked: bool,
+    updating: updating::Updating,
     scan_saved: bool,
     index_saved_version: u64,
     events: Vec<AppEvent>,
@@ -501,6 +510,7 @@ impl App {
             stalled_after: AtomicU64::new(0),
             lyrics: Mutex::new(None),
             update: Mutex::new(None),
+            install: Mutex::default(),
         });
 
         let tag_cache = Arc::new(TagCache::new());
@@ -622,6 +632,7 @@ impl App {
             update_timer: false,
             update_running: false,
             update_asked: false,
+            updating: Default::default(),
             scan_saved: false,
             index_saved_version,
             events: Vec::new(),
@@ -634,7 +645,7 @@ impl App {
     /// position), starts the library scan, queues tag reading for list rows
     /// the library does not know, and plays `args` (command-line files).
     pub fn start(&mut self, args: &[String]) {
-        if self.resume_on_start() {
+        if self.is_after_update() || self.resume_on_start() {
             self.restore_session();
         }
         if self.nav.playlist.is_none() {
@@ -654,6 +665,7 @@ impl App {
         }
         self.refresh_shell();
         self.schedule_update_check();
+        self.go_on_after_update();
         self.emit(AppEvent::NavChanged);
     }
 
@@ -698,6 +710,7 @@ impl App {
 
     /// Ends the engine, the workers and the timers.
     fn end_work(&mut self) {
+        self.end_update();
         if let Some(e) = &self.engine {
             e.shutdown();
         }
@@ -707,6 +720,7 @@ impl App {
         self.quitting = true;
         self.host.set_timer(Timer::Position, None);
         self.host.set_timer(Timer::SavePlaylists, None);
+        self.host.set_timer(Timer::Settled, None);
         self.position_timer = false;
         self.save_timer = false;
         self.cancel_track_notice();
@@ -800,7 +814,10 @@ impl App {
                 }
             }
             Wake::Lyrics => self.on_lyrics(),
-            Wake::Update => self.on_update_result(),
+            Wake::Update => {
+                self.on_update_result();
+                self.on_install_progress();
+            }
             Wake::Events => {}
         }
     }
@@ -821,6 +838,7 @@ impl App {
             }
             Timer::TrackNotice => self.on_track_notice_timer(),
             Timer::UpdateCheck => self.on_update_timer(),
+            Timer::Settled => self.on_settled_timer(),
         }
     }
 

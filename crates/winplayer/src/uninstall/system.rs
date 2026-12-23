@@ -20,6 +20,26 @@ fn var(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Where this program is.
+pub(crate) fn facts() -> Facts {
+    let exe = std::env::current_exe().unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    {
+        let home = var("HOME").filter(|h| h.is_absolute());
+        let share = home.as_deref().map(os::data_home);
+        Facts {
+            exe,
+            appimage: var("APPIMAGE").zip(var("APPDIR")),
+            install: home.zip(share),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    Facts {
+        exe,
+        ..Facts::default()
+    }
+}
+
 /// The home folder, the usual ones in it and those applications share.
 fn users_folders() -> Vec<PathBuf> {
     let home = var(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
@@ -82,6 +102,23 @@ mod os {
             .is_ok()
     }
 
+    /// The program can be renamed, and new files made beside it. Asks the
+    /// file system for the rights and does nothing with them. (There is no
+    /// asking for an administrator: elsewhere the user downloads by hand.)
+    pub(crate) fn may_replace(program: &Path) -> bool {
+        const FILE_ADD_FILE: u32 = 2;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000; // for folders
+        let folder = program.parent().is_some_and(|d| {
+            std::fs::OpenOptions::new()
+                .access_mode(FILE_ADD_FILE)
+                .share_mode(SHARE_ALL)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(d)
+                .is_ok()
+        });
+        folder && may_delete(program)
+    }
+
     /// Only fixed disks have a Recycle Bin; anywhere else the shell would
     /// delete for good.
     fn has_trash(path: &Path) -> bool {
@@ -103,12 +140,7 @@ mod os {
         }
 
         fn program(&self) -> Program {
-            let exe = std::env::current_exe().unwrap_or_default();
-            Facts {
-                exe,
-                ..Facts::default()
-            }
-            .decide(may_delete, has_trash)
+            facts().decide(may_delete, has_trash)
         }
 
         /// The Recycle Bin, through the shell. A program that runs can be
@@ -152,7 +184,7 @@ mod os {
 
     /// Deleting is a change of the folder; in one like `/tmp` it takes the
     /// owner.
-    pub(super) fn may_delete(path: &Path) -> bool {
+    pub(crate) fn may_delete(path: &Path) -> bool {
         let (Some(dir), Ok(own)) = (path.parent(), std::fs::symlink_metadata(path)) else {
             return false;
         };
@@ -194,14 +226,7 @@ mod os {
         }
 
         fn program(&self) -> Program {
-            let home = var("HOME").filter(|h| h.is_absolute());
-            let share = home.as_deref().map(data_home);
-            Facts {
-                exe: std::env::current_exe().unwrap_or_default(),
-                appimage: var("APPIMAGE").zip(var("APPDIR")),
-                install: home.zip(share),
-            }
-            .decide(may_delete, |p| trash_of(p).is_some())
+            facts().decide(may_delete, |p| trash_of(p).is_some())
         }
 
         fn trash(&self, path: &Path) -> bool {
@@ -212,24 +237,29 @@ mod os {
             crate::shell::instance_unix::forget();
             let home = var("HOME").filter(|h| h.is_absolute());
             if let (true, Some(home)) = (installed, home) {
-                let share = data_home(&home);
-                // As uninstall.sh: tell the desktop.
-                if let Ok(d) = std::fs::File::open(share.join("icons/hicolor")) {
-                    let _ = d.set_modified(std::time::SystemTime::now());
-                }
-                let _ = std::process::Command::new("update-desktop-database")
-                    .arg("-q")
-                    .arg(share.join("applications"))
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
+                refresh_menu(&data_home(&home));
             }
         }
     }
 
+    /// Tells the desktop that menu entries or icons in `share` changed, as
+    /// `install.sh` and `uninstall.sh` do.
     #[cfg(target_os = "linux")]
-    fn data_home(home: &Path) -> PathBuf {
+    pub(crate) fn refresh_menu(share: &Path) {
+        if let Ok(d) = std::fs::File::open(share.join("icons/hicolor")) {
+            let _ = d.set_modified(std::time::SystemTime::now());
+        }
+        let _ = std::process::Command::new("update-desktop-database")
+            .arg("-q")
+            .arg(share.join("applications"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn data_home(home: &Path) -> PathBuf {
         // (A relative one is to be ignored, says the XDG specification.)
         var("XDG_DATA_HOME")
             .filter(|d| d.is_absolute())
@@ -279,11 +309,7 @@ mod os {
         }
 
         fn program(&self) -> Program {
-            Facts {
-                exe: std::env::current_exe().unwrap_or_default(),
-                ..Facts::default()
-            }
-            .decide(may_delete, |_| true)
+            facts().decide(may_delete, |_| true)
         }
 
         fn trash(&self, path: &Path) -> bool {
@@ -310,6 +336,13 @@ mod os {
         }
     }
 }
+
+#[cfg(unix)]
+pub(crate) use os::may_delete as may_replace;
+#[cfg(windows)]
+pub(crate) use os::may_replace;
+#[cfg(target_os = "linux")]
+pub(crate) use os::refresh_menu;
 
 /// A trash folder as the freedesktop.org Trash specification has it, which
 /// file managers show and restore from.

@@ -25,7 +25,7 @@
 //! restart without another request, until the user dismisses that version
 //! (`update.dismissed`) or installs it. The main window shows it as a banner
 //! under its title bar (`ui::main_window`) and nowhere else: there is no
-//! system notification for it.
+//! system notification for it. What its "Update" does is in `updating.rs`.
 
 use std::sync::Arc;
 
@@ -34,7 +34,7 @@ use wp_core::paths;
 use wp_core::track::TrackInfo;
 
 use super::{keys, lock, track_title, unix_now, App, AppEvent, Notice, Timer, Wake};
-use crate::update::{self, Fetcher, Manifest};
+use crate::update::{self, Fetcher, Kind, Manifest, Place, Step};
 
 /// How long a track must stay current before it is announced.
 pub const TRACK_NOTICE_DELAY_MS: u32 = 1000;
@@ -50,13 +50,23 @@ pub struct UpdateConfig {
     pub current: String,
     /// Downloads the file (WinHTTP in the exe, a fake in tests).
     pub fetcher: Arc<dyn Fetcher>,
+    /// This copy of the program, if it can replace itself; else the banner
+    /// offers the download page only.
+    pub place: Option<Place>,
+    /// Asks a downloaded program for its version, by running it
+    /// (`update::install::version_of`; a fake in tests).
+    pub version_of: VersionOf,
 }
+
+/// See [`UpdateConfig::version_of`].
+pub type VersionOf = Arc<dyn Fn(&std::path::Path) -> Option<String> + Send + Sync>;
 
 impl std::fmt::Debug for UpdateConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UpdateConfig")
             .field("url", &self.url)
             .field("current", &self.current)
+            .field("place", &self.place)
             .finish_non_exhaustive()
     }
 }
@@ -73,7 +83,20 @@ impl UpdateConfig {
             fetcher: Arc::new(update::winhttp::WinHttpFetcher::new(update::user_agent(
                 current,
             ))),
+            place: update::install::this_place(),
+            version_of: Arc::new(update::install::version_of),
         })
+    }
+
+    /// One that only tells of a newer version.
+    pub fn reminder(url: String, current: String, fetcher: Arc<dyn Fetcher>) -> UpdateConfig {
+        UpdateConfig {
+            url,
+            current,
+            fetcher,
+            place: None,
+            version_of: Arc::new(|_| None),
+        }
     }
 }
 
@@ -86,6 +109,10 @@ pub struct UpdateNotice {
     pub url: Option<String>,
     /// One line about the release.
     pub notes: Option<String>,
+    /// The program can update itself to it ([`App::install_update`]).
+    pub install: bool,
+    /// How far that is.
+    pub step: Step,
 }
 
 /// The notification for a track: its title, and "artist · album" under it.
@@ -223,6 +250,9 @@ impl App {
         self.settings.set_bool(keys::UPDATE_CHECK, on);
         let _ = self.settings.save();
         self.schedule_update_check();
+        if !on {
+            self.cancel_update();
+        }
         self.emit(AppEvent::SettingsChanged);
         self.emit(AppEvent::UpdateChanged);
     }
@@ -247,6 +277,11 @@ impl App {
                 .filter(|u| update::is_https(u))
                 .map(str::to_owned),
             notes: nonempty(keys::UPDATE_NOTES).map(str::to_owned),
+            install: cfg.place.as_ref().is_some_and(|p| {
+                let kinds = self.settings.get_or(keys::UPDATE_PACKAGES, "");
+                kinds.split(' ').any(|k| Kind::from_name(k) == Some(p.kind))
+            }),
+            step: self.updating.step(),
         })
     }
 
@@ -330,20 +365,29 @@ impl App {
             return;
         };
         self.update_running = false;
-        let Some(cfg) = self.update.as_ref() else {
+        let Some(cfg) = self.update.clone() else {
             return;
         };
         // No answer or an unreadable one: say nothing, keep what is known.
-        let Some(Manifest {
+        let Some(found) = found else {
+            return;
+        };
+        let packages: Vec<&str> = Kind::ALL
+            .into_iter()
+            .filter(|k| found.package(*k, &cfg.url).is_some())
+            .map(Kind::name)
+            .collect();
+        let Manifest {
             version,
             url,
             notes,
-        }) = found
-        else {
-            return;
-        };
+            ..
+        } = found;
         let had = self.update_notice();
+        self.forget_update_failure(&version);
         if update::is_newer(&version, &cfg.current) {
+            self.settings
+                .set(keys::UPDATE_PACKAGES, &packages.join(" "));
             self.settings.set(keys::UPDATE_SEEN, &version);
             self.settings
                 .set(keys::UPDATE_URL, url.as_deref().unwrap_or(""));
@@ -351,9 +395,15 @@ impl App {
                 .set(keys::UPDATE_NOTES, notes.as_deref().unwrap_or(""));
         } else {
             // Up to date (or the release was withdrawn).
-            for k in [keys::UPDATE_SEEN, keys::UPDATE_URL, keys::UPDATE_NOTES] {
+            for k in [
+                keys::UPDATE_SEEN,
+                keys::UPDATE_URL,
+                keys::UPDATE_NOTES,
+                keys::UPDATE_PACKAGES,
+            ] {
                 self.settings.remove(k);
             }
+            self.cancel_update();
         }
         let _ = self.settings.save();
         // Shown inside the window only: an update is never a notification.

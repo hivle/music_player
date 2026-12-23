@@ -95,7 +95,9 @@ if [ -n "$data_too" ] && [ -d "$data" ]; then
     fi
 fi
 
-rm -f -- "$bin" "$share/applications/winplayer.desktop" \
+# (The names beside the program: an update that was cut off left them.)
+rm -f -- "$bin" "$bin.update-part" "$bin.update" "$bin.before-update" \
+    "$share/applications/winplayer.desktop" \
     "$share"/icons/hicolor/*/apps/winplayer.png
 [ ! -d "$share/icons/hicolor" ] || touch -- "$share/icons/hicolor"
 if [ -d "$share/applications" ] && command -v update-desktop-database >/dev/null 2>&1; then

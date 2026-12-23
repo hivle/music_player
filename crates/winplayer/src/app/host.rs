@@ -42,7 +42,7 @@ pub const WM_APP_LYRICS: u32 = WM_APP + 9;
 /// Re-deliver wakes that arrived while the App was borrowed (sink window
 /// only; see `app::win`).
 pub const WM_APP_RETRY: u32 = WM_APP + 10;
-/// The update check finished ([`Wake::Update`]).
+/// The update check finished, or an update went on ([`Wake::Update`]).
 pub const WM_APP_UPDATE: u32 = WM_APP + 11;
 /// The mouse wheel turned over the tray icon, or the pointer left it (sink
 /// window only; posted by the wheel hook of `shell::tray`). `wParam` = whole
@@ -66,7 +66,7 @@ pub enum Wake {
     Events,
     /// Lyrics loaded.
     Lyrics,
-    /// The update check finished.
+    /// The update check finished, or an update went on.
     Update,
 }
 
@@ -125,6 +125,9 @@ pub enum Timer {
     /// One-shot: the next update check is due (only in a build with an
     /// update address, and only while "Check for updates" is on).
     UpdateCheck,
+    /// One-shot, a moment after a start that has to do with an update: this
+    /// version runs, so the one before can go.
+    Settled,
 }
 
 impl Timer {
@@ -136,6 +139,7 @@ impl Timer {
             // 0x5703 is the sink's own retry timer.
             Timer::TrackNotice => 0x5704,
             Timer::UpdateCheck => 0x5705,
+            Timer::Settled => 0x5706,
         }
     }
 
@@ -146,6 +150,7 @@ impl Timer {
             Timer::SavePlaylists,
             Timer::TrackNotice,
             Timer::UpdateCheck,
+            Timer::Settled,
         ]
         .into_iter()
         .find(|t| t.id() == id)

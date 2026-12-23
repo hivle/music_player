@@ -485,7 +485,8 @@ jobs:
           path: dist
 
       # Names without the version, so that releases/latest/download/NAME
-      # always works. version.txt is what the update check reads.
+      # always works. version.txt is what the update check and the app's own
+      # updater read (docs/ARCHITECTURE.md, "Updating in one click").
       - name: Name the files
         id: files
         env:
@@ -497,7 +498,21 @@ jobs:
           for f in winplayer-*-macos.zip; do [ ! -e "$f" ] || mv "$f" WinPlayer-macos.zip; done
           for f in winplayer-*-linux-x86_64.tar.gz; do [ ! -e "$f" ] || mv "$f" WinPlayer-linux-x86_64.tar.gz; done
           for f in WinPlayer-*-x86_64.AppImage; do [ ! -e "$f" ] || mv "$f" WinPlayer-linux-x86_64.AppImage; done
-          printf 'version=%s\n' "$version" >version.txt
+          # The packages the app can install by itself: the hash and the size of
+          # the very files that are published here. The site that passes the
+          # file on adds their addresses (KIND.url) from the names.
+          package() { # kind file
+            [ ! -e "$2" ] || printf '%s\n' "$1.file=$2" "$1.sha256=$(sha256sum <"$2" | cut -d' ' -f1)" \
+              "$1.size=$(stat -c %s "$2")"
+          }
+          {
+            echo "version=$version"
+            package windows WinPlayer.exe
+            package linux WinPlayer-linux-x86_64.tar.gz
+            package appimage WinPlayer-linux-x86_64.AppImage
+          } >version.txt
+          cat version.txt
+          [ "$(wc -c <version.txt)" -le 4096 ]
           ls -l
           if [ "$COMPLETE" = true ]; then latest=true prerelease=false; else latest=false prerelease=true; fi
           printf '%s\n' "version=$version" "latest=$latest" "prerelease=$prerelease" >>"$GITHUB_OUTPUT"
