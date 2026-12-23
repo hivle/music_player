@@ -36,7 +36,14 @@ Every edge sits on x=8 and x=330. That now includes the lyric line, which has a 
   Windows' "full-screen optimizations" run many games that ask for exclusive mode as a borderless window. Windows then reports them as borderless, and WinPlayer cannot tell: with that option on, the window stays above such a game.
 - **Mini mode when I click away** (off by default): only another application's window counts. The desktop, the taskbar, Start, the task switcher, our own popups and dialogs do not, nor does minimising or closing to the tray. While a mouse button is held it waits for the release, so a file can be dragged from Explorer onto the window; a window a file was dropped on stays. The strip does not take the keyboard. Its taskbar button and the tray icon bring the full window back; a strip the user asked for stays a strip.
 - **The × question**: a 262px popup in the name prompt's style under the caption group: band "Close WinPlayer", "Keep playing in the tray, or exit?", a ticked "Remember my choice", **Keep in tray** (default button) and **Exit**. Tab, ←/→, Space and Enter work; Esc or a click elsewhere leaves the window open. The strip's × asks the same. Alt+F4, the taskbar's Close and `taskkill` never ask: without a choice they exit, as before. Without a tray icon × exits.
-- **Options** has three groups now (window; closing, notifications, start; import), then Language: 284px wide, 307px high with the update item and "Jumping bars", inside the smallest window's 480px.
+- **Options** has three groups now (window; closing, notifications, start; import), then Language: 284px wide, 329px high with the update item, "Hide at the screen edge" and "Jumping bars", inside the smallest window's 480px.
+
+## Hiding at the screen edge (added later)
+- Options → **Hide at the screen edge** (贴边自动隐藏), under "Mini mode when I click away", off by default. It holds for the window and the strip.
+- Pushed against the top, left or right edge (within 8 DIPs), the window sits flush there. 0.4 s after the pointer left it slides out and leaves a **strip of 4 DIPs**, which is simply what is there of the window: nothing is drawn for it. On Windows and macOS that is its far edge, on Linux the edge it stands on (it is uncovered like a blind instead of moving).
+- The slide takes 0.1 s. Coming it is fast at first: the first step shows two fifths of the window and comes with the first mouse event. Going it starts and ends gently. With less motion asked for it jumps.
+- In a corner the edge it was pushed over further counts, else the top one. At the side it never goes higher than a bar at the top, and keeps 48 DIPs above the bottom.
+- At the top edge the window's upper border does not resize it: a pointer thrown against the edge of the screen is on the title bar and its buttons at once, down to the outermost pixel.
 
 ## Jumping bars (added later: option A of four)
 Drawn in the mockup: `mock.html?bars=A&theme=dark&step=52`. Tokens: `colors.barsOn`, `barsOff`, `barsCap`, `layout … lcd.bars`.

@@ -43,7 +43,10 @@ use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_R
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
+use windows::Win32::UI::Shell::{
+    DragAcceptFiles, DragFinish, DragQueryFileW, SHAppBarMessage, ABE_LEFT, ABE_RIGHT, ABE_TOP,
+    ABM_GETAUTOHIDEBAREX, APPBARDATA, HDROP,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::geom::Rect;
@@ -54,8 +57,8 @@ use crate::theme::{self, HighContrast, Mode, Rgba, C, G};
 use crate::ui::HitArea;
 
 pub use crate::ui::{
-    trace, CloseBy, Handler, Hit, Modifiers, MouseButton, MouseEvent, PxRect, Resize, Ui, WinId,
-    WindowOptions, USER_TIMER_BASE,
+    trace, Bars, CloseBy, Handler, Hit, Modifiers, Monitor, MouseButton, MouseEvent, PlaceEvent,
+    PxRect, Resize, Ui, WinId, WindowOptions, USER_TIMER_BASE,
 };
 pub use crate::widget::{Cx, Event, EventKind, Key, TipPlace, Widget, WidgetBase, WidgetId};
 
@@ -132,6 +135,9 @@ impl PlatformWin {
     }
 
     pub(crate) fn move_to(&self, x: i32, y: i32) {
+        if self.is_minimized() {
+            return self.move_restored_to(x, y);
+        }
         unsafe {
             let _ = SetWindowPos(
                 self.0,
@@ -144,6 +150,34 @@ impl PlatformWin {
             );
         }
     }
+
+    /// Changes where the window comes back to from the taskbar.
+    fn move_restored_to(&self, x: i32, y: i32) {
+        let Some(old) = self.normal_rect() else {
+            return;
+        };
+        let mut wpl = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            if GetWindowPlacement(self.0, &mut wpl).is_err() {
+                return;
+            }
+            // (In workspace coordinates: moved by as much as on the screen.)
+            let (dx, dy) = (x - old.left, y - old.top);
+            let r = &mut wpl.rcNormalPosition;
+            r.left += dx;
+            r.right += dx;
+            r.top += dy;
+            r.bottom += dy;
+            wpl.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+            let _ = SetWindowPlacement(self.0, &wpl);
+        }
+    }
+
+    /// (The messages come anyway.)
+    pub(crate) fn watch_place(&self, _on: bool) {}
 
     /// The window rectangle, or `None` once the window is gone.
     fn try_rect(&self) -> Option<PxRect> {
@@ -378,6 +412,66 @@ pub fn on_screen(x: i32, y: i32) -> bool {
     !m.is_invalid()
 }
 
+/// All monitors.
+pub fn monitors() -> Vec<Monitor> {
+    extern "system" fn one(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: a correctly sized struct; `out` is the list below, which
+        // nothing else uses while the monitors are enumerated.
+        unsafe {
+            if GetMonitorInfoW(m, &mut mi).as_bool() {
+                (*(out.0 as *mut Vec<Monitor>)).push(Monitor {
+                    rect: mi.rcMonitor.into(),
+                    work: mi.rcWork.into(),
+                    desk: mi.rcMonitor.into(),
+                    bars: Bars::default(),
+                });
+            }
+        }
+        true.into()
+    }
+    let mut all: Vec<Monitor> = Vec::new();
+    // SAFETY: the callback gets a pointer to a live local, and is not called
+    // after this returns.
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(one), LPARAM(&mut all as *mut _ as isize));
+    }
+    for m in &mut all {
+        m.bars = Bars {
+            top: hidden_bar(m.rect, ABE_TOP),
+            left: hidden_bar(m.rect, ABE_LEFT),
+            right: hidden_bar(m.rect, ABE_RIGHT),
+        };
+    }
+    all
+}
+
+/// Whether this edge of a monitor has a taskbar that hides itself (the work
+/// area does not show it).
+fn hidden_bar(monitor: PxRect, edge: u32) -> bool {
+    let mut d = APPBARDATA {
+        cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+        uEdge: edge,
+        rc: RECT {
+            left: monitor.left,
+            top: monitor.top,
+            right: monitor.right,
+            bottom: monitor.bottom,
+        },
+        ..Default::default()
+    };
+    // SAFETY: a correctly sized struct; answers a window handle or 0.
+    unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut d) != 0 }
+}
+
+/// Whether windows can be put off the screen and stay there.
+pub fn edge_support() -> bool {
+    true
+}
+
 // ---------------------------------------------------------------------------
 // Running something from the message loop: defer (this thread), post (any)
 // ---------------------------------------------------------------------------
@@ -549,7 +643,8 @@ fn dpi_of(hwnd: HWND) -> u32 {
 }
 
 /// `SetCoalescableTimer` (Windows 8+) when available, else `SetTimer`: lets
-/// the system batch our wakeups with others.
+/// the system batch our wakeups with others. Tolerance 0: not this one. (To
+/// the system 0 means its own tolerance, as `SetTimer` has it.)
 fn set_coalescable_timer(hwnd: HWND, id: usize, ms: u32, tolerance: u32) {
     type Fn = unsafe extern "system" fn(HWND, usize, u32, TIMERPROC, u32) -> usize;
     thread_local!(static F: Option<Fn> = proc_addr(w!("user32.dll"), b"SetCoalescableTimer\0").map(|p| {
@@ -558,6 +653,10 @@ fn set_coalescable_timer(hwnd: HWND, id: usize, ms: u32, tolerance: u32) {
     }));
     // SAFETY: timer calls on our own window, no callback procedure.
     unsafe {
+        let tolerance = match tolerance {
+            0 => TIMERV_NO_COALESCING,
+            t => t,
+        };
         if let Some(f) = F.with(|f| *f) {
             if f(hwnd, id, ms, None, tolerance) != 0 {
                 return;
@@ -754,6 +853,8 @@ struct State {
     tracking_leave: bool,
     /// The same for the window's non-client parts (`WM_NCMOUSELEAVE`).
     tracking_nc_leave: bool,
+    /// The handler was last told that the pointer is on the window.
+    over: bool,
     handler: Box<dyn Handler>,
 }
 
@@ -776,6 +877,12 @@ struct Shared {
     pending_theme: Cell<bool>,
     /// Asked to close while the state was busy.
     pending_close: Cell<Option<CloseBy>>,
+    /// The window was moved or resized (by the user?), or the monitors
+    /// changed, and the handler has not been told.
+    pending_moved: Cell<Option<bool>>,
+    pending_screens: Cell<bool>,
+    /// The pointer left while the state was busy.
+    pending_left: Cell<bool>,
     state: RefCell<State>,
 }
 
@@ -868,6 +975,9 @@ impl Window {
             pending_capture: Cell::new(false),
             pending_paint: Cell::new(false),
             pending_close: Cell::new(None),
+            pending_moved: Cell::new(None),
+            pending_screens: Cell::new(false),
+            pending_left: Cell::new(false),
             pending_theme: Cell::new(false),
             state: RefCell::new(State {
                 ui: Ui::new(),
@@ -878,6 +988,7 @@ impl Window {
                 },
                 tracking_leave: false,
                 tracking_nc_leave: false,
+                over: false,
                 handler: Box::new(handler),
             }),
         });
@@ -1021,6 +1132,36 @@ impl Window {
         self.plat().work_area()
     }
 
+    /// Puts the window at this place of the screen (pixels), or so far away
+    /// `by` from it, over the edge of the screen. Also while a handler of it
+    /// runs. Minimised or hidden, it comes back there.
+    pub fn put(&self, home: (i32, i32), by: (i32, i32)) {
+        if self.alive() {
+            self.plat().move_to(home.0 + by.0, home.1 + by.1);
+        }
+    }
+
+    /// Where [`Window::put`] has got it.
+    pub fn put_rect(&self) -> Option<PxRect> {
+        self.rect()
+    }
+
+    /// [`Ui::set_timer`], also while a handler of the window runs.
+    pub fn set_timer(&self, id: usize, ms: u32) {
+        self.plat().set_timer(id.max(USER_TIMER_BASE), ms, 10);
+    }
+
+    /// The same for a short movement: the system may not put it off to save
+    /// a wake-up.
+    pub fn set_exact_timer(&self, id: usize, ms: u32) {
+        self.plat().set_timer(id.max(USER_TIMER_BASE), ms, 0);
+    }
+
+    /// Stops a timer of the app.
+    pub fn kill_timer(&self, id: usize) {
+        self.plat().kill_timer(id.max(USER_TIMER_BASE));
+    }
+
     /// Hides the window.
     pub fn hide(&self) {
         if self.alive() {
@@ -1074,6 +1215,20 @@ impl Window {
             let h: &mut dyn Any = st.handler.as_mut() as &mut dyn Any;
             let h = h.downcast_mut::<H>()?;
             let r = f(h, &mut st.ui);
+            st.ui.dispatch_events(st.handler.as_mut());
+            r
+        };
+        flush_pending(&self.shared);
+        Some(r)
+    }
+
+    /// Runs `f` with the window's [`Ui`], whatever its handler is. `None` if
+    /// the window is busy.
+    pub fn on_ui<R>(&self, f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let r = {
+            let mut st = self.shared.state.try_borrow_mut().ok()?;
+            let st = &mut *st;
+            let r = f(&mut st.ui);
             st.ui.dispatch_events(st.handler.as_mut());
             r
         };
@@ -1146,7 +1301,10 @@ fn flush_pending(s: &Rc<Shared>) {
         let any = s.pending_layout.get()
             || s.pending_capture.get()
             || s.pending_paint.get()
-            || s.pending_theme.get();
+            || s.pending_theme.get()
+            || s.pending_moved.get().is_some()
+            || s.pending_screens.get()
+            || s.pending_left.get();
         if !any {
             break;
         }
@@ -1176,6 +1334,22 @@ fn flush_pending(s: &Rc<Shared>) {
         if s.pending_paint.replace(false) {
             st.gfx.full_paint = true;
             st.ui.invalidate();
+        }
+        // (While the user drags the window the system asks no more whether
+        // the pointer leaves it, and says so to nobody.)
+        let dragged = s.pending_moved.get() == Some(true);
+        if (s.pending_left.replace(false) || dragged) && st.ui.watched {
+            st.tracking_leave = false;
+            st.tracking_nc_leave = false;
+            st.ui.pointer_left(st.handler.as_mut());
+            pointer_on(st, false);
+        }
+        if s.pending_screens.replace(false) {
+            st.ui.tell_place(st.handler.as_mut(), PlaceEvent::Screens);
+        }
+        if let Some(by_user) = s.pending_moved.take() {
+            st.ui
+                .tell_place(st.handler.as_mut(), PlaceEvent::Moved { by_user });
         }
         st.ui.dispatch_events(st.handler.as_mut());
     }
@@ -1471,6 +1645,14 @@ fn reentrant(s: &Shared, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
+                s.pending_left.set(true);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_WINDOWPOSCHANGED | WM_EXITSIZEMOVE | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                note_place(s, hwnd, msg, wp, lp);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             // The default would destroy the window without asking the
             // handler: it is asked once we are free.
             WM_CLOSE => {
@@ -1491,6 +1673,27 @@ fn reentrant(s: &Shared, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
+    }
+}
+
+/// Remembers what a message says about the window's place or the monitors,
+/// for [`flush_pending`] to pass on.
+fn note_place(s: &Shared, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
+    match msg {
+        WM_WINDOWPOSCHANGED => {
+            // SAFETY: for this message, lParam points to a WINDOWPOS.
+            let flags = unsafe { (*(lp.0 as *const WINDOWPOS)).flags };
+            let same = SWP_NOMOVE | SWP_NOSIZE;
+            // SAFETY: plain query on our own window.
+            if flags & same != same && !unsafe { IsIconic(hwnd).as_bool() } {
+                let by_user = s.pending_moved.get().unwrap_or(false);
+                s.pending_moved.set(Some(by_user));
+            }
+        }
+        WM_EXITSIZEMOVE => s.pending_moved.set(Some(true)),
+        WM_DISPLAYCHANGE => s.pending_screens.set(true),
+        WM_SETTINGCHANGE if wp.0 as u32 == SPI_SETWORKAREA.0 => s.pending_screens.set(true),
+        _ => {}
     }
 }
 
@@ -1608,6 +1811,49 @@ fn dropped_paths(wp: WPARAM) -> Vec<String> {
     paths
 }
 
+/// Asks for a message when the pointer leaves the window (or, with
+/// `TME_NONCLIENT`, its frame). False if none will come: ask again at the
+/// next motion.
+///
+/// Where the pointer is not over the window any more, or another window is
+/// still in front of it (it has only just been opened there), the request is
+/// dropped. Windows then says so with a message at once, Wine does not; a
+/// window that hides at the screen edge (`sure`) would wait for it forever.
+fn track_leave(hwnd: HWND, flags: TRACKMOUSEEVENT_FLAGS, sure: bool) -> bool {
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: flags,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    // SAFETY: correctly sized structs, our own window.
+    unsafe {
+        if TrackMouseEvent(&mut tme).is_err() {
+            return false;
+        }
+        if !sure {
+            return true;
+        }
+        tme.dwFlags = TME_QUERY;
+        TrackMouseEvent(&mut tme).is_ok() && tme.hwndTrack == hwnd && tme.dwFlags & flags == flags
+    }
+}
+
+/// Tells the handler, if it wants to know, that the pointer came onto the
+/// window or left it.
+fn pointer_on(st: &mut State, on: bool) {
+    if !st.ui.watched {
+        st.over = false;
+    } else if std::mem::replace(&mut st.over, on) != on {
+        let e = if on {
+            PlaceEvent::PointerOn
+        } else {
+            PlaceEvent::PointerOff
+        };
+        st.ui.tell_place(st.handler.as_mut(), e);
+    }
+}
+
 /// `WM_RBUTTONUP` → `WM_CONTEXTMENU`, posted. `DefWindowProc` would send
 /// `WM_CONTEXTMENU` from inside the window procedure, where the state is
 /// busy and drops it (the re-entrant path only defers `WM_COMMAND`); a
@@ -1680,7 +1926,10 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
             WM_SYSCOMMAND => {
                 let cmd = (wp.0 & 0xFFF0) as u32;
-                if (cmd == SC_KEYMENU && lp.0 == 0)
+                let stays = cmd == SC_MINIMIZE
+                    && st.ui.tell_place(st.handler.as_mut(), PlaceEvent::Minimize);
+                if stays
+                    || (cmd == SC_KEYMENU && lp.0 == 0)
                     || cmd == SC_MAXIMIZE
                     || (cmd == SC_SIZE && s.resize.get() == Resize::None)
                 {
@@ -1728,6 +1977,7 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 );
                 s.internal_size.set(false);
                 s.pending_layout.set(true);
+                s.pending_screens.set(true);
                 LRESULT(0)
             }
             WM_SIZE => {
@@ -1746,14 +1996,12 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
             WM_MOUSEMOVE => {
                 if !st.tracking_leave {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    st.tracking_leave = TrackMouseEvent(&mut tme).is_ok();
+                    st.tracking_leave = track_leave(hwnd, TME_LEAVE, st.ui.watched);
+                    // (There is one request at a time: this ends the other,
+                    // which may not say so.)
+                    st.tracking_nc_leave &= !st.ui.watched;
                 }
+                pointer_on(st, true);
                 let (x, y) = dips(lp);
                 st.ui.pointer_moved(st.handler.as_mut(), x, y);
                 LRESULT(0)
@@ -1761,6 +2009,7 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             WM_MOUSELEAVE => {
                 st.tracking_leave = false;
                 st.ui.pointer_left(st.handler.as_mut());
+                pointer_on(st, false);
                 LRESULT(0)
             }
             WM_NCMOUSEMOVE => {
@@ -1768,16 +2017,17 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 let mut pt = POINT { x, y };
                 let _ = ScreenToClient(hwnd, &mut pt);
                 let (x, y) = (pt.x as f32 / scale, pt.y as f32 / scale);
-                if wp.0 != HTCAPTION as usize {
+                pointer_on(st, true);
+                let tip = if wp.0 != HTCAPTION as usize {
                     st.ui.pointer_left(st.handler.as_mut());
-                } else if st.ui.caption_moved(st.handler.as_mut(), x, y) && !st.tracking_nc_leave {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE | TME_NONCLIENT,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    st.tracking_nc_leave = TrackMouseEvent(&mut tme).is_ok();
+                    false
+                } else {
+                    st.ui.caption_moved(st.handler.as_mut(), x, y)
+                };
+                if (tip || st.ui.watched) && !st.tracking_nc_leave {
+                    st.tracking_nc_leave =
+                        track_leave(hwnd, TME_LEAVE | TME_NONCLIENT, st.ui.watched);
+                    st.tracking_leave &= !st.ui.watched;
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
@@ -1786,6 +2036,7 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 // (Not when the pointer went on to the client area.)
                 if !st.tracking_leave {
                     st.ui.pointer_left(st.handler.as_mut());
+                    pointer_on(st, false);
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
@@ -1873,13 +2124,19 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             WM_WINDOWPOSCHANGED => {
                 let p = &*(lp.0 as *const WINDOWPOS);
                 let flags = p.flags;
+                note_place(s, hwnd, msg, wp, lp);
                 let r = DefWindowProcW(hwnd, msg, wp, lp);
                 if flags.0 & (SWP_SHOWWINDOW.0 | SWP_HIDEWINDOW.0) != 0 {
                     st.ui.update_animation();
                 }
                 r
             }
+            WM_EXITSIZEMOVE | WM_DISPLAYCHANGE => {
+                note_place(s, hwnd, msg, wp, lp);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
+                note_place(s, hwnd, msg, wp, lp);
                 // Re-read on any of these: "ImmersiveColorSet" (light/dark),
                 // SPI_SETHIGHCONTRAST, system colours. apply_theme() repaints
                 // the other windows; ours is busy, so mark it pending.

@@ -408,6 +408,10 @@ pub struct SettingsState {
     pub over_borderless: bool,
     /// Mini mode when another application is activated.
     pub auto_mini: bool,
+    /// A window at the edge of the screen hides there.
+    pub edge_hide: bool,
+    /// The system asks for less motion: nothing slides.
+    pub less_motion: bool,
     /// The jumping bars (spectrum) in the LCD and the mini strip.
     pub bars: bool,
     /// Resume the last song on start.
@@ -586,6 +590,8 @@ pub enum Command {
     SetOverBorderless(bool),
     /// "Mini mode when I click away" on / off.
     SetAutoMini(bool),
+    /// "Hide at the screen edge" on / off.
+    SetEdgeHide(bool),
     /// "Jumping bars" on / off.
     SetBars(bool),
     /// Resume the last song on start.

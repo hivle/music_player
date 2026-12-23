@@ -77,6 +77,40 @@ Settings keys: `window.on_top`, `window.mini.on_top`,
 `window.over_borderless`, `window.auto_mini`; `general.close_to_tray`
 missing = never chosen.
 
+## Hide at the screen edge
+
+Built (`crates/winplayer/src/shell/edge.rs`, `ui/edge.rs`;
+`docs/ARCHITECTURE.md`, "Hiding at the screen edge"). Setting:
+`window.edge_hide`. Driven with a real pointer on a virtual display (Openbox,
+and no window manager) and under Wine. Still to check:
+
+- Windows 10 and 11: the taskbar button of a hidden window, a taskbar that
+  hides itself (`ABM_GETAUTOHIDEBAREX`), monitors of different scales, a game,
+  the window's shadow beside the strip, and a change of resolution while it
+  is hidden (Wine tells windows nothing of that; the message was sent by hand);
+  how smooth the slide is at 150 % and
+  200 % (under Wine, which paints what comes into view in software, it has few
+  steps there and takes 0.13 s); that Snap leaves the window alone when
+  the pointer is dragged into the edge with it (it has no maximise box, which
+  Snap is said to need; a snapped window would hide at its snapped height);
+- a Mac: nothing but the type check has seen it there. Above all whether
+  AppKit leaves the window off the screen (its documentation says that only
+  titled windows are kept on it), whether the strip is noticed while
+  another app is active, the edges with a hidden Dock or menu bar, and what
+  the system's own tiling (macOS 15, drag to an edge) and Stage Manager's
+  strip at the left do to it;
+- GNOME, KDE and Xfce, also on Wayland (through XWayland): that they cut the
+  window's frame as well, and keep the strip on top.
+
+Known gaps:
+
+- Files dragged from Explorer onto the hidden strip do not bring the window
+  (Windows tells a window nothing until they are dropped; it would take an
+  OLE drop target). On Linux they do. Dropped on the strip they play.
+- Linux: a panel that hides itself tells nobody, so a window can hide at its
+  edge. The taskbar button of the hidden window, if that is still the active
+  one, minimises it first; the second click brings it.
+
 ## Jumping bars
 
 Built (`docs/design/notes.md`, "Jumping bars"; `docs/ARCHITECTURE.md`, "The

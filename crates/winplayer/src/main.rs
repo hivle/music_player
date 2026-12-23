@@ -747,6 +747,7 @@ mod unix {
                     match r {
                         UiRequest::Confirm(q) => show_confirm(&screens, q),
                         UiRequest::TrayMenu { x, y } => show_tray_menu(&screens, &c.sink, x, y),
+                        UiRequest::DialogClosed => screens.dialog_closed(),
                         UiRequest::ColorScheme(s) => {
                             if let Some(sink) = c.sink.upgrade() {
                                 follow_color_scheme(&sink, s);

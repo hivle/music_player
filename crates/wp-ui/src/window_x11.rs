@@ -12,6 +12,7 @@
 //! nothing when there is no server or the window is gone.
 
 use std::cell::{Cell, OnceCell};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use winit::dpi::PhysicalSize;
@@ -20,7 +21,7 @@ use winit::keyboard::ModifiersState;
 use winit::platform::x11::{WindowAttributesExtX11, WindowType};
 use winit::window::{Window as WinitWindow, WindowAttributes};
 use x11rb::connection::Connection;
-use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
 use x11rb::protocol::xproto::{
@@ -35,7 +36,7 @@ use x11rb::CURRENT_TIME;
 
 use super::{FrontKind, FrontWindow};
 use crate::keys::{VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP};
-use crate::ui::{HitArea, Modifiers, PxRect, WinId, WindowOptions};
+use crate::ui::{Bars, HitArea, Modifiers, Monitor, PxRect, WinId, WindowOptions};
 use crate::widget::Key;
 
 x11rb::atom_manager! {
@@ -422,8 +423,8 @@ pub(super) fn drag(w: &WinitWindow, area: HitArea) -> bool {
 
 /// Hears of things that happen outside our windows, on a connection of its
 /// own: presses and releases of the mouse buttons anywhere, another window
-/// coming to the front or going full screen; and keys, for a menu that has
-/// the keyboard for itself. A thread waits on it, started
+/// coming to the front or going full screen, the monitors and panels
+/// changing; and keys, for a menu that has the keyboard for itself. A thread waits on it, started
 /// with the first of them that is wanted. The server is told to send
 /// nothing that is not wanted now, so the thread sleeps.
 struct Listener {
@@ -444,7 +445,12 @@ struct Heard {
     release: bool,
     front: bool,
     keys: bool,
+    screens: bool,
 }
+
+/// [`Heard::front`], for the thread: the property that says so is on the
+/// root window with others.
+static FRONT: AtomicBool = AtomicBool::new(false);
 
 impl Listener {
     fn start() -> Option<Listener> {
@@ -454,7 +460,12 @@ impl Listener {
         let buttons = v.is_some_and(|v| (v.major_version, v.minor_version) >= (2, 1));
         let active = c.intern_atom(false, b"_NET_ACTIVE_WINDOW").ok()?;
         let state = c.intern_atom(false, b"_NET_WM_STATE").ok()?;
-        let atoms = [active.reply().ok()?.atom, state.reply().ok()?.atom];
+        let area = c.intern_atom(false, b"_NET_WORKAREA").ok()?;
+        let atoms = [
+            active.reply().ok()?.atom,
+            state.reply().ok()?.atom,
+            area.reply().ok()?.atom,
+        ];
         let c = Arc::new(c);
         let theirs = c.clone();
         std::thread::Builder::new()
@@ -487,11 +498,20 @@ impl Listener {
             };
             self.c.xinput_xi_select_events(self.root, &[mask]).ok()?;
         }
-        if old.front != want.front {
-            self.properties(self.root, want.front)?;
-            if !want.front {
-                self.follow(0);
-            }
+        FRONT.store(want.front, Ordering::Relaxed);
+        if (old.front || old.screens) != (want.front || want.screens) {
+            self.properties(self.root, want.front || want.screens)?;
+        }
+        if old.front && !want.front {
+            self.follow(0);
+        }
+        if old.screens != want.screens {
+            let mask = if want.screens {
+                randr::NotifyMask::SCREEN_CHANGE | randr::NotifyMask::CRTC_CHANGE
+            } else {
+                randr::NotifyMask::from(0u16)
+            };
+            self.c.randr_select_input(self.root, mask).ok()?;
         }
         if old.keys != want.keys {
             if want.keys {
@@ -540,7 +560,7 @@ impl Listener {
 }
 
 /// The thread of [`Listener`]; ends with the connection.
-fn listen(c: &RustConnection, root: u32, [active, state]: [Atom; 2]) {
+fn listen(c: &RustConnection, root: u32, [active, state, area]: [Atom; 3]) {
     while let Ok(e) = c.wait_for_event() {
         match e {
             // Buttons 4 to 7 are the wheel.
@@ -554,8 +574,17 @@ fn listen(c: &RustConnection, root: u32, [active, state]: [Atom; 2]) {
             Event::XinputRawButtonRelease(e) if !(4..=7).contains(&e.detail) => {
                 super::post(super::front_changed);
             }
-            Event::PropertyNotify(e) if e.atom == if e.window == root { active } else { state } => {
+            Event::PropertyNotify(e) if e.window == root && e.atom == area => {
+                super::post(super::screens_changed);
+            }
+            Event::PropertyNotify(e)
+                if e.atom == if e.window == root { active } else { state }
+                    && FRONT.load(Ordering::Relaxed) =>
+            {
                 super::post(super::front_changed);
+            }
+            Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => {
+                super::post(super::screens_changed);
             }
             // Comes only with the keyboard taken for a menu.
             Event::KeyPress(e) => {
@@ -596,7 +625,7 @@ fn keysym_vk(sym: u32) -> Option<u16> {
 }
 
 thread_local! {
-    static HEARD: Cell<Heard> = const { Cell::new(Heard { press: false, release: false, front: false, keys: false }) };
+    static HEARD: Cell<Heard> = const { Cell::new(Heard { press: false, release: false, front: false, keys: false, screens: false }) };
     static LISTENER: OnceCell<Option<Listener>> = const { OnceCell::new() };
 }
 
@@ -634,6 +663,28 @@ pub(super) fn watch_front(on: bool) {
     hear(|h| h.front = on);
 }
 
+/// Calls [`super::screens_changed`] when the monitors or the space that
+/// panels take change, or stops.
+pub(super) fn watch_screens(on: bool) {
+    hear(|h| h.screens = on);
+}
+
+/// (The pointer coming and going is always said.)
+pub(super) fn watch_pointer(_w: &WinitWindow, _on: bool) {}
+
+/// A mouse button is held.
+pub(super) fn button_held() -> bool {
+    x(|x| {
+        let p = x.c.query_pointer(x.root).ok()?.reply().ok()?;
+        Some(u16::from(p.mask) & held_mask() != 0)
+    })
+    .unwrap_or(false)
+}
+
+fn held_mask() -> u16 {
+    u16::from(KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3)
+}
+
 /// Under XWayland the X server does not know the windows of other Wayland
 /// applications.
 fn under_wayland() -> bool {
@@ -644,8 +695,7 @@ fn under_wayland() -> bool {
 pub(super) fn front_window(ours: &dyn Fn(u64) -> bool) -> FrontWindow {
     let front = x(|x| {
         let p = x.c.query_pointer(x.root).ok()?.reply().ok()?;
-        let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
-        let held = u16::from(p.mask) & u16::from(buttons) != 0;
+        let held = u16::from(p.mask) & held_mask() != 0;
         let w = if x.has_wm() {
             *x.prop32(x.root, x.a._NET_ACTIVE_WINDOW).first()?
         } else {
@@ -736,6 +786,16 @@ pub(super) fn rect_of(w: u64) -> Option<PxRect> {
     })
 }
 
+/// Whether the window exists and is mapped.
+pub(super) fn is_there(w: u64) -> bool {
+    x(|x| {
+        let id = u32::try_from(w).ok()?;
+        let r = x.c.get_window_attributes(id).ok()?.reply().ok()?;
+        Some(r.map_state == MapState::VIEWABLE)
+    })
+    .unwrap_or(false)
+}
+
 /// Asks the window manager to put the window right below `above`.
 pub(super) fn place_below(w: &WinitWindow, above: u64) {
     /// The request comes from the user's side, not from an application
@@ -771,6 +831,80 @@ pub(super) fn on_top_support() -> (bool, bool) {
         Some((above, above && over))
     })
     .unwrap_or((false, false))
+}
+
+/// Puts the window above the others where no window manager runs (one that
+/// does keeps those on top that ask for it).
+pub(super) fn raise(w: &WinitWindow) {
+    let id = xid(w);
+    x(|x| {
+        if x.has_wm() {
+            return None;
+        }
+        let above = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+        x.c.configure_window(id, &above).ok()?;
+        x.c.flush().ok()
+    });
+}
+
+/// Whether a window can hide at the edge of the screen and is found again:
+/// parts of windows can be cut off, and the window manager, if one runs,
+/// keeps the rest on top.
+pub(super) fn edge_support() -> bool {
+    x(|x| {
+        x.c.shape_query_version().ok()?.reply().ok()?;
+        Some(!x.has_wm() || x.supports(x.a._NET_WM_STATE_ABOVE))
+    })
+    .unwrap_or(false)
+}
+
+/// Windows stay at their place and are cut ([`super::Window::put`]).
+pub(super) const CUTS: bool = true;
+
+/// Shows only this part of the window (client px), or all of it. The rest
+/// is not there for the pointer either.
+pub(super) fn cut(w: &WinitWindow, part: Option<PxRect>) {
+    let id = xid(w);
+    let kind = shape::SK::BOUNDING;
+    x(|x| {
+        match part {
+            Some(r) => {
+                let r = Rectangle {
+                    x: r.left as i16,
+                    y: r.top as i16,
+                    width: r.width().max(0) as u16,
+                    height: r.height().max(0) as u16,
+                };
+                let order = ClipOrdering::UNSORTED;
+                (x.c.shape_rectangles(shape::SO::SET, kind, order, id, 0, 0, &[r])).ok()?;
+            }
+            None => {
+                x.c.shape_mask(shape::SO::SET, kind, id, 0, 0, x11rb::NONE)
+                    .ok()?;
+            }
+        }
+        x.sync()
+    });
+}
+
+/// Whether the window looks cut: a window manager's frame around it has to
+/// be cut as well.
+pub(super) fn is_cut(w: &WinitWindow) -> bool {
+    let id = xid(w);
+    x(|x| {
+        // Its outermost frame. (Bounded in case the tree changes under it.)
+        let mut top = id;
+        for _ in 0..16 {
+            let t = x.c.query_tree(top).ok()?.reply().ok()?;
+            if t.parent == x.root || t.parent == x11rb::NONE {
+                break;
+            }
+            top = t.parent;
+        }
+        let e = x.c.shape_query_extents(top).ok()?.reply().ok()?;
+        Some(e.bounding_shaped)
+    })
+    .unwrap_or(false)
 }
 
 /// Whether the window manager minimises windows and shows how to get them
@@ -809,6 +943,20 @@ pub(super) fn monitors() -> Vec<PxRect> {
         )
     })
     .unwrap_or_default()
+}
+
+/// The monitors with their work areas. (A panel that hides itself says so
+/// to nobody.)
+pub(super) fn layout() -> Vec<Monitor> {
+    monitors()
+        .into_iter()
+        .map(|rect| Monitor {
+            rect,
+            work: work_area(rect),
+            desk: rect,
+            bars: Bars::default(),
+        })
+        .collect()
 }
 
 /// The part of a monitor that panels leave free.

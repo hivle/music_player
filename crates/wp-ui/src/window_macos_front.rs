@@ -13,13 +13,14 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventMask, NSWindow, NSWindowOrderingMode, NSWorkspace,
-    NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
+    NSApplication, NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask,
+    NSWindow, NSWindowOrderingMode, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWorkspaceDidActivateApplicationNotification,
 };
-use objc2_foundation::NSNotification;
+use objc2_foundation::{NSNotification, NSNotificationCenter};
 use winit::window::Window as WinitWindow;
 
-use super::super::{front_changed, post, FrontKind, FrontWindow};
+use super::super::{front_changed, post, screens_changed, FrontKind, FrontWindow};
 use super::{focused, frame, mtm, native, native_of, scale_of, screens};
 use crate::ui::{PxRect, WinId};
 
@@ -37,6 +38,7 @@ type Observer = Retained<ProtocolObject<dyn NSObjectProtocol>>;
 
 thread_local! {
     static FRONT: RefCell<Vec<Observer>> = const { RefCell::new(Vec::new()) };
+    static SCREENS: RefCell<Option<Observer>> = const { RefCell::new(None) };
     static RELEASE: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
 }
 
@@ -72,6 +74,47 @@ pub(in super::super) fn watch_front(on: bool) {
         }
     });
 }
+
+/// Calls [`screens_changed`] when the screens or the space the Dock takes
+/// change, or stops.
+pub(in super::super) fn watch_screens(on: bool) {
+    let center = NSNotificationCenter::defaultCenter();
+    SCREENS.with(|s| {
+        let mut s = s.borrow_mut();
+        if on == s.is_some() || mtm().is_none() {
+            return;
+        }
+        if let Some(o) = s.take() {
+            // SAFETY: an observer this center returned, once.
+            unsafe { center.removeObserver(o.as_ref()) };
+            return;
+        }
+        let changed = RcBlock::new(|_: NonNull<NSNotification>| post(screens_changed));
+        // SAFETY: a constant of AppKit; any sender, on the thread that posts
+        // it (the main one); the block may run on every thread.
+        *s = Some(unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidChangeScreenParametersNotification),
+                None,
+                None,
+                &changed,
+            )
+        });
+    });
+}
+
+/// A mouse button is held.
+pub(in super::super) fn button_held() -> bool {
+    NSEvent::pressedMouseButtons() != 0
+}
+
+/// (Other apps' windows have no names here.)
+pub(in super::super) fn is_there(_w: u64) -> bool {
+    true
+}
+
+/// (A window at its level is above those below without more ado.)
+pub(in super::super) fn raise(_w: &WinitWindow) {}
 
 /// Calls [`front_changed`] for the release of a mouse button outside our
 /// windows, or stops.

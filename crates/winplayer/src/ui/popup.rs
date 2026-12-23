@@ -35,7 +35,7 @@ use super::screens::{Do, Message, MessageKind, Owner, Shared, Snap, TrayAct};
 use super::songs::{Did, SongList};
 use super::text::{self, tr};
 use super::uninstall::{Answer, UninstallBody};
-use crate::shell::front;
+use crate::shell::{edge, front};
 use crate::uninstall::Plan;
 
 /// Which popup (for the openers' pressed looks and toggling).
@@ -784,6 +784,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 st.on_top
             };
             let (top_works, over_works) = front::on_top_support();
+            let edge_works = edge::supported();
             let mut items = vec![
                 with(
                     entry(
@@ -811,6 +812,13 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                         Act::Cmd(Command::SetAutoMini(!st.auto_mini)),
                     ),
                     |e| e.mark = check(st.auto_mini),
+                ),
+                with(
+                    entry(
+                        tr("Hide at the screen edge", "贴边自动隐藏"),
+                        Act::Cmd(Command::SetEdgeHide(!st.edge_hide)),
+                    ),
+                    |e| e.mark = check(st.edge_hide),
                 ),
                 with(
                     entry(
@@ -848,6 +856,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 Item::Entry(e) => match e.act {
                     Act::Cmd(Command::SetOnTop(_)) => top_works,
                     Act::Cmd(Command::SetOverBorderless(_)) => over_works,
+                    Act::Cmd(Command::SetEdgeHide(_)) => edge_works,
                     Act::Cmd(Command::SetCloseToTray(_)) => st.background.is_some(),
                     _ => true,
                 },

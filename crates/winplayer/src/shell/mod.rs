@@ -14,7 +14,9 @@
 //! * [`icon`]: window and tray icons from the embedded `app.ico`;
 //! * [`front`]: the foreground window — full-screen games that our on-top
 //!   windows give way to, and when "Mini mode when I click away" acts
-//!   (the decisions are portable).
+//!   (the decisions are portable);
+//! * [`edge`]: "Hide at the screen edge" — where a window may hide and when
+//!   it goes and comes (all of it portable).
 //!
 //! Off Windows, [`unix`] answers what the app asks the system at start-up
 //! (Music folder, language, legacy code page), gives [`local_time`] its time
@@ -39,6 +41,7 @@ pub mod desktop;
 pub mod diag;
 #[cfg(windows)]
 pub mod dialogs;
+pub mod edge;
 pub mod front;
 #[cfg(windows)]
 pub mod icon;

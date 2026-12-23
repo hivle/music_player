@@ -471,6 +471,9 @@ fn file_dialog_answers_are_applied() {
         });
         f.pump_for(20);
         assert!(f.sink.inner.dialog.get().is_none());
+        // The window hears that it is gone, before any problem is told.
+        let first = f.ui.0.borrow_mut().remove(0);
+        assert!(matches!(first, UiRequest::DialogClosed));
     };
     let picked = |p: &str| DialogResult::Picked(vec![p.to_owned()]);
     answer(FileJob::Open, DialogResult::Picked(alpha(&m)));
@@ -506,6 +509,7 @@ fn file_dialog_answers_are_applied() {
     });
     f.pump_for(20);
     assert_eq!(f.app.borrow().queue().len(), 2);
+    assert!(f.ui.is_empty());
 }
 
 /// A real second launch, against the real socket.

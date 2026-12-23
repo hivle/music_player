@@ -26,6 +26,9 @@ struct Seen {
     drops: Vec<Vec<String>>,
     closes: Vec<CloseBy>,
     ticks: Vec<bool>,
+    places: Vec<PlaceEvent>,
+    /// The answer to [`PlaceEvent::Minimize`].
+    keeps: bool,
 }
 
 struct Rec(Rc<RefCell<Seen>>);
@@ -55,6 +58,10 @@ impl Handler for Rec {
     }
     fn animation(&mut self, _ui: &mut Ui, running: bool) {
         self.0.borrow_mut().ticks.push(running);
+    }
+    fn place(&mut self, _ui: &mut Ui, e: PlaceEvent) -> bool {
+        self.0.borrow_mut().places.push(e);
+        self.0.borrow().keeps
     }
     fn close(&mut self, _ui: &mut Ui, by: CloseBy) -> bool {
         self.0.borrow_mut().closes.push(by);
@@ -331,8 +338,95 @@ fn the_handler_hears_that_a_window_gone_from_sight_does_not_tick() {
     w.show(true);
     pump();
     assert_eq!(ticks(), [true]);
+    // As good as gone: the app has hidden it at the edge of the screen.
+    w.on_ui(|ui| ui.set_concealed(true));
+    assert_eq!(ticks(), [false]);
+    w.on_ui(|ui| ui.set_concealed(false));
+    assert_eq!(ticks(), [true]);
     w.with::<Rec, _>(|_, ui| ui.stop_animation());
     pump();
     assert_eq!(ticks(), [false]);
+    w.destroy();
+}
+
+/// Where the window is and whether the pointer is on it is told to a handler
+/// that wants to know, in the client area and on the caption alike.
+#[test]
+fn a_window_that_is_watched_hears_of_its_place() {
+    let _one = alone();
+    let Some((w, seen)) = window(false) else {
+        return;
+    };
+    let places = || std::mem::take(&mut seen.borrow_mut().places);
+    let all = |w: &Window| {
+        send(w, WM_MOUSEMOVE, 0, xy(10, 20));
+        send(w, WM_MOUSEMOVE, 0, xy(11, 20));
+        send(w, WM_MOUSELEAVE, 0, 0);
+        send(w, WM_NCMOUSEMOVE, HTCAPTION as usize, xy(40, 60));
+        send(w, WM_NCMOUSELEAVE, 0, 0);
+        send(w, WM_DISPLAYCHANGE, 0, 0);
+        send(w, WM_SETTINGCHANGE, SPI_SETWORKAREA.0 as usize, 0);
+        send(w, WM_EXITSIZEMOVE, 0, 0);
+        w.put((50, 60), (0, -30));
+    };
+    all(&w);
+    assert!(places().is_empty(), "nobody asked");
+    w.put((30, 40), (0, 0));
+    w.on_ui(|ui| ui.watch_place(true));
+    all(&w);
+    use PlaceEvent::*;
+    let moved = |by_user| Moved { by_user };
+    // (Wine may add the pointer's own coming and going.)
+    let got = places();
+    assert_eq!(got[..4], [PointerOn, PointerOff, PointerOn, PointerOff]);
+    let rest: Vec<_> = got[4..]
+        .iter()
+        .filter(|e| !matches!(e, PointerOn | PointerOff))
+        .copied()
+        .collect();
+    assert_eq!(rest, [Screens, Screens, moved(true), moved(false)]);
+    assert_eq!(w.rect().map(|r| (r.left, r.top)), Some((50, 30)));
+    assert_eq!(w.put_rect(), w.rect());
+
+    // A drag, whose loop runs inside a message: told once, afterwards.
+    w.on_ui(|_| {
+        w.put((10, 10), (0, 0));
+        w.put((20, 10), (0, 0));
+        send(&w, WM_EXITSIZEMOVE, 0, 0);
+        assert!(places().is_empty(), "not while it is busy");
+    });
+    assert_eq!(places(), [moved(true)]);
+
+    // Minimised, it comes back where it was put meanwhile; the handler may
+    // keep it.
+    w.show(true);
+    pump();
+    seen.borrow_mut().keeps = true;
+    send(&w, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
+    assert!(!w.is_minimized() && places().contains(&Minimize));
+    seen.borrow_mut().keeps = false;
+    send(&w, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
+    pump();
+    assert!(w.is_minimized());
+    w.put((70, 80), (0, 0));
+    assert!(w.is_minimized());
+    let at = |r: Option<PxRect>| r.map(|r| (r.left, r.top));
+    assert_eq!(at(w.normal_rect()), Some((70, 80)));
+    w.restore_and_focus();
+    pump();
+    assert_eq!(at(w.rect()), Some((70, 80)));
+    w.destroy();
+}
+
+#[test]
+fn there_is_a_monitor() {
+    let _one = alone();
+    let Some((w, _)) = window(false) else {
+        return;
+    };
+    let all = monitors();
+    let m = all.iter().find(|m| m.rect.contains(35, 45)).expect("one");
+    assert_eq!(Some(m.work), w.work_area());
+    assert_eq!((m.desk, m.bars), (m.rect, Bars::default()));
     w.destroy();
 }

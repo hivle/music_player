@@ -34,6 +34,7 @@
 //! | `capture()`, `release_capture()`, `has_capture()` | mouse capture; `release_capture` only releases this window's |
 //! | `tip_show(text, TipAnchor, dpi)`, `tip_hide()` | the tooltip popup (one per thread; `tip_hide` only hides this window's) |
 //! | `accept_files(on)` | file drops → `Ui::files_dropped` |
+//! | `watch_place(on)` | the window's place, the monitors and the pointer on it → `Handler::place` |
 //!
 //! and the free function `modifiers()` (Ctrl / Shift / Alt now).
 //!
@@ -116,6 +117,57 @@ impl PxRect {
     pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
     }
+}
+
+/// A monitor, and what is at its edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Monitor {
+    /// All of it (screen pixels).
+    pub rect: PxRect,
+    /// The part that bars leave free.
+    pub work: PxRect,
+    /// It among the others in a system where neighbours touch. (That is
+    /// `rect`, except on Macs with screens of different resolutions, whose
+    /// pixels have gaps between them.)
+    pub desk: PxRect,
+    /// Edges that have a bar although `work` reaches them: one that hides
+    /// until the pointer is there.
+    pub bars: Bars,
+}
+
+/// Edges with a hidden bar ([`Monitor::bars`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bars {
+    /// At the top edge.
+    pub top: bool,
+    /// At the left edge.
+    pub left: bool,
+    /// At the right edge.
+    pub right: bool,
+}
+
+/// What a window hears after [`Ui::watch_place`] ([`Handler::place`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceEvent {
+    /// The pointer came onto the window: any part of it, also with files
+    /// dragged along, where the system says so.
+    PointerOn,
+    /// The pointer left the window, or went over a native control in it.
+    PointerOff,
+    /// The window let go of the mouse: a slider, a scroll bar or a drag
+    /// ended.
+    Released,
+    /// The window is at another place or has another size. Said when that is
+    /// over, not at each step.
+    Moved {
+        /// The user dragged it (else the app or the system moved it).
+        by_user: bool,
+    },
+    /// Monitors, the bars on them or the window's scale changed.
+    Screens,
+    /// The window is about to be minimised (Windows only). Answer true to
+    /// keep it.
+    Minimize,
 }
 
 /// The modifier keys held down.
@@ -294,6 +346,12 @@ pub trait Handler: Any {
     fn timer(&mut self, _ui: &mut Ui, _id: usize) {}
     /// The visible theme changed (already repainting).
     fn theme_changed(&mut self, _ui: &mut Ui) {}
+    /// Something about the window's place or the pointer on it changed (only
+    /// after [`Ui::watch_place`]). The answer counts for
+    /// [`PlaceEvent::Minimize`] alone.
+    fn place(&mut self, _ui: &mut Ui, _e: PlaceEvent) -> bool {
+        false
+    }
     /// The window was asked to close. Return true to destroy.
     fn close(&mut self, _ui: &mut Ui, _by: CloseBy) -> bool {
         true
@@ -381,6 +439,12 @@ pub struct Ui {
     /// Period of the running animation timer.
     timer_ms: u32,
     probe_on: bool,
+    /// The handler hears [`PlaceEvent`]s.
+    pub(crate) watched: bool,
+    /// See [`Ui::set_concealed`].
+    concealed: bool,
+    /// See [`Ui::set_flush_top`].
+    flush_top: bool,
     last_tick: Instant,
     pub(crate) theme: Theme,
 }
@@ -407,6 +471,9 @@ impl Ui {
             timer_told: false,
             timer_ms: 0,
             probe_on: false,
+            watched: false,
+            concealed: false,
+            flush_top: false,
             last_tick: Instant::now(),
             theme: theme::current(),
         }
@@ -556,6 +623,7 @@ impl Ui {
 
     /// The top-most visible widget at a point.
     pub fn widget_at(&self, x: f32, y: f32) -> Option<WidgetId> {
+        let y = self.reach(y);
         self.widgets
             .iter()
             .rposition(|w| w.base().visible && w.hit_test(x, y))
@@ -669,6 +737,54 @@ impl Ui {
         self.plat.accept_files(on);
     }
 
+    /// Tells the handler from now on where the window and the pointer are
+    /// ([`Handler::place`]), or no more. Nothing is hooked or asked for
+    /// without it.
+    pub fn watch_place(&mut self, on: bool) {
+        if std::mem::replace(&mut self.watched, on) != on {
+            self.plat.watch_place(on);
+        }
+    }
+
+    /// The app has put the window where nobody sees it (all but a strip):
+    /// animations stop as in a minimised window, until it says otherwise.
+    pub fn set_concealed(&mut self, on: bool) {
+        if std::mem::replace(&mut self.concealed, on) != on {
+            if on {
+                self.tip_hide();
+            }
+            self.update_animation();
+        }
+    }
+
+    /// See [`Ui::set_concealed`].
+    pub fn is_concealed(&self) -> bool {
+        self.concealed
+    }
+
+    /// The window stands against the top of the screen and is to stay there:
+    /// its top edge does not resize it. A pointer thrown against the edge
+    /// of the screen is on the title bar's buttons then, or drags the window.
+    pub fn set_flush_top(&mut self, on: bool) {
+        self.flush_top = on;
+    }
+
+    /// The outermost line of a window [flush with the top](Self::set_flush_top)
+    /// is its border: what is right below it is meant.
+    fn reach(&self, y: f32) -> f32 {
+        if self.flush_top && (0.0..1.0).contains(&y) {
+            1.0
+        } else {
+            y
+        }
+    }
+
+    /// The mouse belongs to something in the window until its button is
+    /// released: a slider, a scroll bar, rows being dragged.
+    pub fn is_captured(&self) -> bool {
+        self.pressed.is_some() || self.handler_capture
+    }
+
     /// The modifier keys held down now.
     pub fn modifiers(&self) -> Modifiers {
         crate::window::modifiers()
@@ -712,9 +828,13 @@ impl Ui {
         self.update_animation();
     }
 
-    /// Visible, not minimised and not cloaked (on another virtual desktop).
+    /// Visible, not minimised, not cloaked (on another virtual desktop) and
+    /// not concealed ([`Ui::set_concealed`]).
     pub fn is_really_visible(&self) -> bool {
-        self.plat.is_visible() && !self.plat.is_minimized() && !self.plat.is_cloaked()
+        !self.concealed
+            && self.plat.is_visible()
+            && !self.plat.is_minimized()
+            && !self.plat.is_cloaked()
     }
 
     /// Gives a widget keyboard focus (`None`: no widget has it). Both
@@ -792,7 +912,8 @@ impl Ui {
         }
         self.timer_on = vis;
         // Cloaked windows get no message when uncloaked: probe slowly instead.
-        let probe = want && !vis && self.plat.is_visible() && !self.plat.is_minimized();
+        let gone = vis || self.concealed;
+        let probe = want && !gone && self.plat.is_visible() && !self.plat.is_minimized();
         if probe != self.probe_on {
             if probe {
                 self.plat.set_timer(TIMER_PROBE, 1000, 500);
@@ -877,6 +998,7 @@ impl Ui {
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) {
+        let y = self.reach(y);
         if let Some(id) = self.pressed {
             let inside = self.widgets[id.0 as usize].hit_test(x, y);
             if self.widgets[id.0 as usize].base().hovered != inside {
@@ -904,6 +1026,7 @@ impl Ui {
     }
 
     fn mouse_down(&mut self, x: f32, y: f32, dbl: bool) -> bool {
+        let y = self.reach(y);
         let Some(id) = self.widget_at(x, y) else {
             return false;
         };
@@ -932,6 +1055,7 @@ impl Ui {
     }
 
     fn mouse_up(&mut self, x: f32, y: f32) -> bool {
+        let y = self.reach(y);
         let Some(id) = self.pressed.take() else {
             return false;
         };
@@ -1103,7 +1227,8 @@ impl Ui {
         let (ox, oy) = self.plat.client_origin();
         let (x, y) = ((px - ox) as f32 / scale, (py - oy) as f32 / scale);
         let widget = self.widget_at(x, y);
-        if resize != Resize::None && !zoomed {
+        // (The strip of a concealed window is no edge to pull at either.)
+        if resize != Resize::None && !zoomed && !self.concealed {
             let b = self.to_px(5.0).max(4);
             // The caption group hangs from the top edge: over a widget
             // only a thin top band resizes, so the buttons stay clickable
@@ -1113,14 +1238,14 @@ impl Ui {
             } else {
                 b
             };
-            let (t, bo) = (py < wr.top + bt, py >= wr.bottom - b);
+            let (t, bo) = (!self.flush_top && py < wr.top + bt, py >= wr.bottom - b);
             let (l, r) = (px < wr.left + b, px >= wr.right - b);
             if resize == Resize::Both {
                 let c = self.to_px(12.0).max(8);
                 let (lc, rc, tc, bc) = (
                     px < wr.left + c,
                     px >= wr.right - c,
-                    py < wr.top + c,
+                    !self.flush_top && py < wr.top + c,
                     py >= wr.bottom - c,
                 );
                 if (t && lc) || (l && tc) {
@@ -1224,6 +1349,12 @@ impl Ui {
         } else if !self.mouse_up(x, y) {
             h.mouse(self, MouseEvent::Up(x, y));
         }
+        self.tell_place(h, PlaceEvent::Released);
+    }
+
+    /// Tells the handler, if it wants to know.
+    pub(crate) fn tell_place(&mut self, h: &mut dyn Handler, e: PlaceEvent) -> bool {
+        self.watched && h.place(self, e)
     }
 
     /// The mouse capture went to another window.
@@ -1235,6 +1366,7 @@ impl Ui {
             self.handler_capture = false;
             h.mouse(self, MouseEvent::Leave);
         }
+        self.tell_place(h, PlaceEvent::Released);
     }
 
     /// The capture may have been taken while the window was busy: drop a

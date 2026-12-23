@@ -27,6 +27,10 @@ use super::popup::{self, Anchor, Body, PopupReq, PopupWin};
 use super::songs::{self, SongList};
 use crate::shell::front::{self, AutoMini, Cover, MainState, Report, Want, Watch};
 
+#[path = "edge.rs"]
+mod edge;
+use edge::Edge;
+
 /// Everything the screens draw, read from the model in one go.
 pub(super) struct Snap {
     /// Tab, Lyrics view, album page, playlist, search, mini, empty library.
@@ -193,6 +197,8 @@ pub(super) struct Shared {
     auto_strip: Cell<bool>,
     /// The full-screen window in front, and how it covers the screen.
     cover: Cell<Option<(WinId, Cover)>>,
+    /// "Hide at the screen edge".
+    edge: Edge,
     /// Messages to show, one after another; the first may be on screen.
     messages: RefCell<VecDeque<(Message, Answer)>>,
     /// Who carries out the tray menu's entries.
@@ -229,6 +235,7 @@ impl Shared {
             auto: Cell::new(AutoMini::default()),
             auto_strip: Cell::new(false),
             cover: Cell::new(None),
+            edge: Edge::new(),
             messages: RefCell::new(VecDeque::new()),
             tray: RefCell::new(None),
         })
@@ -365,6 +372,7 @@ impl Shared {
             self.send(Do::NextMessage);
         }
         self.sync_openers();
+        self.edge_look();
     }
 
     /// A question or message waits for its answer.
@@ -508,6 +516,7 @@ impl Shared {
                         w.destroy();
                     }
                     self.sync_openers();
+                    self.edge_look();
                     if let Some((_, answer)) = done {
                         answer(yes);
                     }
@@ -549,6 +558,7 @@ impl Shared {
             self.spectrum_off();
         }
         self.busy.set(false);
+        self.edge_look();
         if !self.queue.borrow().is_empty() {
             self.post();
         }
@@ -673,6 +683,7 @@ impl Shared {
         } else if !snap.view.mini && mini_alive {
             self.close_mini();
         }
+        self.edge_sync(false);
         self.sync_on_top();
         let main = self.main.borrow().clone();
         if let Some(m) = main.filter(Window::alive) {
@@ -718,6 +729,10 @@ impl Shared {
         let Some(owner) = self.owner_win(anchor.owner) else {
             return;
         };
+        if anchor.screen.is_none() {
+            // It hangs from the window: not from one off the screen.
+            self.edge_now(anchor.owner);
+        }
         let body = if req == PopupReq::Songs {
             let Some((body, at)) = self.songs(&owner) else {
                 return;
@@ -789,14 +804,19 @@ impl Shared {
         // click away counts, however the strip was opened and closed.
         self.auto.set(AutoMini::default());
         let auto = self.auto_strip.get();
+        let size = (super::mini::W, 64.0);
         let pos = self.mini_pos.get().or_else(|| {
-            // Default: the main window's top-left.
-            let r = self.main.borrow().clone()?.rect()?;
-            Some((r.left, r.top))
+            // Default: the main window's top-left (at a screen edge: there
+            // too).
+            let main = self.main.borrow().clone()?;
+            self.edge_in_place(size, main.scale()).or_else(|| {
+                let r = main.rect()?;
+                Some((r.left, r.top))
+            })
         });
         let opts = WindowOptions {
             title: "WinPlayer".into(),
-            size: (super::mini::W, 64.0),
+            size,
             pos,
             // Not over a full-screen window the user went to (`sync_on_top`
             // follows and knows the strip's own monitor).
@@ -824,7 +844,7 @@ impl Shared {
         self.close_popups(0, false);
         let mini = self.mini.borrow_mut().take();
         if let Some(w) = mini {
-            if let Some(r) = w.rect() {
+            if let Some(r) = self.edge_shown(Owner::Mini).or_else(|| w.rect()) {
                 self.mini_pos.set(Some((r.left, r.top)));
             }
             let main = self.main.borrow().clone();
@@ -865,12 +885,16 @@ impl Shared {
         } else {
             st.on_top
         };
-        let watched = Want::of(on_top, st.auto_mini);
+        let docked = [Owner::Main, Owner::Mini].map(|o| self.edge_docked(o));
+        let watched = Want::of(on_top, st.auto_mini, docked.contains(&true));
         self.watch.set(watched);
         if !watched.cover {
             self.cover.set(None);
         }
-        for (owner, want) in [(Owner::Main, st.on_top), (Owner::Mini, st.mini_on_top)] {
+        for (owner, want) in [
+            (Owner::Main, st.on_top || docked[0]),
+            (Owner::Mini, st.mini_on_top || docked[1]),
+        ] {
             let Some(w) = self.owner_win(owner) else {
                 continue;
             };
@@ -900,6 +924,7 @@ impl Shared {
                 .map(|w| (w, r.cover)),
         );
         self.sync_on_top();
+        self.edge_front(&r);
         let snap = self.snap();
         let mini = self.owner_id(Owner::Mini);
         if mini.is_some() {
@@ -928,6 +953,7 @@ impl Shared {
             // A modal dialog runs inside a command, or disables its owner.
             enabled: !self.busy.get() && !self.message_open() && front::is_enabled(main.id()),
             moving: front::is_moving(),
+            docked: self.edge_docked(Owner::Main),
         };
         let mut auto = self.auto.get();
         let go = auto.report(&r, state);
@@ -1029,6 +1055,7 @@ impl Screens {
         } else if opts.show {
             main.show(true);
         }
+        sh.edge_sync(true);
         sh.sync_on_top();
         Some(Screens { sh })
     }
@@ -1080,6 +1107,7 @@ impl Screens {
     /// Shows the visible window again (tray click, second instance).
     pub fn show(&self) {
         self.sh.close_popups(0, false);
+        self.sh.edge_show_me();
         let w = if self.sh.owner_id(Owner::Mini).is_some() {
             self.sh.mini.borrow().clone()
         } else {
@@ -1125,6 +1153,12 @@ impl Screens {
         }
     }
 
+    /// A file dialog of another process, which the window waited for, is
+    /// gone. (On Windows dialogs run inside a command.)
+    pub fn dialog_closed(&self) {
+        self.sh.edge_look();
+    }
+
     /// Whether the main or the mini window is on screen.
     pub fn is_visible(&self) -> bool {
         [self.sh.main.borrow().clone(), self.sh.mini.borrow().clone()]
@@ -1134,12 +1168,13 @@ impl Screens {
     }
 
     /// Whether the user can see the main or the mini window: shown and
-    /// not minimised.
+    /// not minimised, nor hidden at the screen edge.
     pub fn is_on_screen(&self) -> bool {
-        [self.sh.main.borrow().clone(), self.sh.mini.borrow().clone()]
-            .into_iter()
-            .flatten()
-            .any(|w| w.visible() && !w.is_minimized())
+        !self.sh.edge_hidden()
+            && [self.sh.main.borrow().clone(), self.sh.mini.borrow().clone()]
+                .into_iter()
+                .flatten()
+                .any(|w| w.visible() && !w.is_minimized())
     }
 
     /// Main window position (physical px) and size (width, height; DIPs),
@@ -1147,16 +1182,19 @@ impl Screens {
     pub fn placement(&self) -> Option<((i32, i32), (f32, f32))> {
         let main = self.sh.main.borrow().clone()?;
         let r = main.normal_rect()?;
+        // (Hidden at the screen edge: where it is shown.)
+        let at = self.sh.edge_shown(Owner::Main).unwrap_or(r);
         let s = main.scale();
         let dips = |px: i32| (px as f32 / s).round();
         Some((
-            (r.left, r.top),
+            (at.left, at.top),
             (dips(r.right - r.left), dips(r.bottom - r.top)),
         ))
     }
 
     /// Destroys every window of the screens.
     pub fn destroy(&self) {
+        self.sh.edge_forget();
         self.sh.watch.set(Want::default());
         self.sh.close_popups(0, false);
         for w in [

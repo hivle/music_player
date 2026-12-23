@@ -241,15 +241,19 @@ fn a_game_across_two_monitors_is_on_both() {
 
 #[test]
 fn what_is_watched_follows_the_settings() {
-    assert_eq!(Want::of(false, false), Want::default(), "costs nothing");
+    assert_eq!(
+        Want::of(false, false, false),
+        Want::default(),
+        "costs nothing"
+    );
     let cover_only = Want {
         front: false,
         cover: true,
     };
-    assert_eq!(Want::of(true, false), cover_only);
+    assert_eq!(Want::of(true, false, false), cover_only);
     // Also with the main window not pinned: the strip that comes by itself
     // must not come over a game.
-    assert!(Want::of(false, true).cover && Want::of(false, true).front);
+    assert!(Want::of(false, true, false).cover && Want::of(false, true, false).front);
 }
 
 // ---- mini mode when I click away ----
@@ -266,6 +270,7 @@ fn main_state() -> MainState {
         on_screen: true,
         enabled: true,
         moving: false,
+        docked: false,
     }
 }
 
@@ -328,6 +333,24 @@ fn minimised_hidden_and_mini_do_not_switch() {
     assert!(!a.report(&rep(Front::Shell), main_state()));
     assert!(!a.report(&rep(Front::Other), away));
     // Shown without the activation: not until it has been active.
+    assert!(!a.report(&rep(Front::Other), main_state()));
+}
+
+#[test]
+fn at_a_screen_edge_it_hides_instead() {
+    let docked = MainState {
+        docked: true,
+        ..main_state()
+    };
+    // Active at the edge, then dragged away from it (no new report of its
+    // activation): the next click away counts.
+    let mut a = AutoMini::default();
+    assert!(!a.report(&own(10), docked));
+    assert!(a.report(&rep(Front::Other), main_state()));
+    // Clicked away while at the edge: it only hides, and does not turn into
+    // the strip later while the user is elsewhere.
+    let mut a = armed();
+    assert!(!a.report(&rep(Front::Other), docked));
     assert!(!a.report(&rep(Front::Other), main_state()));
 }
 

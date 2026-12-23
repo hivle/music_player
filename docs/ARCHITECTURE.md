@@ -50,7 +50,8 @@ New with the Rust app (no C++ counterpart), all in `crates/winplayer`:
 |---|---|---|
 | `app::notices` | tray notifications (a track started while no window is on screen; the one-time "still playing" hint) and the update reminder's schedule and state | `app/tests_notices.rs` (Linux) |
 | `shell::tray` (notifications), `shell::wheel` | `Shell_NotifyIcon` `NIF_INFO` on the tray icon; a `WH_MOUSE_LL` hook that exists only while the pointer is over the icon and turns the wheel into volume steps | in `shell/wheel.rs`, `app/win.rs` (Wine) |
-| `shell::front` | which window is in front and whether it is full screen: pure decisions (`classify`, `must_yield`, `AutoMini`) and, on Windows, `Watch` (`SetWinEventHook`, out of context; hooked only while "Always on top" or "Mini mode when I click away" needs it; no polling). On X11 `Watch` hears of `_NET_ACTIVE_WINDOW` and `_NET_WM_STATE_FULLSCREEN` through `wp_ui::window::watch_front` (a thread asleep on the display connection); every full-screen window counts as borderless. `on_top_support` says which on-top options the window manager can carry out: the menu hides the others | `shell/front_tests.rs` (Linux) |
+| `shell::front` | which window is in front and whether it is full screen: pure decisions (`classify`, `must_yield`, `AutoMini`) and, on Windows, `Watch` (`SetWinEventHook`, out of context; hooked only while "Always on top", "Mini mode when I click away" or a window at the screen edge needs it; no polling). On X11 `Watch` hears of `_NET_ACTIVE_WINDOW` and `_NET_WM_STATE_FULLSCREEN` through `wp_ui::window::watch_front` (a thread asleep on the display connection); every full-screen window counts as borderless. `on_top_support` says which on-top options the window manager can carry out: the menu hides the others | `shell/front_tests.rs` (Linux) |
+| `shell::edge`, `ui::edge` | "Hide at the screen edge" (below): where a window may hide (`dock`) and when it goes and comes (`EdgeHide`: events and facts in, acts out), both pure; `ui::edge` asks the facts and carries the acts out | `shell/edge_tests.rs` (every platform); `wp-ui`'s window tests |
 | `app::unix` | the Linux host (`Sink`), the counterpart of `app::win`: wake-ups through `wp_ui::window::post`, timers on a thread that sleeps until one is due, D-Bus events, forwarded files, signals. File dialogs are asynchronous; questions go to the UI as a `Confirm` (`Sink::set_ui`) | `app/unix_tests.rs` (Linux); `examples/controller-smoke.rs` |
 | `app::host::Background` (`Host::background`), `ui::text::closing` | what "keep playing in the background" does with the window: hide to the tray, minimise, hide with the Dock (macOS), or nothing (closing exits). Asked whenever it matters, because a tray may come and go; nothing else looks for a tray. On X11 `wp_ui::window::can_minimize` asks the window manager. A window is told who closes it (`CloseBy`): its user may be asked back, a program (`taskkill`) not | `app/tests.rs`, `bridge.rs`, `app/unix_tests.rs` |
 | `ui::input` | the search box and the name prompt: the native EDIT on Windows, `wp_ui::textfield::TextField` elsewhere, with the same events | `wp-ui/src/textfield_tests.rs` |
@@ -107,6 +108,7 @@ hash of the library song's file), not by its place, so a click plays the song
 that was seen, and the view stays put while songs come and go, also during a
 scan. `cargo test --release -p winplayer long_queue -- --ignored
 --nocapture` measures it with 10 000 songs.
+
 ### Clean uninstall
 
 Options → "Uninstall WinPlayer…". There is no installer, so the app removes
@@ -142,6 +144,44 @@ autostart. The program itself goes to the Recycle Bin (`SHFileOperationW`,
 fixed disks only), to the Trash (`NSFileManager`), or to the freedesktop.org
 trash on the same disk; otherwise its folder is opened and the user deletes it.
 It stays if it is a development build or the user may not delete it.
+
+### Hiding at the screen edge
+
+The setting is `window.edge_hide`, off by default; without it nothing is
+hooked, asked or timed. With it the window on screen (main window or strip)
+calls `Ui::watch_place`, and its handler hears `PlaceEvent`s: the pointer
+came or left, the window was let go at another place, the monitors or the
+bars on them changed. `ui::edge` queues them and runs the machine from the
+event loop right after, so the first step of a reveal follows the first
+mouse event without a timer.
+
+- **At an edge** the window is on top whatever the pin says, through the same
+  `sync_on_top` that makes room for full-screen windows, so those rules hold
+  for it too. `Watch` runs only then.
+- **Where it goes.** On Windows and macOS the window moves off the screen but
+  for 4 DIPs. X11 window managers do not let a program do that (Openbox moves
+  the window back at once), so there it stays at its place and all but the
+  strip is cut off with the SHAPE extension; `Window::put` hides the
+  difference. After each slide the machine looks once or twice whether the
+  window really went. If not, it comes back, and the option is not tried or
+  offered again until the next start.
+- **The shown place is the truth**: `EdgeHide::shown` is what is saved, what
+  the strip and the main window hand to each other, and what a popup, a
+  change of monitors or switching the option off goes back to. Monitors may
+  change while the window is minimised or in the tray: a docked one is put
+  right then, any other is looked at when it is shown again and brought back
+  if nothing of its top can be reached.
+- **At the top of the screen** `Ui::set_flush_top` takes the resizing border
+  from the window's upper edge, so that a click or a drag from the outermost
+  pixel reaches the buttons or moves the window. The strip of a hidden window
+  is no border to pull at either.
+- **Hidden** counts as not on the screen: `Ui::set_concealed` stops the ticks
+  and the sound tap as minimising does, no timer runs, and
+  `Screens::is_on_screen` says no, so track notifications appear.
+- **Asked for** (activated, `Screens::show`) it stays until the pointer has
+  been on it and left, or another application comes to the front. An
+  activation that Windows or the window manager passes on because the window
+  before it closed is not asking.
 
 ## Porting rules
 
