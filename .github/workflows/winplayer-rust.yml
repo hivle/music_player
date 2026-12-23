@@ -136,6 +136,20 @@ jobs:
           key: rust-windows-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: rust-windows-${{ env.RUST }}-
 
+      # A release without the update check could never tell its users about the
+      # next one. (The secret itself is not shown.)
+      - name: Is there an address for the update check?
+        if: github.ref == 'refs/heads/main'
+        env:
+          WP_UPDATE_URL: ${{ secrets.WP_UPDATE_URL }}
+        run: |
+          echo "It has ${#WP_UPDATE_URL} characters."
+          case "$WP_UPDATE_URL" in
+            *[[:space:]]*) echo "::error::WP_UPDATE_URL has a space or a line break in it"; exit 1 ;;
+            https://*/winplayer-version.txt) ;;
+            *) echo "::error::The secret WP_UPDATE_URL is missing or not the version file's address"; exit 1 ;;
+          esac
+
       - name: Build WinPlayer.exe
         env:
           WP_UPDATE_URL: ${{ secrets.WP_UPDATE_URL }}
