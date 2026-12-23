@@ -14,7 +14,8 @@
 //! The items are made when the event loop runs, a moment after
 //! [`Status::new`]: one made before the app has finished launching may
 //! never appear. A new one goes to the left of those there are, so they are
-//! made from right to left, and all anew when the buttons come or go.
+//! made from right to left, and all anew when the buttons come or go. Where
+//! the user drags them (with Command) is kept.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -27,7 +28,7 @@ use objc2_app_kit::{
     NSSquareStatusItemLength, NSStatusBar, NSStatusBarButton, NSStatusItem,
     NSVariableStatusItemLength,
 };
-use objc2_foundation::{ns_string, NSData, NSSize, NSString};
+use objc2_foundation::{ns_string, NSData, NSSize, NSString, NSUserDefaults};
 
 use super::menu::{self, Target};
 use super::tr;
@@ -55,11 +56,26 @@ struct Items {
 
 impl Drop for Items {
     fn drop(&mut self) {
-        let bar = NSStatusBar::systemStatusBar();
-        bar.removeStatusItem(&self.note);
-        for i in &self.buttons {
-            bar.removeStatusItem(i);
-        }
+        remove(&self.note);
+        self.buttons.iter().for_each(|i| remove(i));
+    }
+}
+
+/// Takes `item` away, but keeps the place the user dragged it to: AppKit
+/// saves it under the item's name, but forgets it when the item is removed,
+/// also when the app quits. (The key is not documented. Where a system does
+/// not use it, this changes nothing.)
+fn remove(item: &NSStatusItem) {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = NSString::from_str(&format!(
+        "NSStatusItem Preferred Position {}",
+        item.autosaveName()
+    ));
+    let place = defaults.objectForKey(&key);
+    NSStatusBar::systemStatusBar().removeStatusItem(item);
+    if let Some(place) = place {
+        // SAFETY: a value that came from there.
+        unsafe { defaults.setObject_forKey(Some(&place), &key) };
     }
 }
 
@@ -115,9 +131,15 @@ impl Status {
     }
 
     pub(super) fn set_language(&self, zh: bool) {
-        if self.zh.replace(zh) != zh && self.items.borrow().is_some() {
-            self.create();
+        if self.zh.replace(zh) == zh {
+            return;
         }
+        if let Some(items) = self.items.borrow_mut().as_mut() {
+            let (menu, play) = self.menu();
+            items.note.setMenu(Some(&menu));
+            items.play = play;
+        }
+        self.show();
     }
 
     fn create(&self) {

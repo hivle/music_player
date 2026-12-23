@@ -124,7 +124,7 @@ impl Player {
             ),
             ("CanGoNext", Value::Bool(self.now.can_next)),
             ("CanGoPrevious", Value::Bool(self.now.can_prev)),
-            ("CanPlay", Value::Bool(loaded || self.now.can_next)),
+            ("CanPlay", Value::Bool(loaded || self.now.can_play)),
             ("CanPause", Value::Bool(loaded)),
             ("CanSeek", Value::Bool(self.can_seek())),
         ]
@@ -144,7 +144,8 @@ impl Player {
             && self.now.state == new.state
             && self.now.volume == new.volume
             && self.now.can_next == new.can_next
-            && self.now.can_prev == new.can_prev;
+            && self.now.can_prev == new.can_prev
+            && self.now.can_play == new.can_play;
         if rest_same {
             self.now.position = new.position;
             self.anchor = Instant::now();
@@ -443,6 +444,21 @@ mod tests {
         assert!(changed(&out).contains(&"Metadata".to_owned()));
         assert_eq!(prop(&p, "PlaybackStatus").as_str(), Some("Stopped"));
         assert_eq!(prop(&p, "Metadata"), Value::vardict(Vec::new()));
+    }
+
+    #[test]
+    fn play_is_offered_with_nothing_loaded_if_there_is_a_library() {
+        let mut p = Player::new();
+        assert_eq!(prop(&p, "CanPlay").as_bool(), Some(false));
+        let mut out = Out::default();
+        let scanned = NowPlaying {
+            can_play: true,
+            ..NowPlaying::default()
+        };
+        p.update(&scanned, &mut out);
+        assert_eq!(changed(&out), ["CanPlay"]);
+        assert_eq!(prop(&p, "CanPlay").as_bool(), Some(true));
+        assert_eq!(prop(&p, "CanPause").as_bool(), Some(false));
     }
 
     #[test]

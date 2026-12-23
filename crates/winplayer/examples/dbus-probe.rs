@@ -556,6 +556,12 @@ mod probe {
             &[Event::Command(Command::ShowWindow)],
             "Activate (left click) -> ShowWindow",
         );
+        let _ = mock.call(&sender, item, ITEM, "SecondaryActivate", xy());
+        expect_events(
+            ev,
+            &[Event::Command(Command::PlayPause)],
+            "SecondaryActivate (middle click) -> PlayPause",
+        );
         let _ = mock.call(&sender, item, ITEM, "ContextMenu", xy());
         expect_events(
             ev,
