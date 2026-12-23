@@ -43,7 +43,7 @@ Windows may show a "Windows protected your PC" warning because the file is not s
 
 ### Linux (preview)
 
-The same releases carry `WinPlayer-linux-x86_64.tar.gz`, for 64-bit Ubuntu 22.04 or newer and similar systems. Unpack it, then run `./winplayer`, or `./install.sh` to add it to your menu (no root needed; `./uninstall.sh` removes it). There is also an AppImage: make it executable and run it.
+The same releases carry `WinPlayer-linux-x86_64.tar.gz`, for 64-bit Ubuntu 22.04 or newer and similar systems. Unpack it, then run `./winplayer`, or `./install.sh` to add it to your menu (no root needed; `./uninstall.sh` removes it, `./uninstall.sh --data` with its settings and playlists). There is also an AppImage: make it executable and run it.
 
 It looks and works like the Windows version. `.wma`, `.opus` and `.ac3` files do not play there, and a plain GNOME desktop needs the AppIndicator extension for the tray icon (without it, closing the window can minimise it and keep playing). It has been tested on a virtual display, not yet on real desktops.
 
@@ -54,6 +54,12 @@ It looks and works like the Windows version. `.wma`, `.opus` and `.ac3` files do
 `WinPlayer-macos.zip`, for macOS 11 or newer on Apple silicon and Intel. Unpack it and drag WinPlayer into Applications. It is not signed with a paid Apple certificate, so macOS refuses to open it the first time: open **System Settings > Privacy & Security** and click **Open Anyway**.
 
 Closing the window can leave the music playing; the Dock icon or the note in the menu bar brings it back. `.wma`, `.opus` and `.ac3` files do not play. It has been started and tested on GitHub's Mac machines, not yet by a person on their own Mac.
+
+### Uninstall
+
+Settings ▾ → Options → **Uninstall WinPlayer…** deletes WinPlayer's settings, playlists, play history and library list, and the program too if you leave that box ticked (it goes to the Recycle Bin or Trash; what `install.sh` installed is removed). It shows the folder first and asks. Your music files are never touched, and neither are other files in that folder or playlists you exported elsewhere. Where WinPlayer cannot remove the program itself, it opens the folder so you can delete the file.
+
+By hand: delete the program and the folder `%APPDATA%\WinPlayer` (Windows), `~/.config/winplayer` (Linux; `./uninstall.sh --data` does both) or `~/Library/Application Support/WinPlayer` (macOS).
 
 ## Build from source
 

@@ -34,6 +34,8 @@ Good to know
   Documents or Downloads folder or on another disk.
 
 Settings, playlists and history are in
-~/Library/Application Support/WinPlayer. To remove WinPlayer, delete the app
-and that folder.
+~/Library/Application Support/WinPlayer. To remove WinPlayer, choose Options >
+"Uninstall WinPlayer..." in its settings menu: it deletes them, moves the app
+to the Trash and never touches your music. By hand: delete the app and that
+folder.
 .wma, .ac3 and .opus files are listed but cannot be played on a Mac.

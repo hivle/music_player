@@ -29,5 +29,12 @@ mod main_window;
 mod mini;
 mod popup;
 mod screens;
+mod uninstall;
 
 pub use screens::{Demo, Message, MessageKind, Screens, StartOptions, TrayAct};
+
+/// Held by the tests that measure text: only one thread at a time should be
+/// the first to ask DirectWrite for a font, which Wine does not always
+/// survive.
+#[cfg(test)]
+static FONTS: std::sync::Mutex<()> = std::sync::Mutex::new(());

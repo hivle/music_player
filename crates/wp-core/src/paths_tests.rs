@@ -834,3 +834,24 @@ fn long_paths_work() {
         &format!("{dir}{SEPARATOR}.{SEPARATOR}夜曲 (Live).mp3")
     ));
 }
+
+#[test]
+fn a_sealed_folder_takes_no_more_writes() {
+    let base = std::env::temp_dir().into_os_string().into_string().unwrap();
+    let root = join(&absolute(&base), &format!("wp_seal_{}", std::process::id()));
+    let dir = join(&root, "数据");
+    create_dirs(&dir).unwrap();
+    let file = join(&dir, "settings.ini");
+    write_file_atomic(&file, b"a").unwrap();
+    seal(&dir);
+    assert!(write_file_atomic(&file, b"b").is_err());
+    assert_eq!(read_file(&file, 10).unwrap(), b"a");
+    fs::remove_file(&file).unwrap();
+    fs::remove_dir(&dir).unwrap();
+    assert!(create_dirs(&dir).is_err() && create_dirs(&join(&dir, "covers")).is_err());
+    assert!(write_file_atomic(&file, b"b").is_err() && !exists(&dir));
+    // A neighbour with a longer name is another folder.
+    create_dirs(&join(&root, "数据2")).unwrap();
+    write_file_atomic(&join(&root, "数据2.ini"), b"b").unwrap();
+    fs::remove_dir_all(&root).unwrap();
+}

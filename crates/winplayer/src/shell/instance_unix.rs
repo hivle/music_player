@@ -51,9 +51,15 @@ const MAGIC: [u8; 4] = *b"WPL1";
 const ANSWER: u8 = b'K';
 const LOCK_NAME: &str = "winplayer.lock";
 const SOCKET_NAME: &str = "winplayer.sock";
+const CACHES_NAME: &str = "WinPlayer-instance";
 
 /// Until the sink serves it.
 static INSTANCE: Mutex<Option<Instance>> = Mutex::new(None);
+
+/// This process is the instance.
+static FIRST: AtomicBool = AtomicBool::new(false);
+/// See [`forget`].
+static FORGET: AtomicBool = AtomicBool::new(false);
 
 /// Call first thing at start-up. If WinPlayer already runs for this user:
 /// brings it to the front, hands it `args` ([`file_args`]; empty = just
@@ -67,11 +73,27 @@ pub fn forward_to_existing_instance(args: &[String]) -> bool {
     match Instance::acquire(&dir, args) {
         Launch::Forwarded => true,
         Launch::First(i) => {
+            FIRST.store(true, Ordering::SeqCst);
             *lock(&INSTANCE) = Some(i);
             false
         }
         Launch::Alone => false,
     }
+}
+
+/// Whether another process is the instance and this one runs beside it.
+pub(crate) fn another() -> bool {
+    if FIRST.load(Ordering::SeqCst) {
+        return false;
+    }
+    let lock = runtime_dir().and_then(|d| File::open(d.join(LOCK_NAME)).ok());
+    lock.is_some_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
+/// Uninstalling: the instance takes its lock file with it when it ends.
+/// (Not before: a launch meanwhile must still find us.)
+pub(crate) fn forget() {
+    FORGET.store(true, Ordering::SeqCst);
 }
 
 /// The instance [`forward_to_existing_instance`] made of this process
@@ -128,7 +150,7 @@ fn runtime_dir() -> Option<PathBuf> {
 /// `None` if a socket's path there would be longer than an address holds
 /// (104 bytes with the NUL).
 fn caches_dir(home: &Path) -> Option<PathBuf> {
-    let dir = home.join("Library/Caches/WinPlayer-instance");
+    let dir = home.join("Library/Caches").join(CACHES_NAME);
     if !home.is_absolute() || dir.join(SOCKET_NAME).as_os_str().len() >= 104 {
         return None;
     }
@@ -161,10 +183,26 @@ pub struct Instance {
 impl Drop for Instance {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.socket);
+        if FORGET.load(Ordering::SeqCst) {
+            self.remove_lock();
+        }
     }
 }
 
 impl Instance {
+    /// Deletes the lock file, and the directory if we made it for this.
+    fn remove_lock(&self) {
+        let _ = std::fs::remove_file(self.socket.with_file_name(LOCK_NAME));
+        let Some(dir) = self.socket.parent() else {
+            return;
+        };
+        // SAFETY: a plain call.
+        let made = format!("winplayer-{}", unsafe { libc::geteuid() });
+        if (dir.file_name()).is_some_and(|n| n == made.as_str() || n == CACHES_NAME) {
+            let _ = std::fs::remove_dir(dir); // (only an empty one goes)
+        }
+    }
+
     /// Becomes the instance of `dir` or hands `args` to the one there is.
     pub fn acquire(dir: &Path, args: &[String]) -> Launch {
         Instance::acquire_within(dir, args, CONNECT_TIMEOUT, REPLY_TIMEOUT)
@@ -638,5 +676,22 @@ mod tests {
         // A lock file that is a link is not followed.
         std::os::unix::fs::symlink("/dev/null", xdg.join(LOCK_NAME)).unwrap();
         assert!(matches!(Instance::acquire(&xdg, &[]), Launch::Alone));
+    }
+
+    #[test]
+    fn an_uninstalled_instance_takes_its_files_along() {
+        // SAFETY: a plain call.
+        let made = format!("winplayer-{}", unsafe { libc::geteuid() });
+        for (name, goes) in [(made.as_str(), true), ("someone else's", false)] {
+            let (_t, d) = dir(&format!("inst_forget_{goes}"));
+            let d = d.join(name);
+            DirBuilder::new().mode(0o700).create(&d).unwrap();
+            let i = first(&d);
+            assert!(d.join(LOCK_NAME).exists());
+            std::fs::remove_file(d.join(SOCKET_NAME)).unwrap();
+            i.remove_lock();
+            assert!(!d.join(LOCK_NAME).exists());
+            assert_eq!(d.exists(), !goes);
+        }
     }
 }

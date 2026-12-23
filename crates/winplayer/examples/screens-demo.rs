@@ -2,12 +2,14 @@
 // invented content of docs/design/mockup/data.js, nothing plays.
 //
 //     screens-demo [--screen playlist|albums|songs|history|lyrics|nolyrics|
-//                            menu|options|picker|upnext|empty|mini|ask]
+//                            menu|options|picker|upnext|empty|mini|ask|
+//                            uninstall]
 //                  [--pin] [--auto-mini]
 //                  [--theme light|dark|system] [--mode light|dark|system]
 //                  [--pos X,Y] [--width W] [--height H]
 //                  [--closing tray|minimise|dock|exit] [--no-sound]
 //                  [--no-bars] [--paused] [--live] [--zh] [--log FILE] [--update VERSION]
+//                  [--data DIR]
 //
 // --screen puts the window in the state the matching mockup screen shows
 // (selection, hover, open popup); --closing says what closing the window
@@ -15,7 +17,7 @@
 // mockup's step 52 (--no-bars switches them off); --live lets the fake
 // clock run, and the bars move; --update
 // shows the update banner for that version under the title bar (and the
-// Options toggle).
+// Options toggle); --data is the data folder the uninstall question names.
 // Commands the screens send are printed on stderr.
 //
 // (Plain comments, not doc comments: a development shim include!s this
@@ -32,6 +34,7 @@ mod demo {
     use winplayer::ui::fake::FakeModel;
     use winplayer::ui::model::*;
     use winplayer::ui::{text, Demo, Screens, StartOptions};
+    use winplayer::uninstall::{Plan, Report};
     use wp_ui::theme::Mode;
     use wp_ui::window;
 
@@ -73,6 +76,17 @@ mod demo {
         }
         fn spectrum_off(&self) -> bool {
             self.fake.spectrum_off()
+        }
+        fn uninstall_plan(&self) -> Plan {
+            let mut plan = self.fake.uninstall_plan();
+            if let Some(dir) = arg(&std::env::args().collect::<Vec<_>>(), "--data") {
+                plan.data = dir.into();
+            }
+            plan
+        }
+        fn uninstall(&mut self, program: bool) -> Report {
+            eprintln!("uninstall: program {program}");
+            self.fake.uninstall(program)
         }
         fn command(&mut self, cmd: Command) {
             text::debug_log(&format!("command: {cmd:?}"));
@@ -159,6 +173,7 @@ mod demo {
             "menu" => screens.demo(Demo::SettingsMenu),
             "options" => screens.demo(Demo::OptionsMenu),
             "picker" => screens.demo(Demo::Picker),
+            "uninstall" => screens.demo(Demo::Uninstall),
             "ask" => screens.demo(Demo::AskClose),
             "upnext" => screens.demo(Demo::UpNext),
             "songs" => screens.demo(Demo::ContextMenu(31)),

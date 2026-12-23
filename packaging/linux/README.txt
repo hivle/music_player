@@ -4,7 +4,9 @@ WinPlayer for Linux
 A small music player with lyrics. 64-bit PC (x86_64).
 
 Install:    ./install.sh      (only for you, into ~/.local; no root needed)
-Remove:     ./uninstall.sh    (your settings and playlists stay)
+Remove:     ./uninstall.sh    (your settings and playlists stay;
+                               ./uninstall.sh --data removes them too)
+            or, in the app, Options > "Uninstall WinPlayer..."
 Or run ./winplayer from this folder without installing it.
 
 To update, unpack the new version, run its install.sh and restart WinPlayer.

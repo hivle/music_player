@@ -455,6 +455,8 @@ pub struct App {
     index_saved_version: u64,
     events: Vec<AppEvent>,
     quitting: bool,
+    /// Uninstalled: [`App::quit`] has only the event left to send.
+    retired: bool,
 }
 
 impl std::fmt::Debug for App {
@@ -612,6 +614,7 @@ impl App {
             index_saved_version,
             events: Vec::new(),
             quitting: false,
+            retired: false,
         }
     }
 
@@ -646,6 +649,9 @@ impl App {
     /// emits [`AppEvent::Quit`] (the UI destroys its windows and ends the
     /// message loop). Idempotent.
     pub fn quit(&mut self) {
+        if std::mem::take(&mut self.retired) {
+            self.emit(AppEvent::Quit);
+        }
         if self.quitting {
             return;
         }
@@ -658,6 +664,28 @@ impl App {
         // engine may take seconds when the sound server hangs, and the
         // system may not give us that long.
         self.save_rest();
+        self.end_work();
+        self.emit(AppEvent::Quit);
+    }
+
+    /// Uninstalling: as [`quit`](Self::quit), but nothing is saved, now or
+    /// later (the data folder is [sealed](paths::seal)), and the windows
+    /// stay until [`quit`](Self::quit) is called, so the user can be told
+    /// how it went. The App does nothing any more.
+    pub fn retire(&mut self) {
+        if self.quitting {
+            return;
+        }
+        paths::seal(&self.data_dir);
+        if let Some(e) = &self.engine {
+            e.stop();
+        }
+        self.end_work();
+        self.retired = true;
+    }
+
+    /// Ends the engine, the workers and the timers.
+    fn end_work(&mut self) {
         if let Some(e) = &self.engine {
             e.shutdown();
         }
@@ -672,10 +700,9 @@ impl App {
         self.cancel_track_notice();
         self.schedule_update_check(); // quitting: stops the timer
         self.host.now_playing(None, PlayState::Stopped);
-        self.emit(AppEvent::Quit);
     }
 
-    /// True once [`quit`](Self::quit) ran.
+    /// True once [`quit`](Self::quit) or [`retire`](Self::retire) ran.
     pub fn is_quitting(&self) -> bool {
         self.quitting
     }
@@ -841,6 +868,9 @@ impl App {
 
     /// Menus, hotkeys, the tray, SMTC and media keys.
     pub fn command(&mut self, c: Command) {
+        if self.retired && c != Command::Exit {
+            return;
+        }
         match c {
             Command::PlayPause => self.play_pause(),
             Command::Play => {
@@ -1402,6 +1432,9 @@ impl App {
 
     /// What the close button does.
     pub fn close_action(&self) -> CloseAction {
+        if self.retired {
+            return CloseAction::Quit;
+        }
         match self.host.background() {
             Some(to) if self.close_to_tray() => CloseAction::Keep(to),
             Some(_) if !self.close_chosen() => CloseAction::Ask,
@@ -1960,6 +1993,9 @@ impl App {
     /// dialog: expanded (folders, playlists, CUE sheets) and played as a
     /// Files queue.
     pub fn open_paths<S: AsRef<str>>(&mut self, paths_in: &[S]) {
+        if self.retired {
+            return;
+        }
         if paths_in.is_empty() {
             return;
         }

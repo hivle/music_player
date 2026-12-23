@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use super::model::*;
 use super::text::tr;
+use crate::uninstall;
 use wp_core::lrc::{LyricLine, Lyrics};
 
 /// Cover motif of the mockup's generated art.
@@ -934,6 +935,27 @@ impl ViewModel for FakeModel {
     fn spectrum_off(&self) -> bool {
         self.watched.set(false);
         true
+    }
+
+    /// Of an invented program in an invented place.
+    fn uninstall_plan(&self) -> uninstall::Plan {
+        let (data, program) = if cfg!(windows) {
+            (
+                r"C:\Users\someone\AppData\Roaming\WinPlayer",
+                r"C:\Users\someone\Downloads\WinPlayer.exe",
+            )
+        } else {
+            ("/home/someone/.config/winplayer", "/home/someone/WinPlayer")
+        };
+        uninstall::Plan {
+            data: data.into(),
+            program: uninstall::Program::Trash(program.into()),
+            ..uninstall::Plan::default()
+        }
+    }
+
+    fn uninstall(&mut self, _program: bool) -> uninstall::Report {
+        uninstall::Report::busy()
     }
 
     fn command(&mut self, cmd: Command) {

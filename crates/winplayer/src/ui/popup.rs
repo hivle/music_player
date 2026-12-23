@@ -2,7 +2,8 @@
 //! the design's skin): the settings menu, the playlist picker drop-down,
 //! the Up next popup, list context menus, their submenus and the small
 //! name prompt (New playlist / Rename), and the question the first close
-//! asks ("Keep playing in the tray, or exit?"). Where there
+//! asks ("Keep playing in the tray, or exit?") and the one before
+//! uninstalling (drawn by `uninstall.rs`). Where there
 //! are no native message boxes and tray menus (Linux) also those: a
 //! question or message ([`Message`]) and the tray icon's menu.
 //!
@@ -31,7 +32,9 @@ use super::input::{self, Input, InputEvent, InputKind, InputOwner};
 use super::model::*;
 use super::screens::{Do, Message, MessageKind, Owner, Shared, Snap, TrayAct};
 use super::text::{self, tr};
+use super::uninstall::{Answer, UninstallBody};
 use crate::shell::front;
+use crate::uninstall::Plan;
 
 /// Which popup (for the openers' pressed looks and toggling).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +102,8 @@ pub(super) enum PopupReq {
     Message(Message),
     /// The tray icon's menu.
     Tray,
+    /// "Uninstall WinPlayer?"
+    Uninstall(Rc<Plan>),
 }
 
 impl PopupReq {
@@ -114,7 +119,10 @@ impl PopupReq {
             PopupReq::AddTo(_) | PopupReq::Folders | PopupReq::Options | PopupReq::SortBy(_) => {
                 Kind::Sub
             }
-            PopupReq::Prompt(_) | PopupReq::AskClose | PopupReq::Message(_) => Kind::Prompt,
+            PopupReq::Prompt(_)
+            | PopupReq::AskClose
+            | PopupReq::Message(_)
+            | PopupReq::Uninstall(_) => Kind::Prompt,
         }
     }
 
@@ -218,6 +226,8 @@ pub(super) enum Act {
     Prompt(PromptFor),
     /// An entry of the tray icon's menu.
     Tray(TrayAct),
+    /// Asks whether to uninstall.
+    Uninstall,
 }
 
 /// The gutter mark of an entry.
@@ -472,6 +482,8 @@ pub(super) enum Body {
     Ask(AskBody),
     /// A question or message of the host.
     Message(MessageBody),
+    /// "Uninstall WinPlayer?"
+    Uninstall(UninstallBody),
 }
 
 const UQ_ROWS: usize = 5;
@@ -488,6 +500,7 @@ impl Body {
             }
             Body::Ask(_) => (AskBody::W, AskBody::H),
             Body::Message(m) => (MessageBody::W, m.height()),
+            Body::Uninstall(u) => u.size(),
             Body::Prompt(_) => (250.0, 2.0 * PAD + 22.0 + 8.0 + 22.0 + 8.0 + 24.0 + 8.0),
         }
     }
@@ -857,6 +870,11 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     entry("中文", Act::Cmd(Command::SetLanguage(Language::Chinese))),
                     |e| e.mark = lang(Language::Chinese),
                 ),
+                Item::Sep,
+                entry(
+                    tr("Uninstall WinPlayer…", "卸载 WinPlayer…"),
+                    Act::Uninstall,
+                ),
             ]);
             menu(items, 284.0, true)
         }
@@ -891,6 +909,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
             keys: false,
         }),
         PopupReq::Message(m) => Body::Message(MessageBody::new(m)),
+        PopupReq::Uninstall(p) => Body::Uninstall(UninstallBody::new(p)),
         // The entries of the menu the desktop shows (`shell::linux::tray`).
         PopupReq::Tray => {
             let playing = s.player.state == PlayState::Playing;
@@ -1009,12 +1028,17 @@ impl PopupWin {
         match &self.body {
             Body::Menu { items, .. } => items.len(),
             Body::UpNext(u) => u.data.rows.len().min(UQ_ROWS),
-            Body::Prompt(_) | Body::Ask(_) | Body::Message(_) => 0,
+            Body::Prompt(_) | Body::Ask(_) | Body::Message(_) | Body::Uninstall(_) => 0,
         }
     }
 
     /// The prompt window was activated: its EDIT takes the focus.
     pub fn activated(&mut self, ui: &mut Ui) {
+        if let Body::Uninstall(u) = &self.body {
+            for tip in u.tips() {
+                ui.add(tip);
+            }
+        }
         let Body::Prompt(p) = &self.body else { return };
         let (w, _) = self.body.size();
         let r = Rect::new(
@@ -1092,7 +1116,7 @@ impl PopupWin {
                 let i = ((y - top) / 24.0) as usize;
                 (i < u.data.rows.len().min(UQ_ROWS)).then_some(i)
             }
-            Body::Prompt(_) | Body::Ask(_) | Body::Message(_) => None,
+            Body::Prompt(_) | Body::Ask(_) | Body::Message(_) | Body::Uninstall(_) => None,
         }
     }
 
@@ -1178,13 +1202,17 @@ impl PopupWin {
                         self.sh.send(Do::Close(0));
                         self.sh.send(Do::Tray(t));
                     }
+                    Act::Uninstall => {
+                        self.sh.send(Do::Close(0));
+                        self.sh.send(Do::AskUninstall);
+                    }
                 }
             }
             Body::UpNext(_) => {
                 self.sh.send(Do::Close(0));
                 self.sh.cmd(Command::UpNextPlay(i));
             }
-            Body::Prompt(_) | Body::Ask(_) | Body::Message(_) => {}
+            Body::Prompt(_) | Body::Ask(_) | Body::Message(_) | Body::Uninstall(_) => {}
         }
     }
 
@@ -1278,6 +1306,22 @@ impl PopupWin {
             _ => return false,
         }
         ui.invalidate();
+        true
+    }
+
+    /// What a click or key in the uninstall question meant. True if used.
+    fn uninstall_answer(&mut self, ui: &mut Ui, a: Answer) -> bool {
+        match a {
+            Answer::Unused => return false,
+            Answer::Stay => ui.invalidate(),
+            Answer::Cancel => self.ask_cancel(),
+            Answer::Uninstall { program } => {
+                if !self.done {
+                    self.done = true;
+                    self.sh.send(Do::Uninstall(program));
+                }
+            }
+        }
         true
     }
 
@@ -1806,6 +1850,7 @@ impl Handler for PopupWin {
                 self.paint_up_next(p, &u, w, h, ui.scale());
             }
             Body::Ask(a) => paint_ask(p, a, self.ask_hover, self.ask_down),
+            Body::Uninstall(u) => u.paint(p),
             Body::Message(m) => paint_message(p, m, self.btn_hover, self.press.map(|d| d.0)),
             Body::Prompt(pb) => {
                 let pb = pb.clone();
@@ -1847,6 +1892,23 @@ impl Handler for PopupWin {
                 }
             }
             return false;
+        }
+        if let Body::Uninstall(u) = &mut self.body {
+            let mut answer = Answer::Unused;
+            match m {
+                MouseEvent::Move(x, y) if u.at(x, y) != u.hover => u.hover = u.at(x, y),
+                MouseEvent::Move(..) => return false,
+                MouseEvent::Down(x, y) | MouseEvent::Double(x, y) => u.down = u.at(x, y),
+                MouseEvent::Up(x, y) => {
+                    if let Some(part) = u.down.take().filter(|&d| u.at(x, y) == Some(d)) {
+                        answer = u.press(part);
+                    }
+                }
+                MouseEvent::Leave => u.hover = None,
+            }
+            ui.invalidate();
+            self.uninstall_answer(ui, answer);
+            return matches!(m, MouseEvent::Down(..) | MouseEvent::Double(..));
         }
         if let Body::Message(b) = &self.body {
             match m {
@@ -2073,6 +2135,10 @@ impl Handler for PopupWin {
         if matches!(self.body, Body::Ask(_)) {
             return self.ask_key(ui, k);
         }
+        if let Body::Uninstall(u) = &mut self.body {
+            let answer = u.key(k);
+            return self.uninstall_answer(ui, answer);
+        }
         if matches!(self.body, Body::Prompt(_)) {
             if k.vk == VK_RETURN || k.vk == VK_ESCAPE {
                 self.commit(ui, k.vk == VK_RETURN);
@@ -2093,7 +2159,7 @@ impl Handler for PopupWin {
     fn close(&mut self, ui: &mut Ui, _by: CloseBy) -> bool {
         match &self.body {
             Body::Message(_) => self.answer(false),
-            Body::Ask(_) => self.ask_cancel(),
+            Body::Ask(_) | Body::Uninstall(_) => self.ask_cancel(),
             Body::Prompt(_) => self.commit(ui, false),
             Body::Menu { .. } | Body::UpNext(_) => self.sh.send(Do::Close(0)),
         }
@@ -2114,6 +2180,7 @@ mod tests {
 
     #[test]
     fn the_buttons_and_the_size_of_messages() {
+        let _fonts = super::super::FONTS.lock();
         let m = message(MessageKind::Question, "Delete it?");
         assert_eq!(m.labels().len(), 2);
         assert_eq!(m.focus, 1);
@@ -2124,9 +2191,7 @@ mod tests {
         assert_eq!(m.at(no.cx(), no.cy()), Some(1));
         assert_eq!(m.at(2.0, 2.0), None);
 
-        // A message has one, and grows with its text. (Not a test of its
-        // own: only one thread at a time should be the first to ask
-        // DirectWrite for a font, which Wine does not always survive.)
+        // A message has one, and grows with its text.
         let one = message(MessageKind::Info, "Short.");
         assert_eq!(one.labels().len(), 1);
         assert!(!one.is_yes(0));
@@ -2134,6 +2199,21 @@ mod tests {
         assert_eq!(two.height(), one.height() + 18.0);
         let long = message(MessageKind::Info, &"many words in one line ".repeat(12));
         assert!(long.height() > two.height());
+    }
+
+    #[test]
+    fn uninstalling_is_the_last_option_and_only_asks() {
+        let s = Snap::read(&super::super::fake::FakeModel::new());
+        let Body::Menu { items, .. } = build(&PopupReq::Options, &s) else {
+            panic!("not a menu");
+        };
+        let [.., Item::Sep, Item::Entry(e)] = items.as_slice() else {
+            panic!("not set apart");
+        };
+        assert_eq!(e.act, Act::Uninstall);
+        assert!(e.enabled && e.text.ends_with('…'));
+        let ask = PopupReq::Uninstall(Rc::default());
+        assert_eq!(ask.kind(), Kind::Prompt);
     }
 
     #[test]
