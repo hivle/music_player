@@ -10,10 +10,10 @@ use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE, LPARAM, WPARAM,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowExW, SendMessageTimeoutW, ASFW_ANY, HWND_MESSAGE,
-    SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_COPYDATA,
+    AllowSetForegroundWindow, FindWindowExW, GetWindowThreadProcessId, SendMessageTimeoutW,
+    ASFW_ANY, HWND_MESSAGE, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_COPYDATA,
 };
 
 /// The instance window's class.
@@ -110,6 +110,30 @@ pub fn forward_to_existing_instance(args: &[String]) -> bool {
     }
     // Stale or hung instance: run normally (keep the mutex reference).
     keep(m);
+    false
+}
+
+/// Whether another process has an instance window: one that runs beside
+/// this one because one of them hung when the other started.
+pub fn another() -> bool {
+    let mut after = None;
+    // (Bounded: windows may come and go meanwhile.)
+    for _ in 0..100 {
+        // SAFETY: plain calls; the id is written to a live local.
+        let other = unsafe {
+            let found = FindWindowExW(Some(HWND_MESSAGE), after, CLASS, PCWSTR::null());
+            let Some(h) = found.ok().filter(|h| !h.is_invalid()) else {
+                return false;
+            };
+            after = Some(h);
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            pid != 0 && pid != GetCurrentProcessId()
+        };
+        if other {
+            return true;
+        }
+    }
     false
 }
 

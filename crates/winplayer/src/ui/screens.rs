@@ -48,7 +48,7 @@ pub(super) struct Snap {
 }
 
 impl Snap {
-    fn read(m: &dyn ViewModel) -> Snap {
+    pub(super) fn read(m: &dyn ViewModel) -> Snap {
         Snap {
             view: m.view(),
             player: m.player(),
@@ -89,6 +89,10 @@ pub(super) enum Do {
     Answer(bool),
     /// Show the next message, if none is on screen.
     NextMessage,
+    /// The menu's "Uninstall WinPlayer…": asks.
+    AskUninstall,
+    /// The user confirmed (and wants the program gone too).
+    Uninstall(bool),
     /// The tray icon's menu was used.
     Tray(TrayAct),
 }
@@ -377,12 +381,7 @@ impl Shared {
         }
         let next = self.messages.borrow().front().map(|(m, _)| m.clone());
         let Some(m) = next else { return };
-        let owner = if self.owner_id(Owner::Mini).is_some() {
-            Owner::Mini
-        } else {
-            Owner::Main
-        };
-        self.open(PopupReq::Message(m), Anchor::message(owner), 0);
+        self.open(PopupReq::Message(m), Anchor::message(self.top_owner()), 0);
         if !self.message_open() {
             // No window to show it over: "no".
             let dropped = self.messages.borrow_mut().pop_front();
@@ -515,6 +514,11 @@ impl Shared {
                     self.next_message();
                 }
                 Do::NextMessage => self.next_message(),
+                Do::AskUninstall => self.ask_uninstall(),
+                Do::Uninstall(program) => {
+                    self.uninstall(program);
+                    model_changed = true;
+                }
                 Do::Tray(act) => {
                     let f = self.tray.borrow_mut().take();
                     if let Some(f) = f {
@@ -586,6 +590,47 @@ impl Shared {
             Anchor::ask_close(owner, width - margin),
             0,
         );
+    }
+
+    /// The window the user sees.
+    fn top_owner(&self) -> Owner {
+        if self.owner_id(Owner::Mini).is_some() {
+            Owner::Mini
+        } else {
+            Owner::Main
+        }
+    }
+
+    fn ask_uninstall(self: &Rc<Self>) {
+        let plan = self.model.try_borrow().ok().map(|m| m.uninstall_plan());
+        if let Some(p) = plan {
+            let anchor = Anchor::message(self.top_owner());
+            self.open(PopupReq::Uninstall(Rc::new(p)), anchor, 0);
+        }
+    }
+
+    fn uninstall(self: &Rc<Self>, program: bool) {
+        self.close_popups(0, false);
+        let Ok(mut m) = self.model.try_borrow_mut() else {
+            return;
+        };
+        let report = m.uninstall(program);
+        drop(m);
+        let Some(text) = super::uninstall::report_text(&report) else {
+            return; // the app exits
+        };
+        let kind = MessageKind::Warning;
+        // Answered or not (the message may be closed in other ways): that
+        // was all.
+        let me = self.me.clone();
+        let end = move |_| {
+            if let Some(sh) = me.upgrade().filter(|_| !report.busy) {
+                sh.cmd(Command::Exit);
+            }
+        };
+        let m = (Message { kind, text }, Box::new(end) as Answer);
+        self.messages.borrow_mut().push_back(m);
+        self.next_message();
     }
 
     fn reread(self: &Rc<Self>) {
@@ -939,6 +984,8 @@ pub enum Demo {
     OptionsMenu,
     /// The question of the first click on ×.
     AskClose,
+    /// The question of "Uninstall WinPlayer…".
+    Uninstall,
 }
 
 /// The screens: main window, mini mode and popups.
@@ -1149,6 +1196,7 @@ impl Screens {
                 DEMO_SUB.with(|d| d.set(true));
             }
             Demo::AskClose => sh.send(Do::CloseButton),
+            Demo::Uninstall => sh.send(Do::AskUninstall),
             Demo::Picker => {
                 let top = main.with::<MainWin, _>(|h, _| h.top()).unwrap_or(0.0);
                 sh.send(Do::Open(PopupReq::Picker, Anchor::picker(top), 0));

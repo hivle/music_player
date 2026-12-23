@@ -21,6 +21,8 @@ use std::rc::Rc;
 
 pub use wp_core::lrc::Lyrics;
 
+use crate::uninstall;
+
 /// Play / pause state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PlayState {
@@ -654,4 +656,11 @@ pub trait ViewModel: SongSource {
     fn spectrum_off(&self) -> bool;
     /// Does what the user asked.
     fn command(&mut self, cmd: Command);
+    /// What uninstalling would do now (changes nothing).
+    fn uninstall_plan(&self) -> uninstall::Plan;
+    /// Uninstalls; `program`: the program too. The app does nothing any more
+    /// after that and exits, by itself if there is nothing to tell, else at
+    /// the next [`Command::Exit`]; unless the report says "busy", then
+    /// nothing has happened.
+    fn uninstall(&mut self, program: bool) -> uninstall::Report;
 }

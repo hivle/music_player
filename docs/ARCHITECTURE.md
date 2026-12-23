@@ -61,6 +61,7 @@ New with the Rust app (no C++ counterpart), all in `crates/winplayer`:
 | `wp_audio::tap`, `wp_audio::spectrum` | the jumping bars, sound side: a copy of what is being heard, and the FFT that turns it into levels and caps (`AudioEngine::set_visual`, `update_spectrum`) | `tap_tests.rs`, `spectrum_tests.rs` |
 | `wp_ui::bars`, `ui::bars` | the jumping bars, on screen: the blocks on whole device pixels, used by the LCD and the mini strip; and what moves them (below) | in `bars.rs`, `widgets_tests.rs` |
 | `update` | the update reminder's portable part (version file, numeric version compare, once-a-day rule, `Fetcher` trait) and the WinHTTP download (Windows). Inert unless `WP_UPDATE_URL` is set at build time | in `update.rs` (Linux) |
+| `uninstall`, `ui::uninstall` | the clean uninstall: the plan, its execution, what the systems differ in; the question and the report (below) | `uninstall/tests.rs`, in `ui/uninstall.rs`, `bridge.rs` |
 
 The app makes no network request except that optional update check, and
 names no host anywhere in its source.
@@ -106,6 +107,41 @@ hash of the library song's file), not by its place, so a click plays the song
 that was seen, and the view stays put while songs come and go, also during a
 scan. `cargo test --release -p winplayer long_queue -- --ignored
 --nocapture` measures it with 10 000 songs.
+### Clean uninstall
+
+Options → "Uninstall WinPlayer…". There is no installer, so the app removes
+itself; the module docs of `uninstall` have the rules. In short:
+
+1. `Plan::new` lists what goes and what stays, by name, and changes nothing.
+   `ui::uninstall` shows it.
+2. After the user confirms, `App::retire` seals the data folder
+   (`paths::seal`: `write_file_atomic` and `create_dirs` fail in it from then
+   on, whoever calls them), stops the engine, the scan, the workers and the
+   timers, and leaves the windows. The plan is made again and `perform`
+   deletes what it lists: files, then the program, then folders that are empty.
+3. With nothing to tell the app quits; else a message says what is left and
+   its OK quits.
+
+A list is WinPlayer's if it is called by a number WinPlayer gives (up to 999,
+or any the settings have a name for). The app also shows other lists it finds
+in `playlists`; those are the user's files and stay. Right before each deletion
+`perform` checks that the folder is still the one the plan looked in (its real
+path, on Unix also device and inode), so a link put in its place is not
+followed. For its first 0.9 s the question takes no click on "Uninstall": the
+second click of a double click in the menu could land there.
+
+**A new file in the data folder has to be added to `OWN_FILES` (or
+`is_own_file`) and to `packaging/linux/uninstall.sh`**, or it stays behind.
+
+What is removed besides the data folder: on Linux the instance's lock file and
+socket, and, if the program runs from where `install.sh` put it, the files
+`uninstall.sh` lists; on macOS the preferences and the saved window state that
+AppKit keeps for the app, and the instance's folder in `Library/Caches`. The
+app registers nothing else: no registry keys, no file associations, no
+autostart. The program itself goes to the Recycle Bin (`SHFileOperationW`,
+fixed disks only), to the Trash (`NSFileManager`), or to the freedesktop.org
+trash on the same disk; otherwise its folder is opened and the user deletes it.
+It stays if it is a development build or the user may not delete it.
 
 ## Porting rules
 

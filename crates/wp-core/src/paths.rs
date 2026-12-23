@@ -26,12 +26,14 @@
 //! [`read_file`] (with a size cap), [`write_file_atomic`] (temporary file,
 //! then rename over the target), [`file_stat`], [`create_dirs`],
 //! [`list_files`], [`exists`] / [`is_file`] / [`is_dir`], and the two
-//! locations [`app_data_dir`] and [`exe_dir`].
+//! locations [`app_data_dir`] and [`exe_dir`]. [`seal`] ends all writing in
+//! a directory (uninstalling).
 
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::RwLock;
 use std::time::UNIX_EPOCH;
 
 #[cfg(test)]
@@ -652,6 +654,42 @@ pub fn read_file(path: &str, max_bytes: u64) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
+/// Directories nothing may be written to any more.
+static SEALED: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// From now on [`write_file_atomic`] and [`create_dirs`] fail for `dir` and
+/// everything in it, for the rest of the process: its files were deleted for
+/// good, and nothing that still wants to save on the way out may bring them
+/// back.
+pub fn seal(dir: &str) {
+    let dir = absolute(dir);
+    let mut sealed = SEALED.write().unwrap_or_else(|e| e.into_inner());
+    if !sealed.contains(&dir) {
+        sealed.push(dir);
+    }
+}
+
+fn check_seal(path: &str) -> io::Result<()> {
+    let sealed = SEALED.read().unwrap_or_else(|e| e.into_inner());
+    if sealed.is_empty() {
+        return Ok(());
+    }
+    let path = absolute(path);
+    let inside = sealed.iter().any(|dir| {
+        same_path(dir, &path)
+            || path
+                .strip_prefix(dir.as_str())
+                .is_some_and(|rest| rest.starts_with(['/', '\\']))
+    });
+    if inside {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the folder was uninstalled",
+        ));
+    }
+    Ok(())
+}
+
 /// Writes `data` to `<path>.tmp`, flushes it to disk, then renames it over
 /// `path`, so readers see either the old or the new content, never a mix.
 /// On failure the temporary file is removed and `path` is left untouched.
@@ -659,6 +697,7 @@ pub fn write_file_atomic(path: &str, data: &[u8]) -> io::Result<()> {
     if path.is_empty() {
         return Err(empty_path());
     }
+    check_seal(path)?;
     let tmp = format!("{path}.tmp");
     let result = write_and_rename(Path::new(&tmp), Path::new(path), data);
     if result.is_err() {
@@ -731,6 +770,7 @@ pub fn create_dirs(dir: &str) -> io::Result<()> {
     if dir.is_empty() {
         return Err(empty_path());
     }
+    check_seal(dir)?;
     let result = fs::create_dir_all(dir);
     // Check the outcome rather than trusting the error alone.
     if Path::new(dir).is_dir() {

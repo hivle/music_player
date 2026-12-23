@@ -17,6 +17,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use wp_audio::spectrum::Spectrum;
@@ -36,6 +37,7 @@ use crate::ui::model::{
     SortKey, Summary, Tab, Target, UpNext, UpNextRow, UpdateInfo, ViewModel, ViewState,
 };
 use crate::ui::text::{title_starts, tr};
+use crate::uninstall::{self, Places};
 
 /// The dialogs the screens ask for (they belong to the platform: modal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +70,8 @@ pub trait Shell {
     fn to_background(&self, how: Background);
     /// Opens an `https://` page in the default browser.
     fn open_url(&self, url: &str);
+    /// What uninstalling needs from the system.
+    fn system(&self) -> Box<dyn uninstall::System>;
 }
 
 /// What a row of the list on screen stands for.
@@ -396,6 +400,20 @@ impl Bridge {
 
     fn call(&self, mut f: impl FnMut(&mut App)) {
         self.shell.app(&mut f);
+    }
+
+    fn uninstall_plan_on(&self, system: &dyn uninstall::System) -> uninstall::Plan {
+        let (mut users, extra) = system.places();
+        let places = self.read(|a| {
+            users.extend(a.folders().iter().map(PathBuf::from));
+            Places {
+                data: a.data_dir().into(),
+                playlists: a.named_playlists(),
+                users: std::mem::take(&mut users),
+                extra: extra.clone(),
+            }
+        });
+        uninstall::Plan::new(&places, system.program())
     }
 
     /// The cover id of an image path (0 for none).
@@ -1211,6 +1229,12 @@ impl ViewModel for Bridge {
     }
 
     fn command(&mut self, cmd: Command) {
+        // Uninstalled: only the way out is left.
+        if self.read_opt(App::is_quitting) == Some(true)
+            && !matches!(cmd, Command::Close | Command::Exit)
+        {
+            return;
+        }
         match cmd {
             // ---- transport ----
             Command::PlayPause => self.call(App::play_pause),
@@ -1421,6 +1445,36 @@ impl ViewModel for Bridge {
             Command::Exit => self.call(App::quit),
         }
     }
+
+    fn uninstall_plan(&self) -> uninstall::Plan {
+        self.uninstall_plan_on(&*self.shell.system())
+    }
+
+    fn uninstall(&mut self, program: bool) -> uninstall::Report {
+        let system = self.shell.system();
+        if system.another_instance() {
+            return uninstall::Report::busy();
+        }
+        // The data stays then, so it stays as it is now.
+        if self.uninstall_plan_on(&*system).refused {
+            self.call(App::save_state);
+        }
+        self.call(App::retire);
+        if !self.read_opt(App::is_quitting).unwrap_or(false) {
+            return uninstall::Report::busy();
+        }
+        // (No borrow of the App from here on: the shell may handle messages
+        // while it moves the program.)
+        let plan = self.uninstall_plan_on(&*system);
+        let report = uninstall::perform(&plan, program, &*system);
+        if let Some(p) = report.by_hand.as_deref().and_then(|p| p.to_str()) {
+            self.shell.show_in_folder(p);
+        }
+        if report.is_clean() {
+            self.call(App::quit);
+        }
+        report
+    }
 }
 
 #[cfg(test)]
@@ -1466,6 +1520,9 @@ mod tests {
         }
         fn open_url(&self, url: &str) {
             self.urls.borrow_mut().push(url.to_owned());
+        }
+        fn system(&self) -> Box<dyn uninstall::System> {
+            Box::new(uninstall::tests::current())
         }
     }
 
@@ -3725,5 +3782,173 @@ mod tests {
                 assert_eq!(b.song_starting("zzz", 0), None);
             });
         }
+    }
+
+    /// Uninstalling with a song playing, edits not saved yet and the
+    /// settings changed: all of it goes, and nothing comes back, whatever
+    /// asks the App to save afterwards.
+    #[test]
+    fn uninstalling_removes_the_data_for_good() {
+        use crate::uninstall::tests::{set_current, tree, Fake};
+        let tmp = TempDir::new("bridge_uninstall");
+        let (app, mut b, _) = setup(&tmp);
+        let data = tmp.path("data");
+        let dir = std::path::Path::new(&data);
+        b.command(Command::SetTab(Tab::Songs));
+        let l = b.list();
+        let rows = |i| Rows {
+            list: l.id,
+            rows: vec![i],
+        };
+        b.command(Command::AddToPlaylist(rows(0), Target::New("夜".into())));
+        b.command(Command::Play(rows(1)));
+        app.borrow_mut().save_state();
+        b.command(Command::AddToPlaylist(rows(2), Target::New("Two".into())));
+        b.command(Command::SetVolume(0.3));
+        let before = tree(dir);
+        assert!(before.contains("playlists/1.m3u8") && before.contains("queue.m3u8"));
+
+        // Looking, or another instance: nothing happens.
+        let plan = b.uninstall_plan();
+        assert_eq!(plan.data, dir);
+        assert!(!plan.refused && plan.stays.is_empty() && !plan.files.is_empty());
+        set_current(Fake {
+            another: true,
+            ..Fake::default()
+        });
+        assert!(b.uninstall(true).busy);
+        assert!(!app.borrow().is_quitting());
+        assert_eq!(tree(dir), before);
+
+        let exe = std::path::PathBuf::from(tmp.path("WinPlayer"));
+        std::fs::write(&exe, "x").unwrap();
+        let sys = Fake {
+            program: uninstall::Program::Show(exe.clone()),
+            ..Fake::default()
+        };
+        set_current(sys);
+        let r = b.uninstall(true);
+        assert!(r.failed.is_empty() && r.by_hand == Some(exe), "{r:?}");
+        assert!(!dir.exists());
+        assert!(std::path::Path::new(&tmp.path("Music/Alpha/01 Dawn.wav")).exists());
+
+        // The message is on screen: the App waits for Exit and nothing else.
+        let sent = |a: &Rc<RefCell<App>>| a.borrow_mut().take_events().contains(&AppEvent::Quit);
+        assert!(!sent(&app));
+        b.command(Command::SetVolume(0.9));
+        b.command(Command::NewPlaylist("x".into()));
+        b.command(Command::Play(rows(0)));
+        {
+            let mut a = app.borrow_mut();
+            a.command(crate::app::Command::Play);
+            a.command(crate::app::Command::ShowWindow);
+            a.open_paths(&[tmp.path("Music/Alpha/01 Dawn.wav")]);
+            for t in [
+                crate::app::Timer::SavePlaylists,
+                crate::app::Timer::Position,
+                crate::app::Timer::UpdateCheck,
+            ] {
+                a.on_timer(t);
+            }
+            a.settings_mut().set_int("window.main.x", 77);
+            assert!(a.settings_mut().save().is_err());
+            a.save_state();
+            assert!(!a.take_events().contains(&AppEvent::ShowWindow));
+        }
+        assert!(!dir.exists());
+        // × exits, whatever the setting for it says.
+        b.command(Command::Close);
+        b.command(Command::Exit);
+        drop(b);
+        assert!(app.borrow().is_quitting());
+        app.borrow_mut().save_state();
+        drop(app);
+        assert!(!dir.exists());
+        set_current(Fake::default());
+    }
+
+    #[test]
+    fn a_clean_uninstall_quits_by_itself() {
+        let tmp = TempDir::new("bridge_uninstall2");
+        let f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let mut b = f.b;
+        f.events.borrow_mut().clear();
+        // The music folder is the data folder's neighbour; a stranger in
+        // the data folder stays there.
+        let note = tmp.path("data/note.txt");
+        std::fs::write(&note, "x").unwrap();
+        assert_eq!(b.uninstall_plan().stays.len(), 1);
+        assert!(b.uninstall(true).is_clean());
+        let quits = |e: &AppEvent| *e == AppEvent::Quit;
+        assert_eq!(f.events.borrow().iter().filter(|e| quits(e)).count(), 1);
+        b.command(Command::Exit);
+        assert_eq!(f.events.borrow().iter().filter(|e| quits(e)).count(), 1);
+        let left: Vec<String> = std::fs::read_dir(tmp.path("data"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left, ["note.txt"]);
+        assert!(f.host.timers.borrow().is_empty());
+    }
+
+    /// In the middle of a scan with many files.
+    #[test]
+    fn uninstalling_during_a_scan() {
+        let tmp = TempDir::new("bridge_uninstall3");
+        let names: Vec<String> = (0..60).map(|i| format!("A{}/{i}.wav", i % 7)).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let f = fixture(&tmp, &names, |_, _| {}, |_| {});
+        let mut b = f.b;
+        b.command(Command::Rescan);
+        assert!(b.uninstall(true).is_clean());
+        assert!(!f.app.borrow().scan_status().scanning);
+        drop(b);
+        drop(f.app);
+        assert!(!std::path::Path::new(&tmp.path("data")).exists());
+    }
+
+    /// A data folder that is a music folder too.
+    #[test]
+    fn data_among_the_music_is_left_alone() {
+        use crate::uninstall::tests::tree;
+        let tmp = TempDir::new("bridge_uninstall4");
+        let f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let mut b = f.b;
+        let data = tmp.path("data");
+        f.app.borrow_mut().add_music_folder(&data);
+        assert!(b.uninstall_plan().refused);
+        // Nothing goes, and what was not saved yet is not lost.
+        b.command(Command::NewPlaylist("夜".into()));
+        b.command(Command::SetVolume(0.3));
+        assert!(b.uninstall(true).is_clean());
+        let dir = std::path::Path::new(&data);
+        assert!(tree(dir).contains("playlists/1.m3u8"));
+        let ini = std::fs::read_to_string(dir.join("settings.ini")).unwrap();
+        assert!(ini.contains("playlists.name.1=夜"), "{ini}");
+    }
+
+    /// The app shows every list it finds in its folder; one the user put
+    /// there is not WinPlayer's for that.
+    #[test]
+    fn a_list_the_user_put_there_stays() {
+        let tmp = TempDir::new("bridge_uninstall5");
+        let own = tmp.path("data/playlists/Summer.m3u8");
+        let f = fixture(
+            &tmp,
+            &FOUR_SONGS,
+            |_, _| {
+                paths::create_dirs(paths::parent(&own)).unwrap();
+                std::fs::write(&own, "#EXTM3U\n").unwrap();
+            },
+            |_| {},
+        );
+        let mut b = f.b;
+        b.command(Command::NewPlaylist("Mine".into()));
+        assert_eq!(f.app.borrow().playlists().len(), 2);
+        assert_eq!(b.uninstall_plan().stays.len(), 1);
+        assert!(b.uninstall(true).is_clean());
+        let left = crate::uninstall::tests::tree(std::path::Path::new(&tmp.path("data")));
+        let left: Vec<&str> = left.iter().map(String::as_str).collect();
+        assert_eq!(left, ["playlists/", "playlists/Summer.m3u8"]);
     }
 }

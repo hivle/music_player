@@ -115,10 +115,25 @@ here and now, and the wording follows it (`ui::text::closing`):
   read from what they announce (`_NET_WM_ACTION_MINIMIZE`; driven only with
   Openbox so far); the taskbar's Close on Windows 10 and 11.
 
+## Clean uninstall
+
+Built (`crates/winplayer/src/uninstall/`; `docs/ARCHITECTURE.md`, "Clean
+uninstall"). Tested on a virtual display, under Wine and in throw-away
+folders. Still to check:
+
+- Windows: whether the shell moves the *running* exe to the Recycle Bin.
+  Under Wine it does. If Windows refuses, the app opens the folder and says
+  which file to delete after it closed; that path is tested.
+- Windows: a junction where `playlists` or `covers` is (Wine cannot make one,
+  so `junctions_are_not_followed` skips itself there).
+- a Mac: moving the app to the Trash while it runs, the preferences, a
+  translocated app (started from Downloads). Only type-checked.
+- real Linux desktops: whether the file manager offers to restore the program
+  from the trash, and showing it in its folder.
+
 ## Ideas, only if asked for
 
 - Portable mode: a `WinPlayerData` folder next to the exe is used instead of
   `%APPDATA%\WinPlayer` when it exists.
-- An option in the app that removes WinPlayer's data folder and exits.
 
 Decided against: a Windows installer. The app stays a single exe.

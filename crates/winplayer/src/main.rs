@@ -57,6 +57,7 @@ mod win {
     use winplayer::shell;
     use winplayer::ui::model::ViewModel;
     use winplayer::ui::{metrics, text, Screens, StartOptions};
+    use winplayer::uninstall::system::{system, System};
     use wp_ui::window;
 
     /// Posted to a subclassed window to look for a new mini window.
@@ -242,6 +243,10 @@ mod win {
 
         fn open_url(&self, url: &str) {
             shell::dialogs::open_url(url);
+        }
+
+        fn system(&self) -> Box<dyn System> {
+            system()
         }
     }
 
@@ -507,6 +512,7 @@ mod unix {
         use winplayer::shell::{self, diag};
         use winplayer::ui::model::ViewModel;
         use winplayer::ui::{metrics, text, Message, MessageKind, Screens, StartOptions, TrayAct};
+        use winplayer::uninstall::system::{system, System};
         use wp_ui::window::{self, WinId};
 
         // The main window's placement: the keys of the Windows app.
@@ -605,6 +611,10 @@ mod unix {
 
             fn open_url(&self, url: &str) {
                 shell::unix::open_url(url);
+            }
+
+            fn system(&self) -> Box<dyn System> {
+                system()
             }
         }
 
