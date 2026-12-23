@@ -406,8 +406,6 @@ pub struct SettingsState {
     pub mini_on_top: bool,
     /// On-top windows stay above borderless full-screen windows.
     pub over_borderless: bool,
-    /// Mini mode when another application is activated.
-    pub auto_mini: bool,
     /// A window at the edge of the screen hides there.
     pub edge_hide: bool,
     /// The system asks for less motion: nothing slides.
@@ -588,8 +586,6 @@ pub enum Command {
     SetOnTop(bool),
     /// "Stay over borderless full screen" on / off.
     SetOverBorderless(bool),
-    /// "Mini mode when I click away" on / off.
-    SetAutoMini(bool),
     /// "Hide at the screen edge" on / off.
     SetEdgeHide(bool),
     /// "Jumping bars" on / off.

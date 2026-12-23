@@ -123,9 +123,6 @@ pub mod keys {
     /// On-top windows stay above borderless full-screen windows too
     /// (default false). New with the Rust app.
     pub const OVER_BORDERLESS: &str = "window.over_borderless";
-    /// Mini mode when another application is activated (default false). New
-    /// with the Rust app.
-    pub const AUTO_MINI: &str = "window.auto_mini";
     /// A window at the edge of the screen hides there (default false). New
     /// with the Rust app.
     pub const EDGE_HIDE: &str = "window.edge_hide";
@@ -1364,16 +1361,6 @@ impl App {
     /// Sets "Stay over borderless full screen".
     pub fn set_over_borderless(&mut self, on: bool) {
         self.set_flag(keys::OVER_BORDERLESS, false, on);
-    }
-
-    /// "Mini mode when I click away".
-    pub fn auto_mini(&self) -> bool {
-        self.settings.get_bool(keys::AUTO_MINI, false)
-    }
-
-    /// Sets "Mini mode when I click away".
-    pub fn set_auto_mini(&mut self, on: bool) {
-        self.set_flag(keys::AUTO_MINI, false, on);
     }
 
     /// "Hide at the screen edge".

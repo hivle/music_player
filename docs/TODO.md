@@ -60,7 +60,7 @@ Built. The release builds get their address from the repository secret
 - The README may keep its GitHub links and info as they are (it lives on
   the GitHub repo anyway); only the app itself must stay neutral.
 
-## Always on top, mini mode when I click away, the × question
+## Always on top, the × question
 
 Built (`crates/winplayer/src/shell/front.rs`, `ui/screens.rs`, `ui/popup.rs`).
 Tested under Wine 9, which sends neither the foreground nor the location
@@ -74,7 +74,7 @@ check on a real Windows PC:
 - a game run as administrator.
 
 Settings keys: `window.on_top`, `window.mini.on_top`,
-`window.over_borderless`, `window.auto_mini`; `general.close_to_tray`
+`window.over_borderless`; `general.close_to_tray`
 missing = never chosen.
 
 ## Hide at the screen edge

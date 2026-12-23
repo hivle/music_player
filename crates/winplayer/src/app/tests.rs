@@ -937,15 +937,11 @@ fn always_on_top_for_the_main_window_and_the_strip() {
     h.app.set_mini(false);
     h.app.set_on_top(true);
     assert_eq!(state(&h), (true, true));
-    assert!(
-        !h.app.over_borderless() && !h.app.auto_mini(),
-        "off by default"
-    );
+    assert!(!h.app.over_borderless(), "off by default");
     h.app.set_over_borderless(true);
-    h.app.set_auto_mini(true);
     // Saved at once.
     drop(h);
     let h = Harness::new(&data, None);
     assert_eq!(state(&h), (true, true));
-    assert!(h.app.over_borderless() && h.app.auto_mini());
+    assert!(h.app.over_borderless());
 }

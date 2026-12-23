@@ -40,7 +40,7 @@ pub(in crate::ui) enum Cue {
     /// The monitors changed.
     Screens,
     /// Another window is in front.
-    Front(InFront),
+    Front { who: InFront, held: bool },
     /// A timer.
     Waited,
     /// A timer.
@@ -95,10 +95,9 @@ impl Shared {
         self.edge_stop();
         let Some(o) = want else { return };
         let Some(w) = self.owner_win(o) else { return };
-        // A window the user opened stays until they have been at it; the
-        // strip that came by itself need not, nor a window that was there
-        // when the option was switched on.
-        let kept = (start || had.is_some()) && !(o == Owner::Mini && self.auto_strip.get());
+        // A window the user opened stays until they have been at it; one that
+        // was there when the option was switched on need not.
+        let kept = start || had.is_some();
         *self.edge.hide.borrow_mut() = EdgeHide::new(kept);
         self.edge.owner.set(Some(o));
         w.on_ui(|ui| ui.watch_place(true));
@@ -212,7 +211,8 @@ impl Shared {
     pub(super) fn edge_front(&self, r: &Report) {
         let who = match r.front {
             Front::Other => InFront::Other(r.window.map(WinId::raw)),
-            Front::Own(_) | Front::Shell => InFront::Else,
+            Front::Own(_) => InFront::Ours,
+            Front::Shell => InFront::Shell,
         };
         let other = match (r.front, self.edge.other.get()) {
             (Front::Other, _) => r.window.map(|w| (w, None)),
@@ -221,7 +221,7 @@ impl Shared {
         };
         self.edge.other.set(other);
         if let Some(o) = self.edge.owner.get() {
-            self.edge_cue(o, Cue::Front(who));
+            self.edge_cue(o, Cue::Front { who, held: r.held });
         }
     }
 
@@ -329,7 +329,7 @@ impl Shared {
                 Cue::Off => Event::Off,
                 Cue::ShowMe => Event::ShowMe,
                 Cue::Look => Event::Look,
-                Cue::Front(who) => Event::Front(who),
+                Cue::Front { who, held } => Event::Front { who, held },
                 Cue::Waited => Event::Waited,
                 Cue::Frame => Event::Frame,
                 Cue::Moved { .. } | Cue::Screens | Cue::Check => {

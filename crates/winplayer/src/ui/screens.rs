@@ -25,7 +25,7 @@ use super::mini::MiniWin;
 use super::model::*;
 use super::popup::{self, Anchor, Body, PopupReq, PopupWin};
 use super::songs::{self, SongList};
-use crate::shell::front::{self, AutoMini, Cover, MainState, Report, Want, Watch};
+use crate::shell::front::{self, Cover, Report, Want, Watch};
 
 #[path = "edge.rs"]
 mod edge;
@@ -188,13 +188,9 @@ pub(super) struct Shared {
     /// own opener must not reopen it).
     pub closed: Cell<Option<(popup::Kind, Instant)>>,
     pub mini_pos: Cell<Option<(i32, i32)>>,
-    /// Watches the foreground window while "Always on top" or "Mini mode
-    /// when I click away" needs it.
+    /// Watches the foreground window while "Always on top" or a window at a
+    /// screen edge needs it.
     watch: Watch,
-    auto: Cell<AutoMini>,
-    /// The strip is (or is about to be) there because the user clicked
-    /// away, not because they asked for it.
-    auto_strip: Cell<bool>,
     /// The full-screen window in front, and how it covers the screen.
     cover: Cell<Option<(WinId, Cover)>>,
     /// "Hide at the screen edge".
@@ -232,8 +228,6 @@ impl Shared {
                     }
                 })
             },
-            auto: Cell::new(AutoMini::default()),
-            auto_strip: Cell::new(false),
             cover: Cell::new(None),
             edge: Edge::new(),
             messages: RefCell::new(VecDeque::new()),
@@ -797,10 +791,6 @@ impl Shared {
 
     fn open_mini(self: &Rc<Self>) {
         self.close_popups(0, false);
-        // The main window goes: it has to be active again before the next
-        // click away counts, however the strip was opened and closed.
-        self.auto.set(AutoMini::default());
-        let auto = self.auto_strip.get();
         let size = (super::mini::W, 64.0);
         let pos = self.mini_pos.get().or_else(|| {
             // Default: the main window's top-left (at a screen edge: there
@@ -823,8 +813,7 @@ impl Shared {
         if let Some(w) = Window::create(opts, MiniWin::new(self.clone())) {
             let snap = self.snap();
             w.with::<MiniWin, _>(|h, ui| h.sync(ui, &snap));
-            // The user is at another window: do not take the keyboard.
-            w.show(!auto);
+            w.show(true);
             if let Some(f) = self.yields_to(w.id()) {
                 front::place_below(w.id(), f);
             }
@@ -837,7 +826,6 @@ impl Shared {
     }
 
     fn close_mini(self: &Rc<Self>) {
-        self.auto_strip.set(false);
         self.close_popups(0, false);
         let mini = self.mini.borrow_mut().take();
         if let Some(w) = mini {
@@ -854,7 +842,7 @@ impl Shared {
         }
     }
 
-    // ---- always on top, full-screen windows, mini mode when I click away ----
+    // ---- always on top, full-screen windows ----
 
     /// The main window or the strip was activated or deactivated.
     pub fn activation(&self) {
@@ -883,7 +871,7 @@ impl Shared {
             st.on_top
         };
         let docked = [Owner::Main, Owner::Mini].map(|o| self.edge_docked(o));
-        let watched = Want::of(on_top, st.auto_mini, docked.contains(&true));
+        let watched = Want::of(on_top, docked.contains(&true));
         self.watch.set(watched);
         if !watched.cover {
             self.cover.set(None);
@@ -922,43 +910,6 @@ impl Shared {
         );
         self.sync_on_top();
         self.edge_front(&r);
-        let snap = self.snap();
-        let mini = self.owner_id(Owner::Mini);
-        if mini.is_some() {
-            // The taskbar button of a strip that came by itself brings the
-            // app back as the user left it.
-            // (Not while it asks something: closed from the taskbar, it has
-            // just come back for the question.)
-            if r.from_taskbar
-                && self.auto_strip.get()
-                && r.window == mini
-                && self.popup_open() != Some(popup::Kind::Prompt)
-            {
-                self.cmd(Command::SetMini(false));
-            }
-            return;
-        }
-        if !snap.settings.auto_mini || snap.view.mini {
-            return;
-        }
-        let Some(main) = self.owner_win(Owner::Main) else {
-            return;
-        };
-        let state = MainState {
-            id: main.id(),
-            on_screen: main.visible() && !main.is_minimized(),
-            // A modal dialog runs inside a command, or disables its owner.
-            enabled: !self.busy.get() && !self.message_open() && front::is_enabled(main.id()),
-            moving: front::is_moving(),
-            docked: self.edge_docked(Owner::Main),
-        };
-        let mut auto = self.auto.get();
-        let go = auto.report(&r, state);
-        self.auto.set(auto);
-        if go {
-            self.auto_strip.set(true);
-            self.cmd(Command::SetMini(true));
-        }
     }
 }
 
@@ -1113,10 +1064,6 @@ impl Screens {
         if let Some(w) = w {
             w.show(true);
             w.restore_and_focus();
-        }
-        // A strip that came by itself: the user is back.
-        if self.sh.auto_strip.get() && self.sh.owner_id(Owner::Mini).is_some() {
-            self.sh.cmd(Command::SetMini(false));
         }
     }
 

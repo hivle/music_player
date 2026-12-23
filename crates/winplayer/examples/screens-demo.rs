@@ -4,7 +4,7 @@
 //     screens-demo [--screen playlist|albums|songs|history|lyrics|nolyrics|
 //                            menu|options|picker|upnext|empty|mini|minilist|
 //                            ask|uninstall]
-//                  [--pin] [--auto-mini]
+//                  [--pin]
 //                  [--theme light|dark|system] [--mode light|dark|system]
 //                  [--pos X,Y] [--width W] [--height H]
 //                  [--closing tray|minimise|dock|exit] [--no-sound]
@@ -257,9 +257,6 @@ mod demo {
         }
         fake.apply(Command::ThemeChanged(theme));
         fake.apply(Command::SetOnTop(args.iter().any(|a| a == "--pin")));
-        fake.apply(Command::SetAutoMini(
-            args.iter().any(|a| a == "--auto-mini"),
-        ));
         fake.apply(Command::SetBars(!args.iter().any(|a| a == "--no-bars")));
         if args.iter().any(|a| a == "--paused") {
             fake.apply(Command::PlayPause);

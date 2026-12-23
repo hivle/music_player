@@ -13,8 +13,8 @@
 //! * [`dialogs`]: file / folder dialogs, message boxes, Show in Explorer;
 //! * [`icon`]: window and tray icons from the embedded `app.ico`;
 //! * [`front`]: the foreground window — full-screen games that our on-top
-//!   windows give way to, and when "Mini mode when I click away" acts
-//!   (the decisions are portable);
+//!   windows give way to, and clicks elsewhere (the decisions are
+//!   portable);
 //! * [`edge`]: "Hide at the screen edge" — where a window may hide and when
 //!   it goes and comes (all of it portable).
 //!

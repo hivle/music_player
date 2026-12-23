@@ -438,7 +438,6 @@ impl FakeModel {
                 on_top: false,
                 mini_on_top: true,
                 over_borderless: false,
-                auto_mini: false,
                 edge_hide: false,
                 less_motion: false,
                 bars: true,
@@ -1297,7 +1296,6 @@ impl ViewModel for FakeModel {
                 }
             }
             Command::SetOverBorderless(on) => self.settings.over_borderless = on,
-            Command::SetAutoMini(on) => self.settings.auto_mini = on,
             Command::SetEdgeHide(on) => self.settings.edge_hide = on,
             Command::SetBars(on) => self.settings.bars = on,
             Command::SetResume(on) => self.settings.resume = on,

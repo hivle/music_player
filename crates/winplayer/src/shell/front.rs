@@ -1,12 +1,10 @@
 //! What is in front of the user: which window is the foreground window, and
-//! whether it is a full-screen one. Three features need it:
+//! whether it is a full-screen one. Two features need it:
 //!
 //! * **always on top** must never sit over a full-screen game or video
 //!   ([`classify`], [`must_yield`]);
-//! * **mini mode when I click away** acts when the main window loses the
-//!   activation to another application ([`AutoMini`]);
-//! * a window that **hides at the screen edge** is on top there, and one the
-//!   user asked for goes when they turn to another application
+//! * a window that **hides at the screen edge** is on top there, and it goes
+//!   at once when the user clicks elsewhere
 //!   ([`super::edge`]).
 //!
 //! The decisions are pure functions of plain facts, tested on every
@@ -187,82 +185,19 @@ pub struct Report {
     pub front: Front,
     /// The window (to restack below it).
     pub window: Option<WinId>,
-    /// Our window has just become the foreground window with the pointer on
-    /// the taskbar: its button was clicked.
-    pub from_taskbar: bool,
     /// A mouse button is held (the user may be dragging a file). Another
     /// report follows when it is released.
     pub held: bool,
-    /// The button of a `held` report was released over this window of ours.
-    pub dropped_on: Option<WinId>,
     /// How the window covers its screen.
     pub cover: Cover,
-}
-
-/// The main window's state, for [`AutoMini::report`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MainState {
-    /// The main window.
-    pub id: WinId,
-    /// Shown and not minimised (not in the tray, not in mini mode).
-    pub on_screen: bool,
-    /// It takes input: no modal dialog of ours is open over it.
-    pub enabled: bool,
-    /// It is being moved or resized.
-    pub moving: bool,
-    /// It is at a screen edge, where it hides instead.
-    pub docked: bool,
-}
-
-/// Decides when "Mini mode when I click away" acts: once each time the main
-/// window *had* the activation and another application's window takes it.
-/// After the switch the main window must be active again first, so coming
-/// back from the strip cannot collapse it at once.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AutoMini {
-    armed: bool,
-}
-
-impl AutoMini {
-    /// True: switch to mini mode now.
-    pub fn report(&mut self, r: &Report, main: MainState) -> bool {
-        if !main.on_screen {
-            // Minimised, closed to the tray, already the strip.
-            self.armed = false;
-            return false;
-        }
-        match r.front {
-            Front::Own(id) => {
-                // A popup, the name prompt or a dialog changes nothing.
-                self.armed |= id == main.id;
-                false
-            }
-            // The taskbar (perhaps our own button, which minimises), the
-            // desktop or the task switcher: what comes next decides.
-            Front::Shell => false,
-            // (Until it is active again, also if it leaves the edge.)
-            Front::Other if main.docked => {
-                self.armed = false;
-                false
-            }
-            Front::Other if !self.armed || r.held || !main.enabled || main.moving => false,
-            // Never over an exclusive game; when the user is back at an
-            // ordinary window is soon enough.
-            Front::Other if r.cover == Cover::Exclusive => false,
-            Front::Other => {
-                self.armed = false;
-                // A file was just dropped on the window: it stays.
-                r.dropped_on != Some(main.id)
-            }
-        }
-    }
 }
 
 /// What [`Watch`] looks at. Nothing wanted = nothing hooked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Want {
-    /// Changes of the foreground window ("Mini mode when I click away";
-    /// also reports the release of a mouse button held during the change).
+    /// Changes of the foreground window (a window at a screen edge goes when
+    /// the user clicks elsewhere). Also reports the release of a mouse button
+    /// held during the change.
     pub front: bool,
     /// Full-screen windows (one of our windows is to stay on top).
     pub cover: bool,
@@ -270,14 +205,12 @@ pub struct Want {
 
 impl Want {
     /// What the settings need. `on_top`: the window on screen is to stay on
-    /// top. Mini mode by itself needs to know about full-screen windows
-    /// before the strip exists: it must not appear over one. `docked`: the
-    /// window is at a screen edge and hides there, where it is on top too,
-    /// and goes when another application is activated.
-    pub fn of(on_top: bool, auto_mini: bool, docked: bool) -> Want {
+    /// top. `docked`: the window is at a screen edge and hides there, where it
+    /// is on top too, and goes when the user clicks elsewhere.
+    pub fn of(on_top: bool, docked: bool) -> Want {
         Want {
-            front: auto_mini || docked,
-            cover: on_top || auto_mini || docked,
+            front: docked,
+            cover: on_top || docked,
         }
     }
 }
@@ -312,8 +245,6 @@ mod portable {
     struct Inner {
         report: Box<dyn Fn(Report)>,
         want: Cell<Want>,
-        /// The window in front at the last look.
-        front: Cell<Option<WinId>>,
         /// A look is already deferred.
         due: Cell<bool>,
         /// The last report was `held`.
@@ -341,7 +272,6 @@ mod portable {
                 inner: Rc::new(Inner {
                     report: Box::new(f),
                     want: Cell::default(),
-                    front: Cell::new(None),
                     due: Cell::new(false),
                     held: Cell::new(false),
                 }),
@@ -405,7 +335,6 @@ mod portable {
         fn stop(&self) {
             window::watch_front(None);
             window::watch_release(false);
-            self.front.set(None);
             self.held.set(false);
         }
 
@@ -415,7 +344,6 @@ mod portable {
                 return;
             }
             let w = window::front_window();
-            let new = self.front.replace(w.id) != w.id;
             let front = match (w.kind, w.id) {
                 (FrontKind::Own, Some(id)) => Front::Own(id),
                 (FrontKind::Other, _) => Front::Other,
@@ -423,21 +351,13 @@ mod portable {
             };
             // A button held while another window came to the front: its
             // release is reported too.
-            let held = want.front && front == Front::Other && w.held;
-            let was_held = self.held.replace(held);
+            let held = want.front && !matches!(front, Front::Own(_)) && w.held;
+            self.held.set(held);
             window::watch_release(held);
-            let dropped_on = if was_held && !held {
-                window::under_pointer().0
-            } else {
-                None
-            };
-            let ours = matches!(front, Front::Own(_));
             (self.report)(Report {
                 front,
                 window: w.id,
-                from_taskbar: ours && new && window::under_pointer().1,
                 held,
-                dropped_on,
                 // (X11 has no exclusive mode: a full-screen game is an
                 // ordinary window that covers the screen.)
                 cover: if want.cover && w.full_screen {
@@ -541,8 +461,6 @@ mod win {
         front_hook: Cell<HWINEVENTHOOK>,
         /// The location hook and the thread it is scoped to.
         place_hook: Cell<(HWINEVENTHOOK, u32)>,
-        /// The foreground window at the last look.
-        front: Cell<isize>,
         /// A look at the foreground window is already deferred.
         due: Cell<bool>,
         /// The last report was `held`; the button has been released since.
@@ -586,7 +504,6 @@ mod win {
                 want: Cell::new(Want::default()),
                 front_hook: Cell::new(HWINEVENTHOOK::default()),
                 place_hook: Cell::new((HWINEVENTHOOK::default(), 0)),
-                front: Cell::new(0),
                 due: Cell::new(false),
                 held: Cell::new(false),
                 released: Cell::new(false),
@@ -677,7 +594,6 @@ mod win {
             self.settle(false);
             self.seen.set(0);
             self.covering.set(0);
-            self.front.set(0);
             self.held.set(false);
             self.released.set(false);
             remove_release_hook();
@@ -703,7 +619,6 @@ mod win {
             }
             // SAFETY: plain query.
             let h = unsafe { GetForegroundWindow() };
-            let new = self.front.replace(h.0 as isize) != h.0 as isize;
             let (mut pid, mut tid) = (0, 0);
             if !h.is_invalid() {
                 // SAFETY: the out-parameter is a live local.
@@ -735,24 +650,19 @@ mod win {
             };
 
             // A button held while another window came to the front.
-            let was_held = self.held.get();
             let released = self.released.replace(false);
-            let held = want.front && front == Front::Other && !released && button_down();
+            let held = want.front && !ours && !released && button_down();
             self.held.set(held);
             if held {
                 install_release_hook();
             } else {
                 remove_release_hook();
             }
-            let dropped_on = (was_held && !held).then(own_window_at_pointer).flatten();
 
-            let from_taskbar = ours && new && pointer_on_taskbar();
             (self.report)(Report {
                 front,
                 window: (!h.is_invalid()).then(|| WinId::from_hwnd(h)),
-                from_taskbar,
                 held,
-                dropped_on,
                 cover,
             });
         }

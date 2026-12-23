@@ -25,6 +25,8 @@ use wp_ui::window::{Monitor, PxRect};
 
 /// How long the pointer is away before the window goes.
 pub const LEAVE_MS: u32 = 400;
+/// The same after a click elsewhere: the user is done with the window.
+pub const AWAY_MS: u32 = 10;
 /// How long the window slides (not at all if the system asks for less
 /// motion).
 pub const SLIDE_MS: u32 = 100;
@@ -326,8 +328,10 @@ pub struct Facts {
 /// Whose window is in front of the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InFront {
-    /// Ours, the desktop, the taskbar.
-    Else,
+    /// Ours.
+    Ours,
+    /// The desktop, the taskbar or another part of the system.
+    Shell,
     /// Another application's (the window, if it is known).
     Other(Option<u64>),
 }
@@ -371,8 +375,14 @@ pub enum Event<'a> {
     ShowMe,
     /// Something needs the window now (a popup hangs from it): no slide.
     Now,
-    /// Another window came to the front.
-    Front(InFront),
+    /// Another window came to the front, or the button was released.
+    Front {
+        /// Whose it is.
+        who: InFront,
+        /// A mouse button is held (perhaps to drag a file from there to the
+        /// window): the same event follows when it is released.
+        held: bool,
+    },
     /// The time of [`Act::Wait`] is over.
     Waited,
     /// The next step of a slide.
@@ -432,7 +442,13 @@ pub struct EdgeHide {
     kept: bool,
     /// The pointer has been on it since.
     visited: bool,
-    waiting: bool,
+    /// The time that runs ([`Act::Wait`]).
+    waiting: Option<u32>,
+    /// Another window came to the front, with a mouse button still held: the
+    /// window stays until that is released.
+    pressed: bool,
+    /// The user clicked elsewhere: it goes at once.
+    hurry: bool,
     /// The pointer was on the window at the last event.
     was_over: bool,
     front: Option<InFront>,
@@ -515,6 +531,7 @@ impl EdgeHide {
             Event::Off => self.tracked = false,
             Event::ShowMe => {
                 (self.kept, self.visited) = (true, false);
+                (self.pressed, self.hurry) = (false, false);
                 if !f.up {
                     self.back(&mut out);
                 } else if self.going() {
@@ -522,15 +539,24 @@ impl EdgeHide {
                 }
             }
             Event::Now => self.back(&mut out),
-            Event::Front(who) => {
+            Event::Front { who, held } => {
                 // (The first one only says how things are.)
-                let before = self.front.replace(who);
-                if matches!(who, InFront::Other(_)) && before.is_some_and(|b| b != who) {
-                    self.kept = false;
+                let before = self.front.replace(who).unwrap_or(who);
+                if who == InFront::Ours {
+                    (self.pressed, self.hurry) = (false, false);
+                } else {
+                    let left = before != who;
+                    if left && (who != InFront::Shell || before == InFront::Ours) {
+                        self.kept = false;
+                    }
+                    self.pressed |= left;
+                    if self.pressed && !held {
+                        (self.pressed, self.hurry) = (false, true);
+                    }
                 }
             }
             Event::Waited => {
-                self.waiting = false;
+                self.waiting = None;
                 // (Left just now, unsaid: the time begins.)
                 if self.may_go(f) && !self.was_over {
                     self.kept = false;
@@ -562,7 +588,7 @@ impl EdgeHide {
         self.dock.is_some()
             && self.phase == Phase::Shown
             && f.up
-            && !(f.over || f.busy || f.unsure || self.stays())
+            && !(f.over || f.busy || f.unsure || self.stays() || self.pressed)
     }
 
     fn stays(&self) -> bool {
@@ -579,12 +605,15 @@ impl EdgeHide {
                 // again.
                 !self.tracked
             } else {
-                !self.stays() && (!f.busy || f.unsure)
+                !self.stays() && !self.pressed && (!f.busy || f.unsure)
             };
         let left = std::mem::replace(&mut self.was_over, f.over) && !f.over;
-        if wait != self.waiting || (wait && left) {
-            self.waiting = wait;
-            out.push(Act::Wait(wait.then_some(LEAVE_MS)));
+        // (Back on it, or gone: the click elsewhere is history.)
+        self.hurry &= !f.over && !self.going();
+        let time = wait.then_some(if self.hurry { AWAY_MS } else { LEAVE_MS });
+        if time != self.waiting || (wait && left) {
+            self.waiting = time;
+            out.push(Act::Wait(time));
         }
     }
 

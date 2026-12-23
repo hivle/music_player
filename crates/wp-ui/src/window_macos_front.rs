@@ -1,6 +1,6 @@
 //! The window in front of the user, on macOS: the counterpart of the X11
 //! functions of the same names in `window_x11.rs`, for `Always on top` and
-//! "Mini mode when I click away".
+//! "Hide at the screen edge".
 //!
 //! Which app is active is all an app may know of others here without
 //! asking for permission, and it is enough: another app's full-screen

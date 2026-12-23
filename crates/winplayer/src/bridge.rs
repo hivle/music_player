@@ -1179,7 +1179,6 @@ impl ViewModel for Bridge {
             on_top: a.on_top(),
             mini_on_top: a.mini_on_top(),
             over_borderless: a.over_borderless(),
-            auto_mini: a.auto_mini(),
             edge_hide: a.edge_hide(),
             less_motion: a.less_motion(),
             bars: a.bars(),
@@ -1414,7 +1413,6 @@ impl ViewModel for Bridge {
             }
             Command::SetOnTop(on) => self.call(|a| a.set_on_top(on)),
             Command::SetOverBorderless(on) => self.call(|a| a.set_over_borderless(on)),
-            Command::SetAutoMini(on) => self.call(|a| a.set_auto_mini(on)),
             Command::SetEdgeHide(on) => self.call(|a| a.set_edge_hide(on)),
             Command::SetBars(on) => self.call(|a| a.set_bars(on)),
             Command::SetResume(on) => self.call(|a| a.set_resume_on_start(on)),
@@ -3451,14 +3449,13 @@ mod tests {
         let tmp = TempDir::new("bridge_window_switches");
         let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
         let s = f.b.settings();
-        assert!(!s.on_top && s.mini_on_top && !s.over_borderless && !s.auto_mini);
+        assert!(!s.on_top && s.mini_on_top && !s.over_borderless);
         assert!(!s.edge_hide, "off by default");
         f.b.command(Command::SetOnTop(true));
         f.b.command(Command::SetOverBorderless(true));
-        f.b.command(Command::SetAutoMini(true));
         f.b.command(Command::SetEdgeHide(true));
         let s = f.b.settings();
-        assert!(s.on_top && s.mini_on_top && s.over_borderless && s.auto_mini);
+        assert!(s.on_top && s.mini_on_top && s.over_borderless);
         assert!(
             s.edge_hide
                 && f.app

@@ -346,18 +346,6 @@ do_settings() {
     run chinese "$BIN" "$THIRD"
     wait_window chinese && look chinese
     kill -TERM "$PID" 2>/dev/null; ended chinese SIGTERM
-    fresh theme=light window.auto_mini=1 window.on_top=1
-    run auto-mini "$BIN" "$FIRST"
-    if wait_window auto-mini; then
-        look before-click-away
-        limit 30 open -a TextEdit
-        sleep 2; look mini-after-click-away
-        h="$(window | cut -d' ' -f5)"
-        if [ "${h:-999}" -lt 200 ]; then good "another app in front switched to mini mode"
-        else wrong "another app in front did not switch to mini mode"; fi
-        limit 20 osascript -e 'tell application "TextEdit" to quit' || pkill -x TextEdit
-    fi
-    kill -TERM "$PID" 2>/dev/null; ended auto-mini SIGTERM
 }
 
 do_debug() {

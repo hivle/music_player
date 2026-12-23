@@ -822,16 +822,6 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 ),
                 with(
                     entry(
-                        tr(
-                            "Mini mode when I click away",
-                            "点击其他窗口时切换到迷你模式",
-                        ),
-                        Act::Cmd(Command::SetAutoMini(!st.auto_mini)),
-                    ),
-                    |e| e.mark = check(st.auto_mini),
-                ),
-                with(
-                    entry(
                         tr("Hide at the screen edge", "贴边自动隐藏"),
                         Act::Cmd(Command::SetEdgeHide(!st.edge_hide)),
                     ),
