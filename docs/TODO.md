@@ -124,6 +124,8 @@ folders. Still to check:
 - Windows: whether the shell moves the *running* exe to the Recycle Bin.
   Under Wine it does. If Windows refuses, the app opens the folder and says
   which file to delete after it closed; that path is tested.
+- Windows: a junction where `playlists` or `covers` is (Wine cannot make one,
+  so `junctions_are_not_followed` skips itself there).
 - a Mac: moving the app to the Trash while it runs, the preferences, a
   translocated app (started from Downloads). Only type-checked.
 - real Linux desktops: whether the file manager offers to restore the program

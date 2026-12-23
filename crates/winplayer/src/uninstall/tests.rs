@@ -91,7 +91,7 @@ fn set(names: &[&str]) -> BTreeSet<String> {
 fn places(data: PathBuf) -> Places {
     Places {
         data,
-        playlists: vec!["1".into(), "Kept from before".into()],
+        playlists: vec!["1".into(), "2019".into(), "Renamed here".into()],
         ..Places::default()
     }
 }
@@ -118,7 +118,7 @@ const OURS: [&str; 16] = [
     "playlists/1.m3u8",
     "playlists/1.m3u8.tmp",
     "playlists/27.m3u8",
-    "playlists/Kept from before.m3u8",
+    "playlists/2019.m3u8",
     "covers/0123456789abcdef_128.jpg",
     "covers/0123456789abcdef_128.jpg.tmp",
 ];
@@ -157,6 +157,10 @@ fn what_winplayer_does_not_write_stays() {
         "history.m3u8.old",
         "sub/settings.ini",
         "playlists/My export.m3u8",
+        "playlists/Renamed here.m3u8",
+        "playlists/2020.m3u8",
+        "playlists/01.m3u8",
+        "playlists/+1.m3u8",
         "playlists/1.txt",
         "playlists/deep/2.m3u8",
         "covers/holiday.jpg",
@@ -179,8 +183,12 @@ fn what_winplayer_does_not_write_stays() {
             "covers/holiday.jpg",
             "history.m3u8.old",
             "notes.txt",
+            "playlists/+1.m3u8",
+            "playlists/01.m3u8",
             "playlists/1.txt",
+            "playlists/2020.m3u8",
             "playlists/My export.m3u8",
+            "playlists/Renamed here.m3u8",
             "playlists/deep",
             "queue.m3u8",
             "song.mp3",
@@ -222,6 +230,21 @@ fn folders_that_are_not_ours_alone_are_refused() {
     let disk = root.ancestors().last().unwrap().to_owned();
     let p = Plan::new(&places(disk), Program::default());
     assert!(p.refused && p.files.is_empty() && p.folders.is_empty());
+
+    // The home folder by another name.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root, root.join("again")).unwrap();
+        assert!(refused(root.join("again/home")));
+        let mut p = places(home.clone());
+        p.users = vec![root.join("again/home/Music")];
+        assert!(Plan::new(&p, Program::default()).refused);
+    }
+    // A folder of the user's that is not there (an unplugged disk) or that
+    // holds the data folder is no reason.
+    let mut p = places(home.join("d"));
+    p.users = vec![root.join("unplugged/Music"), home.clone()];
+    assert!(!Plan::new(&p, Program::default()).refused);
 
     // Nothing in it is deleted.
     let before = tree(root);
@@ -298,6 +321,81 @@ fn a_file_that_became_a_link_is_left() {
     assert_eq!(r.failed.len(), 1, "{r:?}");
     assert_eq!(r.failed[0].reason, Reason::Changed);
     assert!(exists(&data.join("settings.ini")) && Path::new(&tmp.0).join("precious").exists());
+}
+
+/// A whole folder swapped: neither what a link leads to nor what is in
+/// another folder in its place is touched, although the names are right.
+#[test]
+fn a_folder_that_became_another_is_left() {
+    let tmp = TempDir::new("uninst_swap_dir");
+    let root = Path::new(&tmp.0);
+    let data = root.join("data");
+    put(&data, &["settings.ini", "playlists/1.m3u8", "covers/x.jpg"]);
+    put(root, &["else/1.m3u8", "else/settings.ini"]);
+    let plan = Plan::new(&places(data.clone()), Program::default());
+    fs::rename(data.join("playlists"), root.join("moved")).unwrap();
+    if !link_dir(&root.join("else"), &data.join("playlists")) {
+        eprintln!("SKIPPED: no links here");
+        return;
+    }
+    let r = perform(&plan, true, &Fake::default());
+    assert_eq!(r.failed.len(), 1, "{r:?}");
+    assert_eq!(r.failed[0].path, data.join("playlists/1.m3u8"));
+    assert_eq!(r.failed[0].reason, Reason::Changed);
+    assert!(root.join("else/1.m3u8").exists() && exists(&data.join("playlists")));
+    assert!(!data.join("settings.ini").exists());
+
+    // The link was there but empty of files of ours: it stays too.
+    let _ = fs::remove_dir(data.join("playlists"));
+    let _ = fs::remove_file(data.join("playlists"));
+    fs::create_dir(data.join("playlists")).unwrap();
+    let plan = Plan::new(&places(data.clone()), Program::default());
+    fs::remove_dir(data.join("playlists")).unwrap();
+    assert!(link_dir(&root.join("else"), &data.join("playlists")));
+    let r = perform(&plan, true, &Fake::default());
+    assert_eq!(r.failed.len(), 1, "{r:?}");
+    assert!(exists(&data.join("playlists")) && root.join("else/1.m3u8").exists());
+
+    // The data folder itself.
+    put(root, &["data3/settings.ini"]);
+    let plan = Plan::new(&places(root.join("data3")), Program::default());
+    fs::rename(root.join("data3"), root.join("data4")).unwrap();
+    assert!(link_dir(&root.join("else"), &root.join("data3")));
+    let r = perform(&plan, true, &Fake::default());
+    assert_eq!(r.failed.len(), 1, "{r:?}");
+    assert!(root.join("else/settings.ini").exists() && root.join("data3").exists());
+}
+
+/// A link to a folder; on Windows a junction, which needs no rights.
+fn link_dir(to: &Path, at: &Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(to, at).is_ok();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([at, to])
+            .output();
+        eprintln!("mklink: {made:?}");
+        is_link(at) && at.is_dir()
+    }
+}
+
+/// A junction (or link) where `playlists`, `covers` or the data folder is.
+#[test]
+fn junctions_are_not_followed() {
+    let tmp = TempDir::new("uninst_junction");
+    let root = Path::new(&tmp.0);
+    let data = root.join("data");
+    put(root, &["else/1.m3u8", "data/settings.ini"]);
+    if !link_dir(&root.join("else"), &data.join("playlists")) {
+        eprintln!("SKIPPED: no links here");
+        return;
+    }
+    let plan = Plan::new(&places(data.clone()), Program::default());
+    assert_eq!(stays(&plan), [("playlists".to_owned(), true)]);
+    assert!(perform(&plan, true, &Fake::default()).is_clean());
+    assert!(root.join("else/1.m3u8").exists() && exists(&data.join("playlists")));
 }
 
 #[test]

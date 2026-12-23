@@ -1034,7 +1034,8 @@ impl PopupWin {
 
     /// The prompt window was activated: its EDIT takes the focus.
     pub fn activated(&mut self, ui: &mut Ui) {
-        if let Body::Uninstall(u) = &self.body {
+        if let Body::Uninstall(u) = &mut self.body {
+            u.shown();
             for tip in u.tips() {
                 ui.add(tip);
             }
@@ -1898,7 +1899,7 @@ impl Handler for PopupWin {
             match m {
                 MouseEvent::Move(x, y) if u.at(x, y) != u.hover => u.hover = u.at(x, y),
                 MouseEvent::Move(..) => return false,
-                MouseEvent::Down(x, y) | MouseEvent::Double(x, y) => u.down = u.at(x, y),
+                MouseEvent::Down(x, y) | MouseEvent::Double(x, y) => u.press_at(x, y),
                 MouseEvent::Up(x, y) => {
                     if let Some(part) = u.down.take().filter(|&d| u.at(x, y) == Some(d)) {
                         answer = u.press(part);

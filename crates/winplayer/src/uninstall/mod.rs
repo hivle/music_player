@@ -50,21 +50,29 @@ const OWN_FILES: [&str; 8] = [
     "tagcache.txt",
 ];
 
+/// Lists up to this number are taken for WinPlayer's without a name in the
+/// settings; a year is not.
+const UNNAMED_IDS: u64 = 1000;
+
 const PLAYLISTS: &str = "playlists";
 const COVERS: &str = "covers";
 
 /// Whether WinPlayer writes a file of this name in the folder `sub` of its
 /// data folder (`""` = the data folder itself). A `.tmp` is what an
 /// interrupted save leaves (`paths::write_file_atomic`). `playlists`: the
-/// ids of the user's playlists, which are file names without the extension.
+/// ids of the playlists the settings have a name for.
 pub fn is_own_file(sub: &str, name: &str, playlists: &[String]) -> bool {
     let name = name.strip_suffix(".tmp").unwrap_or(name);
     match sub {
         "" => OWN_FILES.contains(&name),
-        // A number is an id, also of a list the settings no longer name.
+        // WinPlayer calls its lists 1, 2, 3 … The app also shows any other
+        // list it finds there ("Summer.m3u8", "2019.m3u8"), but that is a
+        // file the user put there. A small number is ours even if the
+        // settings do not name it (any more).
         PLAYLISTS => name.strip_suffix(".m3u8").is_some_and(|id| {
-            !id.is_empty()
-                && (id.bytes().all(|b| b.is_ascii_digit()) || playlists.iter().any(|p| p == id))
+            id.parse::<u64>().is_ok_and(|n| {
+                n.to_string() == id && (n < UNNAMED_IDS || playlists.iter().any(|p| p == id))
+            })
         }),
         // `covers::thumb_name`: 16 hexadecimal digits, `_`, the size.
         COVERS => name
@@ -100,7 +108,7 @@ pub struct Extra {
 pub struct Places {
     /// The data folder.
     pub data: PathBuf,
-    /// The ids of the user's playlists.
+    /// The ids of the playlists the settings have a name for.
     pub playlists: Vec<String>,
     /// Folders with things of the user's: the home folder, those in it,
     /// the music folders. A data folder that is one of them or holds one is
@@ -176,6 +184,33 @@ pub struct Plan {
     pub unread: Vec<Failure>,
     /// What can be done about the program itself.
     pub program: Program,
+    /// Which folders were looked in: only in these very ones is anything
+    /// deleted.
+    pub(crate) looked: Vec<(PathBuf, FolderId)>,
+}
+
+/// Tells a folder from another one that took its place: where it really is
+/// and (Unix) which one it is on the disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FolderId(PathBuf, Option<(u64, u64)>);
+
+impl FolderId {
+    fn of(dir: &Path) -> Option<FolderId> {
+        let real = std::fs::canonicalize(dir).ok()?;
+        let id = disk_id(&real);
+        Some(FolderId(real, id))
+    }
+}
+
+#[cfg(unix)]
+fn disk_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn disk_id(_: &Path) -> Option<(u64, u64)> {
+    None
 }
 
 /// `path` without links, for comparing (itself if it does not exist).
@@ -186,11 +221,15 @@ fn real(path: &Path) -> PathBuf {
 /// The data folder is a disk, or is or holds one of the user's folders.
 fn is_shared(data: &Path, users: &[PathBuf]) -> bool {
     let data = real(data);
+    // (Not by name alone: a disk may not care about capitals, or show a
+    // folder in two places.)
+    let id = disk_id(&data);
+    let same = |d: &Path| d == data || (id.is_some() && disk_id(d) == id);
     data.parent().is_none()
         || users
             .iter()
             .filter(|u| !u.as_os_str().is_empty())
-            .any(|u| real(u).starts_with(&data))
+            .any(|u| real(u).ancestors().any(same))
 }
 
 fn is_link(path: &Path) -> bool {
@@ -216,6 +255,15 @@ impl Plan {
             );
             for sub in subs {
                 let dir = places.data.join(sub);
+                // Is it really there? (However the system calls what leads
+                // elsewhere: a junction, a mounted disk.)
+                if real(&dir) != real(&places.data).join(sub) {
+                    plan.stays.push(Stay {
+                        path: dir,
+                        link: true,
+                    });
+                    continue;
+                }
                 plan.look_in(&dir, &|name| own(sub, name), &[], true);
                 plan.folders.push(dir);
             }
@@ -258,6 +306,9 @@ impl Plan {
         mention: bool,
     ) -> Vec<&'static str> {
         let mut found = Vec::new();
+        if let Some(id) = FolderId::of(dir) {
+            self.looked.push((dir.to_owned(), id));
+        }
         let entries = match std::fs::read_dir(dir) {
             Ok(e) => e,
             Err(e) => {
@@ -289,6 +340,13 @@ impl Plan {
             }
         }
         found
+    }
+
+    /// Whether `dir` is still the folder that was looked in, and not a link
+    /// or another one in its place.
+    fn unchanged(&self, dir: &Path) -> bool {
+        let then = self.looked.iter().find(|(d, _)| d == dir).map(|(_, id)| id);
+        then.is_some() && then == FolderId::of(dir).as_ref()
     }
 
     /// Whether something in `dir` was to stay.
@@ -342,10 +400,13 @@ impl Report {
     }
 }
 
-/// Deletes a plain file; one that is gone is fine.
-fn delete_file(path: &Path, failed: &mut Vec<Failure>) {
+/// Deletes a plain file in the folder that was looked in; one that is gone
+/// is fine.
+fn delete_file(plan: &Plan, path: &Path, failed: &mut Vec<Failure>) {
     let result = match std::fs::symlink_metadata(path) {
-        Ok(m) if m.is_file() => std::fs::remove_file(path),
+        Ok(m) if m.is_file() && path.parent().is_some_and(|d| plan.unchanged(d)) => {
+            std::fs::remove_file(path)
+        }
         Ok(_) => {
             return failed.push(Failure {
                 path: path.to_owned(),
@@ -377,7 +438,7 @@ pub fn perform(plan: &Plan, program: bool, system: &dyn System) -> Report {
     let failed = &mut report.failed;
     system.begin();
     for f in &plan.files {
-        delete_file(f, failed);
+        delete_file(plan, f, failed);
     }
     let mut installed = false;
     match &plan.program {
@@ -398,6 +459,16 @@ pub fn perform(plan: &Plan, program: bool, system: &dyn System) -> Report {
         Program::Keep(..) => {}
     }
     for d in &plan.folders {
+        // (Windows would remove a junction as if it was a folder.)
+        if exists(d) && !plan.unchanged(d) {
+            if !failed.iter().any(|f| f.path.starts_with(d)) {
+                failed.push(Failure {
+                    path: d.clone(),
+                    reason: Reason::Changed,
+                });
+            }
+            continue;
+        }
         match std::fs::remove_dir(d) {
             // What keeps it is known already.
             Err(_) if failed.iter().any(|f| f.path.starts_with(d)) => {}

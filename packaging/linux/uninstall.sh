@@ -29,12 +29,13 @@ own_files() { # prints them, one per line
         tagcache.rs.txt library.idx tagcache.txt; do
         printf '%s\n' "$f" "$f.tmp"
     done
-    # Lists are called by number, or as playlists.order says.
-    order=$(sed -n 's/^playlists\.order=//p' settings.ini 2>/dev/null || true)
+    # Lists are called 1, 2, 3 ...; others, and big numbers without a name in
+    # the settings, are files the user put there.
     if [ ! -L playlists ]; then
         for f in playlists/*.m3u8 playlists/*.m3u8.tmp; do
             id=${f#playlists/}; id=${id%.tmp}; id=${id%.m3u8}
-            case $id in *[!0-9]*) case "|$order|" in *"|$id|"*) ;; *) continue ;; esac ;; esac
+            case $id in '' | 0?* | *[!0-9]*) continue ;; esac
+            [ ${#id} -le 3 ] || grep -q "^playlists\.name\.$id=" settings.ini 2>/dev/null || continue
             printf '%s\n' "$f"
         done
     fi
@@ -58,7 +59,11 @@ if [ -n "$data_too" ] && [ -d "$data" ]; then
     holds() { case "$(cd -- "$1" 2>/dev/null && pwd -P)/" in "$here"/*) shared=1 ;; esac; }
     [ "$here" != / ] || shared=1
     holds "$HOME"
-    holds "$HOME/Music"
+    for d in Desktop Documents Downloads Movies Music Pictures Public Videos .config .local/share; do
+        holds "$HOME/$d"
+    done
+    holds "$config"
+    holds "$share"
     folders=$(sed -n 's/^library\.folders=//p' "$data/settings.ini" 2>/dev/null || true)
     while [ -n "$folders" ]; do
         holds "${folders%%|*}"
@@ -68,13 +73,16 @@ if [ -n "$data_too" ] && [ -d "$data" ]; then
         echo "uninstall: $data also holds other things of yours; nothing in it is deleted." >&2
         exit 1
     fi
-    for exe in /proc/[0-9]*/exe; do
-        case $(readlink "$exe" 2>/dev/null || true) in
-            "$bin" | "$bin (deleted)")
-                echo "uninstall: WinPlayer is running. Exit it first (it would save its data again)." >&2
-                exit 1 ;;
-        esac
-    done
+    not_running() { # also not from another place, or an AppImage
+        for exe in /proc/[0-9]*/exe; do
+            case $(readlink "$exe" 2>/dev/null || true) in
+                "$bin" | */winplayer | */winplayer' (deleted)' | */WinPlayer | */WinPlayer' (deleted)')
+                    echo "uninstall: WinPlayer is running. Exit it first (it would save its data again)." >&2
+                    exit 1 ;;
+            esac
+        done
+    }
+    not_running
     n=$(cd -- "$data" && own_files | existing | wc -l)
     echo "Deletes $((n)) files of WinPlayer in $data:"
     echo "settings, playlists, play history, the library list and covers."
@@ -83,6 +91,7 @@ if [ -n "$data_too" ] && [ -d "$data" ]; then
         printf 'Delete them? [y/N] '
         read -r answer || answer=
         case $answer in y | Y | yes | YES) ;; *) echo "Nothing was removed."; exit 1 ;; esac
+        not_running
     fi
 fi
 

@@ -57,7 +57,7 @@ Closing the window can leave the music playing; the Dock icon or the note in the
 
 ### Uninstall
 
-Settings ▾ → Options → **Uninstall WinPlayer…** deletes WinPlayer's settings, playlists, play history and library list, and the program too if you leave that box ticked (it goes to the Recycle Bin or Trash; what `install.sh` installed is removed). It shows the folder first and asks. Your music files are never touched, and neither are other files in that folder or playlists you exported elsewhere. Where WinPlayer cannot remove the program itself, it opens the folder so you can delete the file.
+Settings ▾ → Options → **Uninstall WinPlayer…** deletes WinPlayer's settings, playlists, play history and library list, and the program too if you leave that box ticked (it goes to the Recycle Bin or Trash; what `install.sh` installed is removed). It shows the folder first and asks. Your music files are never touched, and neither are other files in that folder (also playlist files you put there yourself) or playlists you exported elsewhere. Where WinPlayer cannot remove the program itself, it opens the folder so you can delete the file.
 
 By hand: delete the program and the folder `%APPDATA%\WinPlayer` (Windows), `~/.config/winplayer` (Linux; `./uninstall.sh --data` does both) or `~/Library/Application Support/WinPlayer` (macOS).
 

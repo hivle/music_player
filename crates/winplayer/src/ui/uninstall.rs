@@ -3,6 +3,7 @@
 //! window); it only draws and answers with an [`Answer`].
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use wp_ui::geom::Rect;
 use wp_ui::gfx::{self, TextStyle};
@@ -16,6 +17,10 @@ use wp_ui::widget::{Key, Widget, WidgetBase};
 use super::draw;
 use super::text::{self, tr};
 use crate::uninstall::{file_name, Failure, Keep, Plan, Program, Reason, Report};
+
+/// So long "Uninstall" takes no click: the second one of a double click in
+/// the menu may land on it. (Windows lets the user have up to 0.9 s.)
+const DEAF: Duration = Duration::from_millis(900);
 
 const W: f32 = 312.0;
 const PAD: f32 = 3.0;
@@ -80,6 +85,7 @@ pub(super) struct UninstallBody {
     keys: bool,
     pub hover: Option<Part>,
     pub down: Option<Part>,
+    opened: Instant,
 }
 
 fn style(look: Look) -> TextStyle {
@@ -134,8 +140,10 @@ fn shorten(path: &str, fits: impl Fn(&str) -> bool) -> String {
 fn trash_name() -> &'static str {
     if cfg!(windows) {
         tr("the Recycle Bin", "回收站")
-    } else {
+    } else if cfg!(target_os = "macos") {
         tr("the Trash", "废纸篓")
+    } else {
+        tr("the Trash", "回收站")
     }
 }
 
@@ -150,8 +158,11 @@ fn program_note(p: &Program) -> String {
         }
         Program::Trash(_) if zh => format!("{name} 将移到{trash}。"),
         Program::Trash(_) => format!("{name} goes to {trash}."),
-        Program::Show(_) if zh => format!("将打开所在文件夹，请自行删除 {name}。"),
-        Program::Show(_) => format!("Its folder opens; you delete {name}."),
+        Program::Show(_) => tr(
+            "Its folder will open so you can delete it.",
+            "将打开所在文件夹，请自行删除程序。",
+        )
+        .into(),
         Program::Keep(_, why) => match why {
             Keep::Development => tr(
                 "Not possible: this is a development build.",
@@ -159,7 +170,7 @@ fn program_note(p: &Program) -> String {
             )
             .into(),
             Keep::Permission => tr(
-                "Not possible: you may not delete it.",
+                "Not possible: no permission to delete it.",
                 "无法删除：没有删除权限。",
             )
             .into(),
@@ -228,7 +239,7 @@ impl UninstallBody {
             )
         } else {
             tr(
-                "Your settings, playlists, play history and the library list are deleted from this folder:",
+                "Your settings, playlists, play history and library list will be deleted from this folder:",
                 "将从此处删除设置、歌单、播放历史和音乐库列表：",
             )
         };
@@ -278,7 +289,13 @@ impl UninstallBody {
             keys: false,
             hover: None,
             down: None,
+            opened: Instant::now(),
         }
+    }
+
+    /// It is on screen now.
+    pub fn shown(&mut self) {
+        self.opened = Instant::now();
     }
 
     pub fn size(&self) -> (f32, f32) {
@@ -310,6 +327,13 @@ impl UninstallBody {
     pub fn at(&self, x: f32, y: f32) -> Option<Part> {
         let hit = |p: &Part| self.rect(*p).contains(x, y);
         self.parts().iter().copied().find(hit)
+    }
+
+    /// The mouse button went down there.
+    pub fn press_at(&mut self, x: f32, y: f32) {
+        let early = self.opened.elapsed() < DEAF;
+        let part = self.at(x, y);
+        self.down = part.filter(|p| *p != Part::Uninstall || !early);
     }
 
     /// What can be used.
@@ -604,6 +628,15 @@ mod tests {
             assert_eq!(b.at(r.cx(), r.cy()), Some(p));
         }
         assert_eq!(b.at(w / 2.0, 12.0), None);
+        // The second click of a double click in the menu does not count.
+        let r = b.rect(Part::Uninstall);
+        b.opened = Instant::now();
+        b.press_at(r.cx(), r.cy());
+        assert_eq!(b.down, None);
+        let long_ago = Instant::now().checked_sub(DEAF);
+        b.opened = long_ago.expect("the computer runs for a second");
+        b.press_at(r.cx(), r.cy());
+        assert_eq!(b.down, Some(Part::Uninstall));
 
         // A program that stays: the tick is off and cannot be used.
         let mut b = UninstallBody::new(&plan(Program::Keep("/usr/bin/x".into(), Keep::Permission)));

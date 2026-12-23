@@ -105,6 +105,14 @@ itself; the module docs of `uninstall` have the rules. In short:
 3. With nothing to tell the app quits; else a message says what is left and
    its OK quits.
 
+A list is WinPlayer's if it is called by a number WinPlayer gives (up to 999,
+or any the settings have a name for). The app also shows other lists it finds
+in `playlists`; those are the user's files and stay. Right before each deletion
+`perform` checks that the folder is still the one the plan looked in (its real
+path, on Unix also device and inode), so a link put in its place is not
+followed. For its first 0.9 s the question takes no click on "Uninstall": the
+second click of a double click in the menu could land there.
+
 **A new file in the data folder has to be added to `OWN_FILES` (or
 `is_own_file`) and to `packaging/linux/uninstall.sh`**, or it stays behind.
 

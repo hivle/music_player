@@ -63,8 +63,8 @@ mod os {
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumePathNameW};
     use windows::Win32::UI::Shell::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE,
-        SHFILEOPSTRUCTW,
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
+        FOF_NO_CONNECTED_ELEMENTS, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
     };
 
     use super::*;
@@ -120,7 +120,12 @@ mod os {
             let mut op = SHFILEOPSTRUCTW {
                 wFunc: FO_DELETE,
                 pFrom: PCWSTR(from.as_ptr()),
-                fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
+                fFlags: (FOF_ALLOWUNDO
+                    | FOF_NOCONFIRMATION
+                    | FOF_NOERRORUI
+                    | FOF_SILENT
+                    | FOF_NO_CONNECTED_ELEMENTS)
+                    .0 as u16,
                 ..Default::default()
             };
             // SAFETY: `op` and the list it points to outlive the call.
@@ -225,7 +230,10 @@ mod os {
 
     #[cfg(target_os = "linux")]
     fn data_home(home: &Path) -> PathBuf {
-        var("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"))
+        // (A relative one is to be ignored, says the XDG specification.)
+        var("XDG_DATA_HOME")
+            .filter(|d| d.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share"))
     }
 
     /// The user's trash, if it is on the disk `path` is on (moving is then

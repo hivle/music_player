@@ -1123,6 +1123,17 @@ impl App {
         self.playlists.all()
     }
 
+    /// The ids of the playlists the settings have a name for: those made
+    /// here, and not each file that was found in the folder.
+    pub fn named_playlists(&self) -> Vec<String> {
+        let named = |id: &str| {
+            let key = format!("{}{id}", playlists::KEY_NAME_PREFIX);
+            self.settings.get(&key).is_some()
+        };
+        let ids = self.playlists().iter().map(|l| &l.key);
+        ids.filter(|id| named(id)).cloned().collect()
+    }
+
     /// A user playlist.
     pub fn playlist(&self, id: PlaylistId) -> Option<&UserList> {
         self.playlists.get(id)
