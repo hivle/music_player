@@ -440,6 +440,8 @@ impl FakeModel {
                 over_borderless: false,
                 auto_mini: false,
                 edge_hide: false,
+                tray_only: false,
+                tray_icon: true,
                 less_motion: false,
                 bars: true,
                 resume: true,
@@ -1299,6 +1301,7 @@ impl ViewModel for FakeModel {
             Command::SetOverBorderless(on) => self.settings.over_borderless = on,
             Command::SetAutoMini(on) => self.settings.auto_mini = on,
             Command::SetEdgeHide(on) => self.settings.edge_hide = on,
+            Command::SetTrayOnly(on) => self.settings.tray_only = on,
             Command::SetBars(on) => self.settings.bars = on,
             Command::SetResume(on) => self.settings.resume = on,
             Command::SetNotify(on) => self.settings.notify = on,
@@ -1321,6 +1324,7 @@ impl ViewModel for FakeModel {
             | Command::OpenPaths(_)
             | Command::OpenUpdate
             | Command::Minimized
+            | Command::HideToTray
             | Command::Close
             | Command::Exit => {}
         }

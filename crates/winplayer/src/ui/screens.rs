@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use wp_ui::geom::Rect;
 use wp_ui::theme::{self, Mode};
-use wp_ui::window::{self, CloseBy, WinId, Window, WindowOptions};
+use wp_ui::window::{self, CloseBy, PlaceEvent, WinId, Window, WindowOptions};
 
 use super::main_window::MainWin;
 use super::metrics;
@@ -89,6 +89,8 @@ pub(super) enum Do {
     /// The user closes the window (its ×, Alt+F4, the taskbar): asks the
     /// first time, else closes.
     CloseButton,
+    /// The user minimises a window that has no taskbar button.
+    Minimise,
     /// The answer to the message on screen: hand it over, close it.
     Answer(bool),
     /// Show the next message, if none is on screen.
@@ -507,6 +509,10 @@ impl Shared {
                     model_changed = true;
                 }
                 Do::CloseButton => self.close_button(),
+                Do::Minimise => {
+                    self.minimise();
+                    model_changed = true;
+                }
                 Do::Close(level) => self.close_popups(level, false),
                 Do::Answer(yes) => {
                     let done = self.messages.borrow_mut().pop_front();
@@ -602,6 +608,53 @@ impl Shared {
         );
     }
 
+    /// The user minimises the window: into the tray if it has no taskbar
+    /// button. Asked now: the tray icon may have gone, and the button is
+    /// back then.
+    fn minimise(self: &Rc<Self>) {
+        self.reread();
+        if !self.snap().settings.no_button() {
+            return self.minimise_window();
+        }
+        if let Ok(mut m) = self.model.try_borrow_mut() {
+            m.command(Command::HideToTray);
+        }
+    }
+
+    /// Minimises the window the user sees.
+    fn minimise_window(&self) {
+        self.close_popups(0, false);
+        if let Some(w) = self.owner_win(self.top_owner()) {
+            w.on_ui(|ui| ui.minimize());
+        }
+    }
+
+    /// A window's [`Handler::place`](wp_ui::window::Handler::place).
+    pub fn window_place(&self, o: Owner, e: PlaceEvent) -> bool {
+        if self.edge_place(o, e) {
+            return true;
+        }
+        // Without a button in the taskbar a minimised window would leave
+        // its title at the bottom of the screen (Windows), or an icon in the
+        // Dock.
+        let asked = matches!(e, PlaceEvent::Minimize | PlaceEvent::Minimized);
+        let hide = asked && self.snap.borrow().settings.no_button();
+        if hide {
+            self.send(Do::Minimise);
+        }
+        hide
+    }
+
+    /// The windows have a taskbar button, or none.
+    fn sync_button(&self) {
+        let none = self.snap.borrow().settings.no_button();
+        for o in [Owner::Main, Owner::Mini] {
+            if let Some(w) = self.owner_win(o) {
+                w.set_skip_taskbar(none);
+            }
+        }
+    }
+
     /// The window the user sees.
     fn top_owner(&self) -> Owner {
         if self.owner_id(Owner::Mini).is_some() {
@@ -685,6 +738,7 @@ impl Shared {
         }
         self.edge_sync(false);
         self.sync_on_top();
+        self.sync_button();
         let main = self.main.borrow().clone();
         if let Some(m) = main.filter(Window::alive) {
             m.with::<MainWin, _>(|h, ui| h.sync(ui, &snap, missed));
@@ -818,6 +872,7 @@ impl Shared {
             // Not over a full-screen window the user went to (`sync_on_top`
             // follows and knows the strip's own monitor).
             topmost: self.snap().settings.mini_on_top && self.cover.get().is_none(),
+            skip_taskbar: self.snap().settings.no_button(),
             ..WindowOptions::default()
         };
         if let Some(w) = Window::create(opts, MiniWin::new(self.clone())) {
@@ -1042,6 +1097,7 @@ impl Screens {
             pos: opts.pos,
             resize: window::Resize::Both,
             min_size: (metrics::MIN_W, metrics::MIN_H),
+            skip_taskbar: snap.settings.no_button(),
             ..WindowOptions::default()
         };
         let main = Window::create(wo, MainWin::new(sh.clone()))?;
@@ -1125,17 +1181,7 @@ impl Screens {
     pub fn to_background(&self, how: Background) {
         match how {
             Background::Tray | Background::Dock => self.hide(),
-            Background::Minimise => self.minimise(),
-        }
-    }
-
-    /// Minimises the window the user sees.
-    fn minimise(&self) {
-        self.sh.close_popups(0, false);
-        if let Some(w) = self.sh.owner_win(Owner::Mini) {
-            w.with::<MiniWin, _>(|_, ui| ui.minimize());
-        } else if let Some(w) = self.sh.owner_win(Owner::Main) {
-            w.with::<MainWin, _>(|_, ui| ui.minimize());
+            Background::Minimise => self.sh.minimise_window(),
         }
     }
 

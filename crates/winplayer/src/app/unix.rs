@@ -557,6 +557,12 @@ impl Host for Inner {
         }
     }
 
+    /// (On Linux not before the panel has said so: nobody tells when there
+    /// is none.)
+    fn tray_icon(&self) -> bool {
+        self.has_tray() || (cfg!(target_os = "macos") && self.desktop.borrow().is_none())
+    }
+
     /// (Unlike on Windows a notification needs no tray icon.)
     fn ui_hidden(&self) -> bool {
         self.desktop.borrow().is_some() && self.ui_hidden.borrow().as_ref().is_some_and(|f| f())

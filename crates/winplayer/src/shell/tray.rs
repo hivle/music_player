@@ -31,6 +31,12 @@ use crate::app::{Command, WM_APP_TRAY};
 
 const TRAY_ID: u32 = 1;
 
+/// There is a notification area: Explorer runs.
+pub fn has_area() -> bool {
+    // SAFETY: plain query for a window by its class.
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok()
+}
+
 /// The tray icon of one owner window.
 #[derive(Debug)]
 pub struct Tray {
@@ -100,8 +106,7 @@ impl Tray {
     /// The icon is in the notification area. (Not while Explorer is gone:
     /// it takes the notification area with it and says nothing.)
     pub fn is_added(&self) -> bool {
-        // SAFETY: plain query for a window by its class.
-        self.added && unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok()
+        self.added && has_area()
     }
 
     /// Explorer restarted (`TaskbarCreated`) or the DPI changed: re-render

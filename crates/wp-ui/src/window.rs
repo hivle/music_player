@@ -837,6 +837,127 @@ fn set_dark_frame(hwnd: HWND, dark: bool) {
 }
 
 // ---------------------------------------------------------------------------
+// A window without a taskbar button
+// ---------------------------------------------------------------------------
+
+/// The taskbar has a button for every visible window that nobody owns. A
+/// window with a hidden owner has none, whoever asks and whenever: after it
+/// was hidden and shown, and for a new Explorer. That is the way Windows'
+/// documentation names ("Managing Taskbar Buttons") besides
+/// `WS_EX_TOOLWINDOW`, which would take the window out of Alt+Tab as well;
+/// with a hidden owner it stays there.
+///
+/// Explorer looks at the owner when a window appears or is activated, not
+/// when it changes. So that the button goes and comes at once, without
+/// hiding the window, `ITaskbarList` is asked for it too. That alone would
+/// not do: Explorer forgets a `DeleteTab` when the window is shown again,
+/// and when it restarts.
+///
+/// Each window has an owner of its own: Alt+Tab shows one window of those
+/// with the same root owner, the one used last, and that may be the hidden
+/// main window.
+mod no_button {
+    use super::*;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
+
+    extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        // `taskkill` asks every top-level window to close. This one would
+        // take the window it owns along, past all that is to be saved.
+        if msg == WM_CLOSE {
+            return LRESULT(0);
+        }
+        // SAFETY: default processing.
+        unsafe { DefWindowProcW(h, msg, wp, lp) }
+    }
+
+    /// A new hidden window to own one.
+    pub(super) fn owner() -> Option<HWND> {
+        // SAFETY: registers a class (again: refused) and creates a window
+        // that is never shown.
+        unsafe {
+            let inst = GetModuleHandleW(None).ok()?;
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(proc_),
+                hInstance: inst.into(),
+                lpszClassName: w!("WinPlayerNoButton"),
+                ..Default::default()
+            };
+            RegisterClassExW(&wc);
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("WinPlayerNoButton"),
+                w!("WinPlayer"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(inst.into()),
+                None,
+            )
+            .ok()
+        }
+    }
+
+    /// Destroys it, once it owns nothing (or what it owns is going).
+    pub(super) fn release(held: &Cell<HWND>) {
+        let h = held.replace(HWND::default());
+        if !h.is_invalid() {
+            // SAFETY: our own window.
+            unsafe {
+                let _ = DestroyWindow(h);
+            }
+        }
+    }
+
+    fn tab(h: HWND, on: bool) {
+        // SAFETY: COM calls on the UI thread, with our own window. Without
+        // Explorer they fail, and there is no button to care for.
+        unsafe {
+            let list: windows::core::Result<ITaskbarList> =
+                CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER);
+            if let Ok(l) = list {
+                if l.HrInit().is_ok() {
+                    let _ = if on { l.AddTab(h) } else { l.DeleteTab(h) };
+                }
+            }
+        }
+    }
+
+    pub(super) fn set(h: HWND, held: &Cell<HWND>, on: bool) {
+        // SAFETY: plain calls on our own windows. For a top-level window
+        // GWLP_HWNDPARENT is its owner.
+        unsafe {
+            if on == !held.get().is_invalid() {
+                return;
+            }
+            let shown = IsWindowVisible(h).as_bool();
+            if on {
+                if GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+                    return;
+                }
+                let Some(o) = owner() else { return };
+                held.set(o);
+                SetWindowLongPtrW(h, GWLP_HWNDPARENT, o.0 as isize);
+            } else {
+                SetWindowLongPtrW(h, GWLP_HWNDPARENT, 0);
+            }
+            // (A hidden window has no button.)
+            if shown {
+                tab(h, !on);
+            }
+            if !on {
+                release(held);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Window
 // ---------------------------------------------------------------------------
 
@@ -871,6 +992,8 @@ struct Shared {
     internal_size: Cell<bool>,
     quit_on_close: bool,
     no_activate: bool,
+    /// The hidden window that owns this one while it has no taskbar button.
+    no_button: Cell<HWND>,
     pending_layout: Cell<bool>,
     pending_capture: Cell<bool>,
     pending_paint: Cell<bool>,
@@ -881,6 +1004,8 @@ struct Shared {
     /// changed, and the handler has not been told.
     pending_moved: Cell<Option<bool>>,
     pending_screens: Cell<bool>,
+    /// It was minimised, and the handler has not been told.
+    pending_minimized: Cell<bool>,
     /// The pointer left while the state was busy.
     pending_left: Cell<bool>,
     state: RefCell<State>,
@@ -971,12 +1096,14 @@ impl Window {
             internal_size: Cell::new(true),
             quit_on_close: opts.quit_on_close,
             no_activate: opts.no_activate,
+            no_button: Cell::new(HWND::default()),
             pending_layout: Cell::new(false),
             pending_capture: Cell::new(false),
             pending_paint: Cell::new(false),
             pending_close: Cell::new(None),
             pending_moved: Cell::new(None),
             pending_screens: Cell::new(false),
+            pending_minimized: Cell::new(false),
             pending_left: Cell::new(false),
             pending_theme: Cell::new(false),
             state: RefCell::new(State {
@@ -1003,6 +1130,11 @@ impl Window {
         if opts.tool {
             ex |= WS_EX_TOOLWINDOW;
         }
+        let mut owner = opts.owner.map(WinId::hwnd);
+        if opts.skip_taskbar && owner.is_none() {
+            owner = no_button::owner();
+            shared.no_button.set(owner.unwrap_or_default());
+        }
         let title = gfx::wide(&opts.title);
         let raw = Rc::into_raw(shared.clone());
         // SAFETY: creates our window; `raw` is handed to WM_NCCREATE, which
@@ -1018,7 +1150,7 @@ impl Window {
                 0,
                 opts.size.0 as i32,
                 opts.size.1 as i32,
-                opts.owner.map(WinId::hwnd),
+                owner,
                 None,
                 Some(inst.into()),
                 Some(raw.cast()),
@@ -1031,6 +1163,7 @@ impl Window {
                 // SAFETY: `raw` came from Rc::into_raw above and was not stored.
                 unsafe { drop(Rc::from_raw(raw)) };
             }
+            no_button::release(&shared.no_button);
             return None;
         };
         let dpi = dpi_of(hwnd);
@@ -1160,6 +1293,16 @@ impl Window {
     /// Stops a timer of the app.
     pub fn kill_timer(&self, id: usize) {
         self.plat().kill_timer(id.max(USER_TIMER_BASE));
+    }
+
+    /// Without a taskbar button from now on, or with one again. The window
+    /// stays as it is on the screen and in Alt+Tab, and keeps the keyboard.
+    /// Also while a handler of it runs. (Not for windows with an owner:
+    /// they have none.)
+    pub fn set_skip_taskbar(&self, on: bool) {
+        if self.alive() {
+            no_button::set(self.hwnd(), &self.shared.no_button, on);
+        }
     }
 
     /// Hides the window.
@@ -1304,6 +1447,7 @@ fn flush_pending(s: &Rc<Shared>) {
             || s.pending_theme.get()
             || s.pending_moved.get().is_some()
             || s.pending_screens.get()
+            || s.pending_minimized.get()
             || s.pending_left.get();
         if !any {
             break;
@@ -1343,6 +1487,9 @@ fn flush_pending(s: &Rc<Shared>) {
             st.tracking_nc_leave = false;
             st.ui.pointer_left(st.handler.as_mut());
             pointer_on(st, false);
+        }
+        if s.pending_minimized.replace(false) {
+            st.ui.tell_place(st.handler.as_mut(), PlaceEvent::Minimized);
         }
         if s.pending_screens.replace(false) {
             st.ui.tell_place(st.handler.as_mut(), PlaceEvent::Screens);
@@ -1630,6 +1777,9 @@ fn reentrant(s: &Shared, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_SIZE => {
+                if wp.0 == SIZE_MINIMIZED as usize {
+                    s.pending_minimized.set(true);
+                }
                 s.pending_layout.set(true);
                 LRESULT(0)
             }
@@ -1761,6 +1911,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             st.ui.plat = PlatformWin::null();
         }
         s.hwnd.set(HWND::default());
+        if !s.no_button.get().is_invalid() {
+            // (Now it would destroy this window a second time.)
+            let s = s.clone();
+            defer(move || no_button::release(&s.no_button));
+        }
         // SAFETY: clears our slot and drops the reference it held (made by
         // Rc::into_raw in create); `s` keeps the object alive until we return.
         unsafe {
@@ -1983,6 +2138,7 @@ fn on_message(s: &Shared, st: &mut State, hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             WM_SIZE => {
                 if wp.0 == SIZE_MINIMIZED as usize {
                     st.ui.minimized();
+                    s.pending_minimized.set(true);
                 } else {
                     let (w, hh) = ((lp.0 & 0xFFFF) as u32, ((lp.0 >> 16) & 0xFFFF) as u32);
                     resized(st, w, hh);

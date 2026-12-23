@@ -408,7 +408,11 @@ fn caption_items() -> Vec<CapItem> {
         item(CapKind::Skin, 26.0, skin_tooltip()),
         item(CapKind::Settings, 34.0, tr("Settings", "设置").into()),
         item(CapKind::Mini, 26.0, tr("Mini mode", "迷你模式").into()),
-        item(CapKind::Minimize, 26.0, tr("Minimise", "最小化").into()),
+        item(
+            CapKind::Minimize,
+            26.0,
+            text::tray_only::minimise(false).into(),
+        ),
         item(CapKind::Close, 38.0, tr("Close", "关闭").into()),
     ];
     if !front::on_top_support().0 {
@@ -781,12 +785,19 @@ impl MainWin {
         }
         if let Some(id) = ids.caption {
             let tip = close_tooltip(&s.settings);
+            let min_tip = text::tray_only::minimise(s.settings.no_button());
             let pinned = s.settings.on_top;
             let pin_changed = old.as_ref().is_some_and(|o| o.settings.on_top != pinned);
             ui.update::<CaptionBar, _>(id, |cb| {
                 if let Some(it) = cb.items.last_mut() {
                     if it.tooltip != tip {
                         it.tooltip = tip.into();
+                    }
+                }
+                let min = |it: &&mut CapItem| it.kind == CapKind::Minimize;
+                if let Some(it) = cb.items.iter_mut().find(min) {
+                    if it.tooltip != min_tip {
+                        it.tooltip = min_tip.into();
                     }
                 }
                 let kind = if pinned {
@@ -1831,6 +1842,7 @@ impl Handler for MainWin {
                     Anchor::settings(self.w - 9.0),
                 ),
                 CapKind::Mini => self.sh.cmd(Command::SetMini(true)),
+                CapKind::Minimize if s.settings.no_button() => self.sh.send(Do::Minimise),
                 CapKind::Minimize => {
                     ui.minimize();
                     self.sh.cmd(Command::Minimized);
@@ -2099,7 +2111,7 @@ impl Handler for MainWin {
     }
 
     fn place(&mut self, _ui: &mut Ui, e: PlaceEvent) -> bool {
-        self.sh.edge_place(Owner::Main, e)
+        self.sh.window_place(Owner::Main, e)
     }
 
     fn files_dropped(&mut self, _ui: &mut Ui, paths: Vec<String>) {
@@ -2145,5 +2157,20 @@ mod tests {
         assert_eq!(close_tooltip(&s), "Close to the tray (keeps playing)");
         s.background = None;
         assert_eq!(close_tooltip(&s), "Close");
+    }
+
+    #[test]
+    fn the_minimise_button_says_where_it_goes() {
+        let mut s = SettingsState {
+            tray_icon: true,
+            ..SettingsState::default()
+        };
+        let tip = |s: &SettingsState| text::tray_only::minimise(s.no_button());
+        assert_eq!(tip(&s), "Minimise");
+        s.tray_only = true;
+        assert_ne!(tip(&s), "Minimise");
+        // The tray is gone: there is a taskbar button again.
+        s.tray_icon = false;
+        assert_eq!(tip(&s), "Minimise");
     }
 }

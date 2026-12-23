@@ -172,7 +172,10 @@ impl Desktop {
         let parts = Parts {
             mtm,
             menu: menu::MenuBar::install(mtm, target.clone(), zh),
-            status: config.tray.then(|| status::Status::new(mtm, target, zh)),
+            status: config.tray.then(|| {
+                let emit = emit.clone();
+                status::Status::new(mtm, target, zh, move || emit(Event::TrayChanged(false)))
+            }),
             media: config.media.then(|| media::Media::new(&emit)),
             notes: notify::Notes::new(&emit),
             panel: panel::Panels::new(emit.clone()),
@@ -191,7 +194,9 @@ impl Desktop {
     /// The menu-bar item is there: closing the window may hide it. (Should
     /// the item not fit beside a notch, the Dock icon is still a way back.)
     pub fn has_tray(&self) -> bool {
-        self.parts.as_ref().is_some_and(|p| p.status.is_some())
+        (self.parts.as_ref())
+            .and_then(|p| p.status.as_ref())
+            .is_some_and(|s| s.is_there())
     }
 
     /// Whether the system is in dark mode. (The window backend follows it

@@ -430,3 +430,96 @@ fn there_is_a_monitor() {
     assert_eq!((m.desk, m.bars), (m.rect, Bars::default()));
     w.destroy();
 }
+
+/// The owner of a window (`None`: nobody's, so it has a taskbar button).
+fn owner_of(w: &Window) -> Option<HWND> {
+    // SAFETY: plain query of our own window.
+    let o = unsafe { GetWindow(w.hwnd(), GW_OWNER) };
+    o.ok().filter(|o| !o.is_invalid())
+}
+
+/// The window is one that Alt+Tab shows: of a hidden owner's windows the one
+/// used last, and no tool window.
+fn in_alt_tab(w: &Window) -> bool {
+    // SAFETY: plain queries.
+    unsafe {
+        let h = w.hwnd();
+        let last = GetLastActivePopup(GetAncestor(h, GA_ROOTOWNER));
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        IsWindowVisible(h).as_bool() && last == h && ex & WS_EX_TOOLWINDOW.0 == 0
+    }
+}
+
+#[test]
+fn a_window_does_without_its_taskbar_button_and_stays_as_it_is() {
+    let _one = alone();
+    let (Some((w, seen)), Some((other, _))) = (window(false), window(false)) else {
+        return;
+    };
+    w.show(true);
+    pump();
+    assert!(owner_of(&w).is_none() && in_alt_tab(&w));
+    // SAFETY: plain query.
+    let front = || unsafe { GetForegroundWindow() };
+    let (rect, active) = (w.rect(), front());
+    seen.borrow_mut().activations.clear();
+    for _ in 0..3 {
+        w.set_skip_taskbar(true);
+        w.set_skip_taskbar(true);
+        pump();
+        let o = owner_of(&w).expect("a hidden owner");
+        // SAFETY: plain queries.
+        unsafe {
+            assert!(!IsWindowVisible(o).as_bool());
+            // `taskkill` asks it to close too: it must not take ours along.
+            SendMessageW(o, WM_CLOSE, None, None);
+            assert!(IsWindow(Some(o)).as_bool() && IsWindow(Some(w.hwnd())).as_bool());
+        }
+        assert!(w.visible());
+        // Not only until it is shown the next time. (Alt+Tab goes by the
+        // window of the owner's activated last: from the next time on.)
+        w.hide();
+        w.show(true);
+        pump();
+        assert_eq!(owner_of(&w), Some(o));
+        assert!(in_alt_tab(&w));
+        w.set_skip_taskbar(false);
+        pump();
+        assert!(owner_of(&w).is_none() && w.visible() && in_alt_tab(&w));
+        // SAFETY: plain query.
+        assert!(!unsafe { IsWindow(Some(o)) }.as_bool(), "no longer needed");
+    }
+    assert_eq!((w.rect(), front()), (rect, active));
+
+    // Each has an owner of its own: the hidden main window does not keep
+    // the strip out of Alt+Tab.
+    let opts = WindowOptions {
+        size: (200.0, 50.0),
+        skip_taskbar: true,
+        ..WindowOptions::default()
+    };
+    let strip = Window::create(opts, Rec(Rc::default())).expect("a window");
+    w.set_skip_taskbar(true);
+    let (a, b) = (owner_of(&w), owner_of(&strip));
+    assert!(a.is_some() && b.is_some() && a != b);
+    w.hide();
+    strip.show(true);
+    pump();
+    assert!(in_alt_tab(&strip));
+    // Windows minimised it by itself: the handler hears of it.
+    seen.borrow_mut().places.clear();
+    w.show(true);
+    w.plat().minimize();
+    pump();
+    assert!(seen.borrow().places.contains(&PlaceEvent::Minimized));
+    // The owner goes with its window; the other windows stay.
+    w.destroy();
+    strip.destroy();
+    pump();
+    for o in [a, b] {
+        // SAFETY: plain query.
+        assert!(!unsafe { IsWindow(o) }.as_bool());
+    }
+    assert!(other.alive());
+    other.destroy();
+}

@@ -117,6 +117,36 @@ pub fn albums(n: usize) -> String {
     }
 }
 
+/// How the app speaks of a window that is only in the tray (on a Mac: in the
+/// menu bar, and not in the Dock).
+pub mod tray_only {
+    use super::tr;
+
+    const MAC: bool = cfg!(target_os = "macos");
+
+    /// The entry of the Options menu.
+    pub fn option() -> &'static str {
+        if MAC {
+            tr("Show only in the menu bar", "只在菜单栏显示")
+        } else {
+            tr("Show only in the tray", "只在托盘显示")
+        }
+    }
+
+    /// The minimise button's tooltip; `on` = there is nothing to minimise
+    /// to but the tray.
+    pub fn minimise(on: bool) -> &'static str {
+        match (on, MAC) {
+            (false, _) => tr("Minimise", "最小化"),
+            (true, false) => tr("Minimise to the tray", "最小化到托盘"),
+            (true, true) => tr(
+                "Hide (the menu bar brings it back)",
+                "隐藏（可从菜单栏打开）",
+            ),
+        }
+    }
+}
+
 /// How the app speaks of closing the window while the music goes on, which
 /// depends on where the window goes ([`Background`]).
 pub mod closing {

@@ -192,6 +192,16 @@ impl Host for Inner {
         }
     }
 
+    fn tray_icon(&self) -> bool {
+        if self.shell_up.get() {
+            self.has_tray()
+        } else {
+            // The window is made before the icon: without a button from the
+            // beginning, not with one that goes again.
+            shell::tray::has_area()
+        }
+    }
+
     fn ui_hidden(&self) -> bool {
         self.has_tray() && self.ui_hidden.borrow().as_ref().is_some_and(|f| f())
     }
@@ -734,6 +744,7 @@ impl Sink {
     /// second launch), the tray icon (`tray`), SMTC for `main` (falling back
     /// to media-key hotkeys), and the current track pushed to both.
     pub fn init_shell(&self, main: HWND, tray: bool) {
+        let expected = self.inner.tray_icon();
         if self.inner.shell_up.replace(true) {
             return;
         }
@@ -790,6 +801,10 @@ impl Sink {
             }
         }
         self.inner.with_app(|a| a.refresh_shell());
+        if self.inner.has_tray() != expected {
+            // The window was made for the other case.
+            self.inner.tray_changed();
+        }
     }
 
     /// Tells the sink how to find out that no window of the app is on
@@ -1379,9 +1394,13 @@ mod tests {
         }
         // No tray icon yet: nothing can be notified, so nothing is armed.
         assert!(!f.sink.host().ui_hidden());
+        // (Whether there will be one is known: from the notification area.)
+        let expected = f.sink.host().tray_icon();
         f.sink.with_app(|a| a.start(&[])).unwrap();
         f.sink.init_shell(HWND::default(), true);
         let has_tray = f.sink.inner.has_tray();
+        assert_eq!(expected, has_tray);
+        assert_eq!(f.sink.host().tray_icon(), has_tray);
         let to = if has_tray {
             Background::Tray
         } else {

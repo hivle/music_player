@@ -178,8 +178,9 @@ impl App {
         self.host.notify(&track_notice(&t));
     }
 
-    /// The window was just hidden to the tray by its close button. The
-    /// first time ever, a notification says where WinPlayer went.
+    /// The window was just hidden to the tray by its close button (or its
+    /// minimise button, with "Show only in the tray"). The first time ever,
+    /// a notification says where WinPlayer went.
     pub fn note_closed_to_tray(&mut self) {
         if self.quitting || self.settings.get_bool(keys::TRAY_HINT_SHOWN, false) {
             return;

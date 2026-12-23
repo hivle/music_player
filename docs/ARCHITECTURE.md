@@ -183,6 +183,45 @@ mouse event without a timer.
   activation that Windows or the window manager passes on because the window
   before it closed is not asking.
 
+### Only in the tray
+
+The setting is `window.tray_only`, off by default. `SettingsState::no_button`
+says whether it holds now: chosen, and `Host::tray_icon` says that the icon is
+there. The entry of the Options menu is offered only then. Everything follows
+from the re-read of the model that a change of the tray causes
+(`AppEvent::SettingsChanged`), so the button comes back with it, for the
+window that is there and for the next one (`WindowOptions::skip_taskbar`,
+`Window::set_skip_taskbar`). The window is not hidden for it and keeps its
+place and the keyboard.
+
+- **Windows** (`wp_ui::window::no_button`): a hidden window owns ours. The
+  taskbar has no button for an owned window, whoever asks and whenever: after
+  hide and show, and for a new Explorer. `WS_EX_TOOLWINDOW` would do that too,
+  but takes the window out of Alt+Tab. `ITaskbarList::DeleteTab` alone would
+  not last: Explorer adds the button again when the window is shown, and after
+  a restart. It is called in addition (and `AddTab` for the way back), because
+  Explorer does not notice a change of owner by itself. Each window has an
+  owner of its own, since Alt+Tab shows one window per root owner. The owner
+  ignores `WM_CLOSE`: destroyed, it would take our window along.
+- **X11**: `_NET_WM_STATE_SKIP_TASKBAR`, in the property before the window is
+  mapped, by message while it is. Not `SKIP_PAGER`: a pager shows where
+  windows are. A dialog that closes gives the focus to its owner itself, which
+  some window managers do not do for such windows.
+- **macOS**: the app becomes an "accessory" (`NSApplicationActivationPolicy`),
+  without a Dock icon and without menus in the menu bar, whose shortcuts go on
+  working.
+- **Minimising** hides the window in the tray (`Do::Minimise`,
+  `Command::HideToTray`), also when it is asked for by the system menu, a key
+  or "Show desktop" (`PlaceEvent::Minimize`, `Minimized`): a minimised window
+  without a button would leave its title at the bottom of the screen. Whether
+  there is a tray is asked again at that moment. A window hidden this way
+  counts as closed to the tray, so it comes back if the tray goes.
+- **Closing** is not touched: it asks the first time, then keeps playing or
+  exits, as chosen.
+- **At the start** Windows and macOS know whether there will be an icon before
+  the window appears. On Linux the panel answers a moment later, and nobody
+  answers if there is none, so the window starts with its button.
+
 ## Porting rules
 
 1. **Same behaviour.** Read the header comment (the contract), the

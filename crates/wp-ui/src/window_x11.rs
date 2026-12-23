@@ -235,7 +235,13 @@ pub(super) fn accept_files(w: &WinitWindow, on: bool) {
 
 /// Writes the state the window manager reads when the window is mapped
 /// (it forgets it when a window is hidden).
-pub(super) fn before_show(w: &WinitWindow, opts: &WindowOptions, topmost: bool, activate: bool) {
+pub(super) fn before_show(
+    w: &WinitWindow,
+    opts: &WindowOptions,
+    topmost: bool,
+    skip_taskbar: bool,
+    activate: bool,
+) {
     let id = xid(w);
     x(|x| {
         let mut state = Vec::new();
@@ -245,6 +251,8 @@ pub(super) fn before_show(w: &WinitWindow, opts: &WindowOptions, topmost: bool, 
         if opts.tool || opts.owner.is_some() {
             state.push(x.a._NET_WM_STATE_SKIP_TASKBAR);
             state.push(x.a._NET_WM_STATE_SKIP_PAGER);
+        } else if skip_taskbar {
+            state.push(x.a._NET_WM_STATE_SKIP_TASKBAR);
         }
         x.c.change_property32(
             PropMode::REPLACE,
@@ -293,6 +301,30 @@ pub(super) fn set_topmost(w: &WinitWindow, on: bool) {
         x.tell_wm(id, x.a._NET_WM_STATE, [on as u32, above, 0, 1, 0])
     });
 }
+
+/// No taskbar button, for a window that is shown. (It stays in the pager,
+/// which shows where windows are and is no way to minimise one.)
+pub(super) fn set_skip_taskbar(w: &WinitWindow, on: bool) {
+    let id = xid(w);
+    x(|x| {
+        let skip = x.a._NET_WM_STATE_SKIP_TASKBAR;
+        x.tell_wm(id, x.a._NET_WM_STATE, [on as u32, skip, 0, 1, 0])
+    });
+}
+
+/// What the window manager reads, or the window manager has made of it.
+#[cfg(test)]
+pub(super) fn skips_taskbar(w: &WinitWindow) -> bool {
+    let id = xid(w);
+    x(|x| {
+        let state = x.prop32(id, x.a._NET_WM_STATE);
+        Some(state.contains(&x.a._NET_WM_STATE_SKIP_TASKBAR))
+    })
+    .unwrap_or(false)
+}
+
+/// (Each window says it for itself, when it is shown.)
+pub(super) const SKIP_IS_THE_APPS: bool = false;
 
 /// The top-left of the client area on the screen.
 pub(super) fn origin(w: &WinitWindow) -> Option<(i32, i32)> {
