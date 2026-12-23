@@ -7,6 +7,8 @@
 //! where a plain insert would land at a random point of the cycle). Up next
 //! lists them first, then what the mode plays after them.
 
+use std::collections::HashSet;
+
 use wp_core::playlist::{PlayMode, Playlist};
 use wp_core::track::TrackInfo;
 
@@ -187,6 +189,29 @@ impl Queue {
         }
     }
 
+    /// Every row in the order it plays: what was played before the current
+    /// row, that row, then what Up next lists (all of it, also in Shuffle).
+    /// Rows that cannot be played keep their place.
+    pub fn play_order(&self, modes: PlayModes) -> Vec<u32> {
+        let row = |id: u64| self.list.index_of(id).map(|i| i as u32);
+        let mut order: Vec<u32> = if modes.shuffle {
+            let ids = self.list.shuffled().iter();
+            ids.filter_map(|&id| row(id)).collect()
+        } else {
+            (0..self.list.len() as u32).collect()
+        };
+        let first: Vec<u32> = self.valid_priority().filter_map(row).collect();
+        if !first.is_empty() {
+            let moved: HashSet<u32> = first.iter().copied().collect();
+            order.retain(|r| !moved.contains(r));
+            let cur = row(self.current_id());
+            let at = cur.and_then(|c| order.iter().position(|&r| r == c));
+            let at = at.map_or(0, |i| i + 1);
+            order.splice(at..at, first);
+        }
+        order
+    }
+
     /// "Play next": copies of `tracks` go right after the current row (at
     /// the start when nothing is current) and play next, in order, before
     /// earlier "Play next" items. Returns their ids.
@@ -280,5 +305,84 @@ impl Queue {
     /// Forgets the play-next order (queue edited elsewhere).
     pub fn clear_priority(&mut self) {
         self.priority.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(n: usize) -> Queue {
+        let track = |i: usize| TrackInfo {
+            path: format!("/music/{i}.wav"),
+            title: format!("Song {i}"),
+            ..TrackInfo::default()
+        };
+        let mut q = Queue::new();
+        q.replace(&(0..n).map(track).collect::<Vec<_>>(), QueueSource::Files);
+        q
+    }
+
+    fn modes(shuffle: bool, repeat: Repeat) -> PlayModes {
+        PlayModes { shuffle, repeat }
+    }
+
+    #[test]
+    fn the_play_order_is_every_row_once_and_agrees_with_up_next() {
+        let mut q = queue(12);
+        let extra = q.list().items()[2..4].to_vec();
+        for step in 0..40 {
+            for shuffle in [false, true] {
+                let m = modes(shuffle, Repeat::Off);
+                let order = q.play_order(m);
+                let mut all = order.clone();
+                all.sort_unstable();
+                assert!(all.iter().copied().eq(0..q.list().len() as u32));
+                let row = q.list().index_of(q.current_id());
+                let at = row.and_then(|r| order.iter().position(|&x| x as usize == r));
+                let after = &order[at.map_or(0, |i| i + 1)..];
+                // (In Shuffle, Up next knows only the next one by itself;
+                // after the last of a cycle comes the first of a new one.)
+                let up = q.up_next(m, usize::MAX).rows;
+                let up = &up[..up.len().min(after.len())];
+                assert!(
+                    up.iter().zip(after).all(|(a, b)| *a == *b as usize),
+                    "{step}"
+                );
+                assert!(shuffle || up.len() == after.len());
+            }
+            match step % 5 {
+                0 => assert_eq!(q.play_next(&extra).len(), 2),
+                1 => q.set_current(q.list()[(step * 7) % 12].id),
+                _ => assert!(q.advance(modes(step > 20, Repeat::All), true).is_some()),
+            }
+        }
+    }
+
+    #[test]
+    fn songs_already_played_come_first_in_shuffle() {
+        let mut q = queue(9);
+        let m = modes(true, Repeat::Off);
+        q.set_current(q.list()[4].id);
+        q.list_mut().reshuffle();
+        let order = q.play_order(m);
+        assert_eq!(order[0], 4);
+        for i in 1..9 {
+            q.advance(m, false);
+            assert_eq!(q.play_order(m), order);
+            assert_eq!(q.list().index_of(q.current_id()), Some(order[i] as usize));
+        }
+        // One chosen by hand plays now; the others keep their order.
+        q.list_mut().reshuffle();
+        let order = q.play_order(m);
+        q.set_current(q.list()[order[6] as usize].id);
+        let mut want = order.clone();
+        want[1..=6].rotate_right(1);
+        assert_eq!(q.play_order(m), want);
+    }
+
+    #[test]
+    fn play_order_of_nothing() {
+        assert!(Queue::new().play_order(modes(true, Repeat::One)).is_empty());
     }
 }

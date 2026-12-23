@@ -1,7 +1,8 @@
 //! Mini mode (360 × 64, on top unless switched off): cover, the LCD panel (title,
 //! artist, 7-segment elapsed time, a 3px progress line that seeks on
 //! click), the transport, volume and the two caption buttons (back to the
-//! full window, close). Right click opens the settings menu. While a song
+//! full window, close). The ▾ at the end of the title opens the list of
+//! songs to choose from ([`super::songs`]). Right click opens the settings menu. While a song
 //! plays the jumping bars stand in the artist's place, and the tooltip
 //! names the artist.
 
@@ -11,7 +12,8 @@ use std::rc::Rc;
 use wp_ui::bars::{self as wp_bars, Bars};
 use wp_ui::geom::Rect;
 use wp_ui::gfx::TextStyle;
-use wp_ui::icons::{Icon, Transport};
+use wp_ui::icons::{self, Icon, Transport};
+use wp_ui::keys::{VK_RETURN, VK_SPACE};
 use wp_ui::paint::Painter;
 use wp_ui::seg7;
 use wp_ui::skin::{self, CapKind};
@@ -40,6 +42,79 @@ struct MiniLcd {
     progress: f32,
     /// The jumping bars, while they are shown instead of the artist.
     bars: Option<Bars>,
+}
+
+/// What the ▾ takes from the title's line.
+const ARROW_W: f32 = 12.0;
+
+/// The ▾ at the end of the title: opens and closes the song list. Looks as
+/// NEXT ▾ does in the main window's LCD.
+struct ListArrow {
+    base: WidgetBase,
+    /// The list is open.
+    open: bool,
+    /// The press that is on its way closed the list: it must not open it
+    /// again.
+    closed: bool,
+}
+
+const PRESSED: u32 = 1;
+
+impl Widget for ListArrow {
+    fn base(&self) -> &WidgetBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut WidgetBase {
+        &mut self.base
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn paint(&self, p: &mut Painter) {
+        let r = self.base.rect;
+        let down = self.open || (self.base.pressed && self.base.hovered);
+        if down || self.base.hovered {
+            skin::lcd_next_frame(p, r, down);
+        }
+        let y = (r.cy() - 2.0).round() + if down { 1.0 } else { 0.0 };
+        let color = p.theme.c(C::LcdLabel);
+        icons::draw(
+            p,
+            Icon::DropDown,
+            Rect::xywh(r.cx() - 3.5, y, 7.0, 4.0),
+            color,
+        );
+        if self.base.focused && self.base.show_focus {
+            skin::focus_ring(p, r, 1.0, false);
+        }
+    }
+
+    fn mouse_down(&mut self, cx: &mut Cx, _x: f32, _y: f32) {
+        cx.emit(EventKind::Custom(PRESSED));
+    }
+
+    fn mouse_up(&mut self, cx: &mut Cx, _x: f32, _y: f32, inside: bool) {
+        if inside && !self.closed {
+            cx.emit(EventKind::Clicked);
+        }
+        self.closed = false;
+    }
+
+    fn key(&mut self, cx: &mut Cx, k: Key) -> bool {
+        let used = matches!(k.vk, VK_RETURN | VK_SPACE) && !(k.ctrl || k.alt);
+        if used && !k.repeat {
+            cx.emit(EventKind::Clicked);
+        }
+        used
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
 }
 
 /// The strip's jumping bars.
@@ -116,7 +191,7 @@ impl Widget for MiniLcd {
         }
         p.text(
             &self.title,
-            Rect::new(l, top, r, top + 16.0),
+            Rect::new(l, top, r - ARROW_W, top + 16.0),
             &TextStyle::role(Font::MiniTitle),
             t.c(C::LcdText),
         );
@@ -180,6 +255,7 @@ impl Widget for MiniLcd {
 struct Ids {
     caption: Option<WidgetId>,
     lcd: Option<WidgetId>,
+    list: Option<WidgetId>,
     prev: Option<WidgetId>,
     play: Option<WidgetId>,
     next: Option<WidgetId>,
@@ -236,6 +312,14 @@ impl MiniWin {
             elapsed: "--:--".into(),
             progress: 0.0,
             bars: None,
+        }));
+        // Over the display: the ▾ ends where the texts end (x 179).
+        let mut list = WidgetBase::new(c(167.0, 12.0, 17.0, 18.0));
+        list.tooltip = tr("Choose a song", "选择歌曲").into();
+        ids.list = Some(ui.add(ListArrow {
+            base: list,
+            open: false,
+            closed: false,
         }));
         let mut prev = RoundButton::new(c(194.0, 18.0, 26.0, 26.0), Transport::Prev, false, 11.0);
         prev.base.tooltip = tr("Previous", "上一首").into();
@@ -342,6 +426,20 @@ impl MiniWin {
         let live = self.sh.player_now().unwrap_or(*p);
         self.schedule(ui, &live, s.now.is_some());
         ui.invalidate();
+    }
+
+    /// The ▾ stays pressed while its list is open.
+    pub fn set_openers(&mut self, ui: &mut Ui, open: Option<Kind>) {
+        let open = open == Some(Kind::Songs);
+        let Some(id) = self.ids.list else { return };
+        if ui.get::<ListArrow>(id).is_some_and(|l| l.open != open) {
+            ui.update::<ListArrow, _>(id, |l| l.open = open);
+        }
+    }
+
+    /// Opens the song list.
+    fn open_list(&self) {
+        self.sh.send(Do::Open(PopupReq::Songs, Anchor::songs(), 0));
     }
 
     /// The jumping bars stand in the artist's place while they move.
@@ -472,6 +570,11 @@ impl Handler for MiniWin {
                     self.sh.cmd(Command::Seek(value as f64 * s.player.duration));
                 }
             }
+            EventKind::Custom(PRESSED) if is(ids.list) => {
+                let closed = self.sh.just_closed(Kind::Songs);
+                ui.update::<ListArrow, _>(e.id, |l| l.closed = closed);
+            }
+            EventKind::Clicked if is(ids.list) => self.open_list(),
             EventKind::Clicked if is(ids.prev) => self.sh.cmd(Command::Prev),
             EventKind::Clicked if is(ids.play) => self.sh.cmd(Command::PlayPause),
             EventKind::Clicked if is(ids.next) => self.sh.cmd(Command::Next),
@@ -553,8 +656,10 @@ impl Handler for MiniWin {
         if k.ctrl || k.alt {
             return false;
         }
-        use wp_ui::keys::{VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SPACE};
-        if k.vk == VK_SPACE {
+        use wp_ui::keys::{VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RIGHT};
+        if k.vk == VK_DOWN {
+            self.open_list();
+        } else if k.vk == VK_SPACE {
             self.sh.cmd(Command::PlayPause);
         } else if k.vk == VK_LEFT {
             self.sh.cmd(Command::SeekBy(-5.0));
@@ -574,6 +679,10 @@ impl Handler for MiniWin {
 
     fn button_down(&mut self, _ui: &mut Ui, _button: MouseButton) {
         self.close_menus();
+    }
+
+    fn wheel(&mut self, _ui: &mut Ui, _x: f32, _y: f32, notches: f32) -> bool {
+        self.sh.songs_wheel(notches)
     }
 
     fn activation(&mut self, _ui: &mut Ui, active: bool, other: Option<WinId>) {

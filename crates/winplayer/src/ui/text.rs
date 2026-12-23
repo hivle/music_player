@@ -56,6 +56,22 @@ pub fn debug_log(line: &str) {
     });
 }
 
+/// Whether `title` starts with `text` (letters and digits, in lower case),
+/// whatever its case, width or kana.
+pub fn title_starts(title: &str, text: &str) -> bool {
+    let title = title.trim_start().as_bytes();
+    let n = text.len();
+    match title.get(..n) {
+        // (Most titles of a long list are answered here.)
+        Some(t) if t.is_ascii() => t.eq_ignore_ascii_case(text.as_bytes()),
+        _ => {
+            let title = std::str::from_utf8(title).unwrap_or_default();
+            let start: String = title.chars().take(n).collect();
+            wp_core::text::fold_case(&start).starts_with(text)
+        }
+    }
+}
+
 /// `m:ss` (`h:mm:ss` from an hour), as in the list's time column.
 pub fn duration(seconds: u64) -> String {
     let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
@@ -185,6 +201,20 @@ pub fn short_path(path: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_starts_with_what_was_typed() {
+        for title in ["Paper Lanterns", "  paper boats", "ＰＡＰＥＲ", "Paper紙"] {
+            assert!(title_starts(title, "paper"), "{title}");
+        }
+        for title in ["Pap", "A paper", "", "纸飞机", "Рaper"] {
+            assert!(!title_starts(title, "paper"), "{title}");
+        }
+        assert!(title_starts("7 Seconds", "7 s"));
+        assert!(title_starts("Éa", "") && !title_starts("Éa", "z"));
+        // A letter cut in the middle by the byte count.
+        assert!(!title_starts("ab纸", "abc"));
+    }
 
     #[test]
     fn short_paths() {

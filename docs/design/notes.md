@@ -50,6 +50,15 @@ Drawn in the mockup: `mock.html?bars=A&theme=dark&step=52`. Tokens: `colors.bars
 - They follow the music, not the volume: muted, they still move. After pause or stop the bars fall, the caps after them.
 - Options → **Jumping bars** (跳动频谱), under "Mini mode when I click away"; a right click on the bars offers **Hide the bars** (隐藏跳动频谱). Off gives back the LCD and the strip as they were, to the pixel. With High Contrast the unlit blocks are left out, as the ghost segments are.
 
+## Song list of the mini strip (added later)
+- A **▾** at the end of the strip's title line, NEXT's arrow with NEXT's raised and pressed frame (17 × 18), tooltip "Choose a song" / "选择歌曲". The title gives up 12px; bars, time and progress line stay. The Down key opens the list as well, and the ▾ is a Tab stop.
+- The list hangs flush under the strip and is as wide (360): up to 9 rows of 22px, 204 high. It goes above when it does not fit below and there is more room above, with fewer rows where neither side has room for 9, and stays on the strip's screen.
+- A row is one of the main list: place in the list (from 1), title, artist (96px; without an artist the title takes it), length. The current song has the speaker, the accent colour and the bold title, and is in the middle when the list opens. Pointer and keys share one cursor, the hover wash with ▶.
+- **What is in it**: the whole queue in play order. In Shuffle that is the order of this round: what was played, the current song, what will come. "Play next" songs follow the current one. With an empty queue: all songs, as the Songs tab sorts them, without its search. With no songs: "No music yet".
+- A click or Enter plays the song and **closes the list**, as Up next does; a drop-down that stays would cover what is under the strip. The queue stays as it is.
+- It scrolls by whole rows. A letter goes to the next title that starts with it, several typed quickly to a title that starts with all of them. Chinese and Japanese titles cannot be reached by typing. Space is Play / Pause, except within a title being typed.
+- While songs change under it the rows in view stay where they are; if the current song was in view, the next one is brought into view.
+
 ## How the themes map (same role, two values)
 | role | light (Silver) | dark (Midnight) |
 |---|---|---|

@@ -1088,6 +1088,12 @@ impl App {
         self.queue.up_next(self.modes, limit)
     }
 
+    /// Every row of [`queue`](Self::queue) in the order it plays
+    /// ([`Queue::play_order`]).
+    pub fn play_order(&self) -> Vec<u32> {
+        self.queue.play_order(self.modes)
+    }
+
     /// The user playlists, in display order.
     pub fn playlists(&self) -> &[UserList] {
         self.playlists.all()
@@ -1150,7 +1156,8 @@ impl App {
         Rc::new(order.iter().copied().filter(|t| hits.contains(t)).collect())
     }
 
-    fn songs_az(&self) -> Rc<Vec<usize>> {
+    /// Every song in the order of the Songs tab, whatever its search.
+    pub fn songs_az(&self) -> Rc<Vec<usize>> {
         let mut c = self.songs_order.borrow_mut();
         if c.0 != self.library.version() {
             let tracks = self.library.tracks();
@@ -1774,6 +1781,11 @@ impl App {
             let id = self.queue.list()[row].id;
             self.play_id(id, 0.0);
         }
+    }
+
+    /// Plays the queue's row with this id now; the queue stays as it is.
+    pub fn play_queued(&mut self, id: u64) {
+        self.play_id(id, 0.0);
     }
 
     /// Removes the `index`-th Up next item from the queue.

@@ -1015,6 +1015,12 @@ impl Playlist {
         (self.current != 0).then_some(self.current)
     }
 
+    /// The ids of all rows in the order of the current shuffle cycle: what
+    /// was played in it, the current row, what is still to come.
+    pub fn shuffled(&self) -> &[u64] {
+        &self.shuffle_order
+    }
+
     /// Moves the cursor (`None` or 0: no current row). Picking a row by hand
     /// in shuffle mode keeps the rest of the cycle intact. Not an edit.
     pub fn set_current(&mut self, id: Option<u64>) {

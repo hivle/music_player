@@ -1,6 +1,6 @@
 //! Skinned popups, drawn as owned tool windows (native menus cannot take
 //! the design's skin): the settings menu, the playlist picker drop-down,
-//! the Up next popup, list context menus, their submenus and the small
+//! the Up next popup, mini mode's song list, list context menus, their submenus and the small
 //! name prompt (New playlist / Rename), and the question the first close
 //! asks ("Keep playing in the tray, or exit?"). Where there
 //! are no native message boxes and tray menus (Linux) also those: a
@@ -12,6 +12,7 @@
 //! exceptions: they are activated and take the keys themselves.
 
 use std::rc::Rc;
+use std::time::Instant;
 
 use wp_ui::keys::{
     VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
@@ -30,6 +31,7 @@ use super::draw::{self, Frame};
 use super::input::{self, Input, InputEvent, InputKind, InputOwner};
 use super::model::*;
 use super::screens::{Do, Message, MessageKind, Owner, Shared, Snap, TrayAct};
+use super::songs::{Did, SongList};
 use super::text::{self, tr};
 use crate::shell::front;
 
@@ -42,6 +44,8 @@ pub(super) enum Kind {
     Picker,
     /// Up next.
     UpNext,
+    /// Mini mode's song list.
+    Songs,
     /// A context menu.
     Context,
     /// A submenu.
@@ -71,6 +75,8 @@ pub(super) enum PopupReq {
     Picker,
     /// Up next (click NEXT).
     UpNext,
+    /// The song list under the mini strip.
+    Songs,
     /// Right click on list rows.
     Context {
         /// The rows.
@@ -107,6 +113,7 @@ impl PopupReq {
             PopupReq::Settings => Kind::Settings,
             PopupReq::Picker => Kind::Picker,
             PopupReq::UpNext => Kind::UpNext,
+            PopupReq::Songs => Kind::Songs,
             PopupReq::Context { .. }
             | PopupReq::PlaylistMenu(_)
             | PopupReq::Bars
@@ -200,6 +207,12 @@ impl Anchor {
     /// Up next: under the LCD (`top` as for [`Anchor::picker`]).
     pub fn up_next(top: f32) -> Anchor {
         Anchor::at(Owner::Main, 81.0, 100.0 + top)
+    }
+
+    /// The song list of the strip (which side of it is decided when it
+    /// opens).
+    pub fn songs() -> Anchor {
+        Anchor::at(Owner::Mini, 0.0, 0.0)
     }
 }
 
@@ -466,6 +479,8 @@ pub(super) enum Body {
     },
     /// Up next.
     UpNext(UpNextBody),
+    /// Mini mode's song list (which reads the model itself).
+    Songs(Box<SongList>),
     /// The name prompt.
     Prompt(PromptBody),
     /// The × question.
@@ -486,6 +501,7 @@ impl Body {
                 let foot = if u.data.total > UQ_ROWS { 24.0 } else { 0.0 };
                 (250.0, 2.0 * PAD + 22.0 + rows * 24.0 + foot)
             }
+            Body::Songs(l) => l.size(),
             Body::Ask(_) => (AskBody::W, AskBody::H),
             Body::Message(m) => (MessageBody::W, m.height()),
             Body::Prompt(_) => (250.0, 2.0 * PAD + 22.0 + 8.0 + 22.0 + 8.0 + 24.0 + 8.0),
@@ -640,6 +656,8 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
             data: s.up_next.clone(),
             mode: repeat_mode(&s.player),
         }),
+        // Not from the snapshot, which does not hold it: `Shared::open`.
+        PopupReq::Songs => menu(Vec::new(), 0.0, false),
         PopupReq::Context { rows, kind } => menu(context_items(rows, *kind), 176.0, true),
         PopupReq::PlaylistMenu(id) => {
             let name = s
@@ -988,6 +1006,21 @@ impl PopupWin {
             }
             return;
         }
+        if let Body::Songs(l) = &mut self.body {
+            if self.sh.read(|m| l.sync(m)) != Some(true) {
+                return;
+            }
+            let ((w, h), above) = (l.size(), l.above);
+            let was = ui.window_rect();
+            if ui.to_px(h) != was.height() {
+                ui.set_size(w, h);
+                if above {
+                    ui.move_to(was.left, was.bottom - ui.to_px(h));
+                }
+            }
+            ui.invalidate();
+            return;
+        }
         if !self.req.live() {
             return;
         }
@@ -1009,7 +1042,7 @@ impl PopupWin {
         match &self.body {
             Body::Menu { items, .. } => items.len(),
             Body::UpNext(u) => u.data.rows.len().min(UQ_ROWS),
-            Body::Prompt(_) | Body::Ask(_) | Body::Message(_) => 0,
+            Body::Songs(_) | Body::Prompt(_) | Body::Ask(_) | Body::Message(_) => 0,
         }
     }
 
@@ -1031,6 +1064,9 @@ impl PopupWin {
 
     /// Shows the pointer over an item (demo).
     pub fn set_hover(&mut self, ui: &mut Ui, i: Option<usize>) {
+        if let (Body::Songs(l), Some(i)) = (&mut self.body, i) {
+            self.sh.read(|m| l.select(m, i));
+        }
         self.hover = i;
         ui.invalidate();
     }
@@ -1092,7 +1128,7 @@ impl PopupWin {
                 let i = ((y - top) / 24.0) as usize;
                 (i < u.data.rows.len().min(UQ_ROWS)).then_some(i)
             }
-            Body::Prompt(_) | Body::Ask(_) | Body::Message(_) => None,
+            Body::Songs(_) | Body::Prompt(_) | Body::Ask(_) | Body::Message(_) => None,
         }
     }
 
@@ -1184,8 +1220,37 @@ impl PopupWin {
                 self.sh.send(Do::Close(0));
                 self.sh.cmd(Command::UpNextPlay(i));
             }
-            Body::Prompt(_) | Body::Ask(_) | Body::Message(_) => {}
+            Body::Songs(_) | Body::Prompt(_) | Body::Ask(_) | Body::Message(_) => {}
         }
+    }
+
+    /// Something for the song list. False if it was not.
+    fn songs(&mut self, ui: &Ui, f: impl FnOnce(&mut SongList, &dyn SongSource) -> Did) -> bool {
+        let Body::Songs(l) = &mut self.body else {
+            return false;
+        };
+        // (A model that is busy, with a dialog, has nothing to choose from.)
+        let did = self.sh.read(|m| {
+            let was = l.clone();
+            let did = f(l, m);
+            if **l != *was {
+                ui.invalidate();
+            }
+            did
+        });
+        if let Some(Did::Chose(key)) = did {
+            self.sh.send(Do::Close(0));
+            self.sh.cmd(Command::PlaySong(key));
+        }
+        did != Some(Did::Nothing)
+    }
+
+    /// The wheel turned over the song list, or over the strip it hangs from.
+    pub fn songs_wheel(&mut self, ui: &Ui, notches: f32) -> bool {
+        self.songs(ui, |l, m| {
+            l.wheel(m, notches);
+            Did::Used
+        })
     }
 
     /// The message was answered (its popup closes).
@@ -1319,6 +1384,9 @@ impl PopupWin {
         let n = self.count();
         if k.vk == VK_ESCAPE {
             self.sh.send(Do::Close(self.level));
+            return true;
+        }
+        if self.songs(ui, |l, m| l.key(m, k, Instant::now())) {
             return true;
         }
         // (Tab goes through the entries like the arrows.)
@@ -1805,6 +1873,7 @@ impl Handler for PopupWin {
                 let u = u.clone();
                 self.paint_up_next(p, &u, w, h, ui.scale());
             }
+            Body::Songs(l) => l.paint(p),
             Body::Ask(a) => paint_ask(p, a, self.ask_hover, self.ask_down),
             Body::Message(m) => paint_message(p, m, self.btn_hover, self.press.map(|d| d.0)),
             Body::Prompt(pb) => {
@@ -1818,7 +1887,14 @@ impl Handler for PopupWin {
         Some(Hit::Client)
     }
 
+    fn wheel(&mut self, ui: &mut Ui, _x: f32, _y: f32, notches: f32) -> bool {
+        self.songs_wheel(ui, notches)
+    }
+
     fn mouse(&mut self, ui: &mut Ui, m: MouseEvent) -> bool {
+        if self.songs(ui, |l, model| l.mouse(model, m)) {
+            return matches!(m, MouseEvent::Down(..) | MouseEvent::Double(..));
+        }
         if let Body::Ask(_) = &self.body {
             match m {
                 MouseEvent::Move(x, y) => {
@@ -2095,7 +2171,7 @@ impl Handler for PopupWin {
             Body::Message(_) => self.answer(false),
             Body::Ask(_) => self.ask_cancel(),
             Body::Prompt(_) => self.commit(ui, false),
-            Body::Menu { .. } | Body::UpNext(_) => self.sh.send(Do::Close(0)),
+            Body::Menu { .. } | Body::UpNext(_) | Body::Songs(_) => self.sh.send(Do::Close(0)),
         }
         false
     }

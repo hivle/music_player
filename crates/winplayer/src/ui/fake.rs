@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use super::model::*;
-use super::text::tr;
+use super::text::{title_starts, tr};
 use wp_core::lrc::{LyricLine, Lyrics};
 
 /// Cover motif of the mockup's generated art.
@@ -775,6 +775,15 @@ impl FakeModel {
         out
     }
 
+    /// The songs of mini mode's list.
+    fn song_list(&self) -> &[Song] {
+        match self.queue.is_empty() {
+            false => &self.queue,
+            true if self.view.empty_library => &[],
+            true => &SONGS_AZ,
+        }
+    }
+
     fn play_song(&mut self, s: Song) {
         self.playing = Some(s);
         self.player.state = PlayState::Playing;
@@ -802,6 +811,54 @@ impl FakeModel {
 
     fn playlist_mut(&mut self, id: u64) -> Option<&mut Playlist> {
         self.playlists.iter_mut().find(|p| p.id == id)
+    }
+}
+
+impl SongSource for FakeModel {
+    fn songs(&self) -> Songs {
+        let list = self.song_list();
+        let queue = !self.queue.is_empty();
+        Songs {
+            stamp: self.list_gen,
+            queue,
+            len: list.len(),
+            current: (self.playing).and_then(|p| list.iter().position(|s| *s == p && queue)),
+        }
+    }
+
+    fn song_rows(&self, first: usize, n: usize) -> Vec<SongRow> {
+        let list = self.song_list().iter().enumerate().skip(first).take(n);
+        list.map(|(i, &s)| SongRow {
+            key: if self.queue.is_empty() {
+                SongKey::Library {
+                    index: i,
+                    version: 0,
+                }
+            } else {
+                SongKey::Queue(i as u64)
+            },
+            title: ALBUMS[s.0].tracks[s.1].0.into(),
+            artist: artist_of(s).into(),
+            seconds: secs(ALBUMS[s.0].tracks[s.1].1),
+        })
+        .collect()
+    }
+
+    fn song_position(&self, key: SongKey) -> Option<usize> {
+        let i = match key {
+            SongKey::Queue(id) => id as usize,
+            SongKey::Library { index, .. } => index,
+        };
+        let queue = matches!(key, SongKey::Queue(_));
+        (i < self.song_list().len() && queue != self.queue.is_empty()).then_some(i)
+    }
+
+    fn song_starting(&self, text: &str, from: usize) -> Option<usize> {
+        let list = self.song_list();
+        let from = from.min(list.len());
+        (from..list.len())
+            .chain(0..from)
+            .find(|&i| title_starts(ALBUMS[list[i].0].tracks[list[i].1].0, text))
     }
 }
 
@@ -955,6 +1012,15 @@ impl ViewModel for FakeModel {
                     self.started = (!self.frozen).then(|| (Instant::now(), pos));
                     PlayState::Playing
                 };
+            }
+            Command::PlaySong(key) => {
+                let song = self.song_position(key).map(|i| self.song_list()[i]);
+                if let Some(s) = song {
+                    if self.queue.is_empty() {
+                        self.queue = SONGS_AZ.to_vec();
+                    }
+                    self.play_song(s);
+                }
             }
             Command::Prev => self.step(-1),
             Command::Next => self.step(1),

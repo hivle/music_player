@@ -344,6 +344,49 @@ pub struct UpNext {
     pub total: usize,
 }
 
+/// The songs of mini mode's drop-down list: how many and which one plays.
+/// The songs themselves are read a page at a time
+/// ([`SongSource::song_rows`]), because there may be tens of thousands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Songs {
+    /// Changes whenever anything about them may have changed.
+    pub stamp: u64,
+    /// The play queue in play order; false: it is empty, and these are all
+    /// songs of the library in the order of the Songs tab.
+    pub queue: bool,
+    /// Number of songs.
+    pub len: usize,
+    /// The song playing now.
+    pub current: Option<usize>,
+}
+
+/// One song of that list, whatever its place in it becomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SongKey {
+    /// A row of the queue (its id).
+    Queue(u64),
+    /// A song of the library.
+    Library {
+        /// Its index there.
+        index: usize,
+        /// The version of the library the index is from.
+        version: u64,
+    },
+}
+
+/// What the list shows of a song.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SongRow {
+    /// Which song.
+    pub key: SongKey,
+    /// Title.
+    pub title: String,
+    /// Artist.
+    pub artist: String,
+    /// Length in seconds (0 = unknown).
+    pub seconds: u32,
+}
+
 /// Settings shown in the settings menu.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SettingsState {
@@ -509,6 +552,10 @@ pub enum Command {
     /// Move the n-th song of Up next to position `to`.
     UpNextMove(usize, usize),
 
+    /// Play this song of mini mode's list. One of the queue leaves the queue
+    /// as it is; one of the library plays all songs from there.
+    PlaySong(SongKey),
+
     // ---- library, files, settings ----
     /// Add a music folder (folder dialog).
     AddMusicFolder,
@@ -565,8 +612,21 @@ pub enum Command {
     Exit,
 }
 
+/// The songs of mini mode's list. Read only while the list is open.
+pub trait SongSource {
+    /// How many there are, and which one plays.
+    fn songs(&self) -> Songs;
+    /// Up to `n` of those songs from the `first`-th on.
+    fn song_rows(&self, first: usize, n: usize) -> Vec<SongRow>;
+    /// Where in them this song is now.
+    fn song_position(&self, key: SongKey) -> Option<usize>;
+    /// The first song from the `from`-th on, and then from the beginning,
+    /// whose title starts with `text` ([`super::text::title_starts`]).
+    fn song_starting(&self, text: &str, from: usize) -> Option<usize>;
+}
+
 /// The view model the screens are drawn from.
-pub trait ViewModel {
+pub trait ViewModel: SongSource {
     /// Tab, Lyrics view, album page, playlist, search, mini mode.
     fn view(&self) -> ViewState;
     /// Transport, position, volume and modes.

@@ -45,13 +45,13 @@ const SCROLL_W: f32 = skin::SB_WIDTH;
 const ROW: f32 = 22.0;
 
 /// Scroll bar state (track, arrows, thumb drag).
-#[derive(Default)]
-struct Sb {
-    total: f32,
-    page: f32,
-    pos: f32,
-    hover: Option<SbPart>,
-    pressed: Option<SbPart>,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Sb {
+    pub total: f32,
+    pub page: f32,
+    pub pos: f32,
+    pub hover: Option<SbPart>,
+    pub pressed: Option<SbPart>,
     grab: f32,
 }
 
@@ -60,11 +60,11 @@ impl Sb {
         (self.total - self.page).max(0.0)
     }
 
-    fn thumb(&self, r: Rect) -> Option<Rect> {
+    pub fn thumb(&self, r: Rect) -> Option<Rect> {
         skin::scroll_thumb(r, self.total, self.page, self.pos)
     }
 
-    fn part_at(&self, r: Rect, y: f32) -> Option<SbPart> {
+    pub fn part_at(&self, r: Rect, y: f32) -> Option<SbPart> {
         if y < r.t + skin::SB_ARROW {
             Some(SbPart::Up)
         } else if y >= r.b - skin::SB_ARROW {
@@ -77,7 +77,7 @@ impl Sb {
     }
 
     /// Press at `y`: the new position.
-    fn press(&mut self, r: Rect, y: f32) -> f32 {
+    pub fn press(&mut self, r: Rect, y: f32) -> f32 {
         let part = self.part_at(r, y);
         self.pressed = part;
         match part {
@@ -99,7 +99,7 @@ impl Sb {
         }
     }
 
-    fn drag(&self, r: Rect, y: f32) -> f32 {
+    pub fn drag(&self, r: Rect, y: f32) -> f32 {
         let Some(th) = self.thumb(r) else {
             return self.pos;
         };

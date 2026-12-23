@@ -89,6 +89,23 @@ less motion: Windows' "Show animations", macOS' "Reduce motion", and GNOME's
 `desktop.less_motion` for the next start because the answer comes after the
 window.
 
+### Mini mode's song list
+
+`ui::songs::SongList` is the content of a popup (`PopupReq::Songs`); placing,
+focus, keys and closing are those of every popup (`Shared::open` asks
+`songs::room` which side of the strip it goes). A queue can hold tens of
+thousands of songs, so the list is not in the snapshot: `SongSource`, a part
+of the view model, gives the number of songs and the current one, and the rows
+in view when they are needed. It is asked only while the list is open.
+
+Behind it the bridge keeps the order as numbers (`SongCache`: rows of the
+queue from `Queue::play_order`, or the Songs tab's own order, which it
+shares) and builds it again when it is asked and the App's events said that
+something changed. A song is named by a `SongKey`, not by its place, so a
+click plays the song that was seen, and the view stays put while songs come
+and go. `cargo test --release -p winplayer long_queue -- --ignored
+--nocapture` measures it with 10 000 songs.
+
 ## Porting rules
 
 1. **Same behaviour.** Read the header comment (the contract), the

@@ -31,10 +31,10 @@ use crate::covers::Cover;
 use crate::shell;
 use crate::ui::model::{
     Command, CoverId, CoverImage, Language, ListData, ListKind, Lyrics, NowPlaying, PlayState,
-    Player, PlaylistEntry, Repeat, Row, Rows, SettingsState, SortKey, Summary, Tab, Target, UpNext,
-    UpNextRow, UpdateInfo, ViewModel, ViewState,
+    Player, PlaylistEntry, Repeat, Row, Rows, SettingsState, SongKey, SongRow, SongSource, Songs,
+    SortKey, Summary, Tab, Target, UpNext, UpNextRow, UpdateInfo, ViewModel, ViewState,
 };
-use crate::ui::text::tr;
+use crate::ui::text::{title_starts, tr};
 
 /// The dialogs the screens ask for (they belong to the platform: modal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +114,38 @@ struct CoverIds {
     paths: Vec<String>,
 }
 
+/// The order of mini mode's song list.
+enum SongOrder {
+    /// Rows of the queue.
+    Queue(Vec<u32>),
+    /// Library tracks.
+    Library(Rc<Vec<usize>>),
+}
+
+/// What mini mode's song list shows, as numbers only: the songs are read
+/// from the App when they come into view.
+struct SongCache {
+    /// Its `stamp` is the generation it was built for (`u64::MAX` = never).
+    songs: Songs,
+    order: SongOrder,
+}
+
+impl SongOrder {
+    fn len(&self) -> usize {
+        match self {
+            SongOrder::Queue(v) => v.len(),
+            SongOrder::Library(v) => v.len(),
+        }
+    }
+
+    fn track<'a>(&self, a: &'a App, i: usize) -> Option<&'a TrackInfo> {
+        match self {
+            SongOrder::Queue(v) => a.queue().get(*v.get(i)? as usize),
+            SongOrder::Library(v) => a.library().tracks().get(*v.get(i)?),
+        }
+    }
+}
+
 /// The view model of the screens on the App. See the module docs.
 pub struct Bridge {
     app: Weak<RefCell<App>>,
@@ -121,6 +153,7 @@ pub struct Bridge {
     gen: Rc<Cell<u64>>,
     cache: RefCell<ListCache>,
     covers: RefCell<CoverIds>,
+    songs: RefCell<SongCache>,
     /// The jumping bars, once a window has shown them.
     spectrum: RefCell<Option<Spectrum>>,
 }
@@ -296,6 +329,13 @@ impl Bridge {
                 ..ListCache::default()
             }),
             covers: RefCell::new(CoverIds::default()),
+            songs: RefCell::new(SongCache {
+                songs: Songs {
+                    stamp: u64::MAX,
+                    ..Songs::default()
+                },
+                order: SongOrder::Queue(Vec::new()),
+            }),
             spectrum: RefCell::new(None),
         }
     }
@@ -695,6 +735,49 @@ impl Bridge {
         c.data = Rc::new(data);
     }
 
+    /// Brings the order of mini mode's song list up to date.
+    fn refresh_songs(&self) {
+        let stamp = self.gen.get();
+        if self.songs.borrow().songs.stamp == stamp {
+            return;
+        }
+        let built = self.read_opt(|a| {
+            let queue = !a.queue().is_empty();
+            let (order, current) = if queue {
+                let v = a.play_order();
+                let row = a.now_playing_row();
+                let cur = row.and_then(|r| v.iter().position(|&x| x as usize == r));
+                (SongOrder::Queue(v), cur)
+            } else {
+                (SongOrder::Library(a.songs_az()), None)
+            };
+            let songs = Songs {
+                stamp,
+                queue,
+                len: order.len(),
+                current,
+            };
+            SongCache { songs, order }
+        });
+        if let Some(c) = built {
+            *self.songs.borrow_mut() = c;
+        }
+    }
+
+    fn play_song(&self, key: SongKey) {
+        match key {
+            SongKey::Queue(id) => self.call(|a| a.play_queued(id)),
+            // As a double click on the Songs tab.
+            SongKey::Library { index, version } => self.call(|a| {
+                let all = a.songs_az();
+                let at = all.iter().position(|&t| t == index);
+                if let Some(at) = at.filter(|_| a.library().version() == version) {
+                    a.play_library_tracks(&all, at);
+                }
+            }),
+        }
+    }
+
     /// The rows of the list on screen (`r.list` must be the current list).
     fn rows_of(&self, r: &Rows) -> Option<(Ctx, Vec<RowRef>)> {
         self.refresh_list();
@@ -884,6 +967,68 @@ impl Bridge {
         self.call(|a| {
             a.move_rows(id, &moving, target);
         });
+    }
+}
+
+impl SongSource for Bridge {
+    fn songs(&self) -> Songs {
+        self.refresh_songs();
+        self.songs.borrow().songs
+    }
+
+    fn song_rows(&self, first: usize, n: usize) -> Vec<SongRow> {
+        self.refresh_songs();
+        let c = self.songs.borrow();
+        self.read(|a| {
+            let version = a.library().version();
+            (first..first.saturating_add(n).min(c.order.len()))
+                .filter_map(|i| {
+                    let t = c.order.track(a, i)?;
+                    let key = match &c.order {
+                        SongOrder::Queue(_) => SongKey::Queue(t.id),
+                        SongOrder::Library(v) => SongKey::Library {
+                            index: v[i],
+                            version,
+                        },
+                    };
+                    Some(SongRow {
+                        key,
+                        title: track_title(t).to_owned(),
+                        artist: t.artist.clone(),
+                        seconds: track_seconds(t).round() as u32,
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn song_position(&self, key: SongKey) -> Option<usize> {
+        self.refresh_songs();
+        let c = self.songs.borrow();
+        match (&c.order, key) {
+            (SongOrder::Queue(v), SongKey::Queue(id)) => {
+                let row = self.read(|a| a.queue().index_of(id))? as u32;
+                v.iter().position(|&r| r == row)
+            }
+            (SongOrder::Library(v), SongKey::Library { index, version }) => {
+                let same = self.read(|a| a.library().version() == version);
+                v.iter().position(|&t| t == index).filter(|_| same)
+            }
+            _ => None,
+        }
+    }
+
+    fn song_starting(&self, text: &str, from: usize) -> Option<usize> {
+        self.refresh_songs();
+        let c = self.songs.borrow();
+        let n = c.order.len();
+        let from = from.min(n);
+        self.read(|a| {
+            (from..n).chain(0..from).find(|&i| {
+                let t = c.order.track(a, i);
+                t.is_some_and(|t| title_starts(track_title(t), text))
+            })
+        })
     }
 }
 
@@ -1198,6 +1343,7 @@ impl ViewModel for Bridge {
             Command::UpNextPlay(i) => self.call(|a| a.up_next_play(i)),
             Command::UpNextRemove(i) => self.call(|a| a.up_next_remove(i)),
             Command::UpNextMove(f, t) => self.call(|a| a.up_next_move(f, t)),
+            Command::PlaySong(key) => self.play_song(key),
 
             // ---- library, files, settings ----
             Command::AddMusicFolder => self.shell.dialog(Dialog::AddMusicFolder),
@@ -3419,5 +3565,131 @@ mod tests {
             .filter(|e| **e == AppEvent::Quit)
             .count();
         assert_eq!(quits, 1);
+    }
+
+    // ---- mini mode's song list ----------------------------------------------
+
+    fn song_titles(b: &Bridge) -> Vec<String> {
+        let n = b.songs().len;
+        b.song_rows(0, n).into_iter().map(|r| r.title).collect()
+    }
+
+    #[test]
+    fn the_song_list_is_the_library_until_something_plays() {
+        let tmp = TempDir::new("bridge_songs");
+        let (app, mut b, _) = setup(&tmp);
+        let s = b.songs();
+        assert_eq!((s.queue, s.len, s.current), (false, 4, None));
+        let az = ["01 Dawn", "01 Dusk", "02 Night", "02 Noon"];
+        assert_eq!(song_titles(&b), az);
+        // The search of the Songs tab is not the list's.
+        app.borrow_mut().set_search(app::Tab::Songs, "noon");
+        b.gen.set(b.gen.get() + 1);
+        assert_eq!(b.songs().len, 4);
+        assert_eq!(b.song_starting("02 n", 0), Some(2));
+        assert_eq!(b.song_starting("02 n", 3), Some(3));
+        assert_eq!(b.song_starting("01 dawn", 3), Some(0));
+        assert_eq!(b.song_starting("x", 1), None);
+
+        let row = b.song_rows(1, 1).remove(0);
+        assert_eq!(b.song_position(row.key), Some(1));
+        // From a library that is gone: nothing happens.
+        if let SongKey::Library { index, version } = row.key {
+            let version = version + 1;
+            b.command(Command::PlaySong(SongKey::Library { index, version }));
+        }
+        assert!(b.now_playing().is_none());
+        b.command(Command::PlaySong(row.key));
+        assert_eq!(b.now_playing().unwrap().title, "01 Dusk");
+        let s = b.songs();
+        assert_eq!((s.queue, s.len, s.current), (true, 4, Some(1)));
+        assert_eq!(song_titles(&b), az);
+        assert_eq!(
+            b.song_position(row.key),
+            None,
+            "of the library, not the queue"
+        );
+    }
+
+    #[test]
+    fn a_song_of_the_queue_plays_and_the_queue_stays() {
+        let tmp = TempDir::new("bridge_songs_queue");
+        let (app, mut b, _) = setup(&tmp);
+        app.borrow_mut().play_library_tracks(&[0, 1, 2, 3], 2);
+        b.gen.set(b.gen.get() + 1);
+        let before = song_titles(&b);
+        assert_eq!(b.songs().current, Some(2), "with what was before it");
+        let first = b.song_rows(0, 1).remove(0);
+        b.command(Command::PlaySong(first.key));
+        assert_eq!(b.now_playing().unwrap().title, first.title);
+        assert_eq!(
+            (b.songs().current, song_titles(&b)),
+            (Some(0), before.clone())
+        );
+        // Without an event nothing is built again.
+        let stamp = b.songs().stamp;
+        assert_eq!(b.songs().stamp, stamp);
+        // Shuffle: the order it will play.
+        b.command(Command::SetShuffle(true));
+        assert_ne!(b.songs().stamp, stamp);
+        assert_eq!(b.songs().current, Some(0));
+        let order = song_titles(&b);
+        for t in &order[1..] {
+            b.command(Command::Next);
+            assert_eq!(&b.now_playing().unwrap().title, t);
+            assert_eq!(song_titles(&b), order);
+        }
+        // Songs that go and come, and one that is gone.
+        b.command(Command::SetShuffle(false));
+        b.command(Command::PlaySong(first.key));
+        let last = b.song_rows(3, 1).remove(0);
+        b.command(Command::UpNextRemove(2));
+        assert_eq!(song_titles(&b), before[..3]);
+        assert_eq!(b.song_position(last.key), None);
+        b.command(Command::PlaySong(last.key));
+        assert_eq!(b.now_playing().unwrap().title, first.title);
+    }
+
+    /// How long the parts of the list take with a queue of 10,000:
+    /// `cargo test --release -p winplayer long_queue -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn long_queue() {
+        let tmp = TempDir::new("bridge_songs_long");
+        let (app, b, _) = setup(&tmp);
+        let songs: Vec<TrackInfo> = (0..10_000)
+            .map(|i| {
+                outside(
+                    "/music",
+                    &format!("{i}.wav"),
+                    &format!("Song {i} 歌"),
+                    "Many",
+                )
+            })
+            .collect();
+        app.borrow_mut()
+            .play_tracks(&songs, 5000, QueueSource::Files);
+        let time = |what: &str, n: u32, f: &mut dyn FnMut()| {
+            let t = std::time::Instant::now();
+            (0..n).for_each(|_| f());
+            println!("{what}: {:?}", t.elapsed() / n);
+        };
+        for shuffle in [false, true] {
+            app.borrow_mut().set_shuffle(shuffle);
+            println!("shuffle {shuffle}");
+            time("order after a change", 200, &mut || {
+                b.gen.set(b.gen.get() + 1);
+                assert_eq!(b.songs().len, 10_000);
+            });
+            time("no change", 10_000, &mut || {
+                assert_eq!(b.songs().len, 10_000);
+            });
+            time("a page of rows", 10_000, &mut || {
+                assert_eq!(b.song_rows(6000, 9).len(), 9);
+            });
+            time("a title not found", 200, &mut || {
+                assert_eq!(b.song_starting("zzz", 0), None);
+            });
+        }
     }
 }

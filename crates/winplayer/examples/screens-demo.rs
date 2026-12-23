@@ -2,7 +2,7 @@
 // invented content of docs/design/mockup/data.js, nothing plays.
 //
 //     screens-demo [--screen playlist|albums|songs|history|lyrics|nolyrics|
-//                            menu|options|picker|upnext|empty|mini|ask]
+//                            menu|options|picker|upnext|empty|mini|minilist|ask]
 //                  [--pin] [--auto-mini]
 //                  [--theme light|dark|system] [--mode light|dark|system]
 //                  [--pos X,Y] [--width W] [--height H]
@@ -38,6 +38,21 @@ mod demo {
     /// The fake model, plus what the app itself would do on Close / Exit.
     struct DemoModel {
         fake: FakeModel,
+    }
+
+    impl SongSource for DemoModel {
+        fn songs(&self) -> Songs {
+            self.fake.songs()
+        }
+        fn song_rows(&self, first: usize, n: usize) -> Vec<SongRow> {
+            self.fake.song_rows(first, n)
+        }
+        fn song_position(&self, key: SongKey) -> Option<usize> {
+            self.fake.song_position(key)
+        }
+        fn song_starting(&self, text: &str, from: usize) -> Option<usize> {
+            self.fake.song_starting(text, from)
+        }
     }
 
     impl ViewModel for DemoModel {
@@ -161,6 +176,7 @@ mod demo {
             "picker" => screens.demo(Demo::Picker),
             "ask" => screens.demo(Demo::AskClose),
             "upnext" => screens.demo(Demo::UpNext),
+            "minilist" => screens.demo(Demo::MiniList),
             "songs" => screens.demo(Demo::ContextMenu(31)),
             _ => {}
         }
@@ -242,7 +258,7 @@ mod demo {
                 fake.apply(Command::SetTab(Tab::Albums));
                 fake.apply(Command::SetLyrics(true));
             }
-            "mini" => fake.apply(Command::SetMini(true)),
+            "mini" | "minilist" => fake.apply(Command::SetMini(true)),
             _ => {}
         }
         let model: Rc<RefCell<dyn ViewModel>> = Rc::new(RefCell::new(DemoModel { fake }));

@@ -29,5 +29,6 @@ mod main_window;
 mod mini;
 mod popup;
 mod screens;
+mod songs;
 
 pub use screens::{Demo, Message, MessageKind, Screens, StartOptions, TrayAct};

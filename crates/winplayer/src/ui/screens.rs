@@ -23,7 +23,8 @@ use super::main_window::MainWin;
 use super::metrics;
 use super::mini::MiniWin;
 use super::model::*;
-use super::popup::{self, Anchor, PopupReq, PopupWin};
+use super::popup::{self, Anchor, Body, PopupReq, PopupWin};
+use super::songs::{self, SongList};
 use crate::shell::front::{self, AutoMini, Cover, MainState, Report, Want, Watch};
 
 /// Everything the screens draw, read from the model in one go.
@@ -261,6 +262,12 @@ impl Shared {
         self.model.try_borrow().ok().map(|m| m.player())
     }
 
+    /// Reads something of the model that no snapshot holds; `None` if it is
+    /// busy.
+    pub fn read<R>(&self, f: impl FnOnce(&dyn ViewModel) -> R) -> Option<R> {
+        self.model.try_borrow().ok().map(|m| f(&*m))
+    }
+
     /// Moves the jumping bars on ([`ViewModel::spectrum`]); `None` if the
     /// model is busy.
     pub fn spectrum(
@@ -406,21 +413,33 @@ impl Shared {
         }
     }
 
-    /// Pressed looks of the openers (settings ▾, picker ▾, NEXT).
+    /// The wheel turned over the strip: its song list has it, if it is open.
+    pub fn songs_wheel(&self, notches: f32) -> bool {
+        let top = self.popups.borrow().last().map(|(_, w)| w.clone());
+        top.and_then(|w| w.with::<PopupWin, _>(|h, ui| h.songs_wheel(ui, notches)))
+            .unwrap_or(false)
+    }
+
+    /// Pressed looks of the openers (settings ▾, picker ▾, NEXT; ▾ in the
+    /// strip).
     fn sync_openers(&self) {
         self.tell_openers(true);
     }
 
     fn tell_openers(&self, again: bool) {
         let open = self.popup_open();
-        let main = self.main.borrow().clone();
-        let Some(m) = main.filter(Window::alive) else {
-            return;
-        };
-        let told = m.with::<MainWin, _>(|h, ui| h.set_openers(ui, open));
-        if told.is_none() && again {
-            // The main window is busy: the popup was closed by a click in
-            // it. Nothing else would come by to release the button.
+        let main = self.owner_win(Owner::Main);
+        let mini = self.owner_win(Owner::Mini);
+        let told = main.is_none_or(|w| {
+            w.with::<MainWin, _>(|h, ui| h.set_openers(ui, open))
+                .is_some()
+        });
+        let told_mini = mini.is_none_or(|w| {
+            w.with::<MiniWin, _>(|h, ui| h.set_openers(ui, open))
+                .is_some()
+        });
+        if !(told && told_mini) && again {
+            // The window is busy: the popup was closed by a click in it. Nothing else would come by to release the button.
             let me = self.me.clone();
             window::defer(move || {
                 if let Some(sh) = me.upgrade() {
@@ -628,13 +647,40 @@ impl Shared {
         }
     }
 
-    fn open(self: &Rc<Self>, req: PopupReq, anchor: Anchor, level: usize) {
+    /// The song list and where it hangs: under the strip, or above it.
+    fn songs(&self, strip: &Window) -> Option<(Body, Anchor)> {
+        let (r, scale) = (strip.rect()?, strip.scale());
+        let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let work = window::work_area_at(cx, cy)?;
+        self.read(|m| {
+            let songs = m.songs();
+            let (rows, above) = songs::room(r, work, scale, songs.len);
+            let list = SongList::open(m, songs, rows, above);
+            let y = if above { r.top } else { r.bottom };
+            let anchor = Anchor {
+                screen: Some((r.left, y)),
+                above,
+                ..Anchor::at(Owner::Mini, 0.0, 0.0)
+            };
+            (Body::Songs(Box::new(list)), anchor)
+        })
+    }
+
+    fn open(self: &Rc<Self>, req: PopupReq, mut anchor: Anchor, level: usize) {
         self.close_popups(level, false);
         let snap = self.snap();
         let Some(owner) = self.owner_win(anchor.owner) else {
             return;
         };
-        let body = popup::build(&req, &snap);
+        let body = if req == PopupReq::Songs {
+            let Some((body, at)) = self.songs(&owner) else {
+                return;
+            };
+            anchor = at;
+            body
+        } else {
+            popup::build(&req, &snap)
+        };
         let activate = req.kind() == popup::Kind::Prompt;
         let (w, h) = body.size();
         // Screen position: the anchor's client point on the owner, kept
@@ -874,6 +920,8 @@ pub enum Demo {
     Picker,
     /// The Up next popup, the pointer on its second row.
     UpNext,
+    /// Mini mode's song list, the pointer on its fifth song.
+    MiniList,
     /// The list context menu on this row (pointer on "Play next").
     ContextMenu(usize),
     /// The pointer over this list row.
@@ -1109,6 +1157,10 @@ impl Screens {
                 let top = main.with::<MainWin, _>(|h, _| h.top()).unwrap_or(0.0);
                 sh.send(Do::Open(PopupReq::UpNext, Anchor::up_next(top), 0));
                 self.hover_popup(1);
+            }
+            Demo::MiniList => {
+                sh.send(Do::Open(PopupReq::Songs, Anchor::songs(), 0));
+                self.hover_popup(4);
             }
             Demo::ContextMenu(row) => {
                 main.with::<MainWin, _>(|h, ui| h.demo_context(ui, row));
