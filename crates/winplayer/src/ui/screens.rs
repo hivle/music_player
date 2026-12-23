@@ -767,13 +767,10 @@ impl Shared {
             y -= hpx;
         }
         if let Some(wa) = window::work_area_at(x, y) {
-            if x + wpx > wa.right {
-                x = (wa.right - wpx).max(wa.left);
-            }
+            x = popup::across(x, wpx, anchor.flip, (wa.left, wa.right));
             if y + hpx > wa.bottom {
                 y = (wa.bottom - hpx).max(wa.top);
             }
-            x = x.max(wa.left);
             y = y.max(wa.top);
         }
         let opts = WindowOptions {

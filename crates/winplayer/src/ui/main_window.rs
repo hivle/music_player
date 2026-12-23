@@ -1482,6 +1482,7 @@ impl MainWin {
             right_aligned: false,
             above: !below,
             screen: None,
+            flip: None,
             centred: false,
         };
         self.sh

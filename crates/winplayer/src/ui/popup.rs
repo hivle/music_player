@@ -162,6 +162,9 @@ pub(super) struct Anchor {
     pub above: bool,
     /// Screen pixels instead of `x`, `y` (submenus).
     pub screen: Option<(i32, i32)>,
+    /// The right edge it gets where there is no room at `screen`: a submenu
+    /// goes to the other side of its menu, not over it.
+    pub flip: Option<i32>,
     /// In the middle of the owner instead of at `x`, `y`.
     pub centred: bool,
 }
@@ -176,6 +179,7 @@ impl Anchor {
             right_aligned: false,
             above: false,
             screen: None,
+            flip: None,
             centred: false,
         }
     }
@@ -221,6 +225,19 @@ impl Anchor {
     /// opens).
     pub fn songs() -> Anchor {
         Anchor::at(Owner::Mini, 0.0, 0.0)
+    }
+}
+
+/// The left edge of a popup `w` wide that would like to be at `x`: all of it
+/// between the edges of the work area, at the other side (`flip`: its right
+/// edge there) if only that has room.
+pub(super) fn across(x: i32, w: i32, flip: Option<i32>, (left, right): (i32, i32)) -> i32 {
+    if x + w <= right {
+        return x.max(left);
+    }
+    match flip.map(|r| r - w) {
+        Some(x) if x >= left => x,
+        _ => (right - w).max(left),
     }
 }
 
@@ -1219,6 +1236,7 @@ impl PopupWin {
                 wr.left + ((w - 2.0) * s).round() as i32,
                 wr.top + ((t - PAD) * s).round() as i32,
             )),
+            flip: Some(wr.left + (2.0 * s).round() as i32),
             ..Anchor::at(self.owner, 0.0, 0.0)
         };
         self.sh.send(Do::Open(req, anchor, self.level + 1));
@@ -2274,6 +2292,21 @@ mod tests {
             kind,
             text: text.into(),
         })
+    }
+
+    #[test]
+    fn a_submenu_goes_to_the_other_side_of_its_menu_at_the_edge() {
+        let wa = (0, 1000);
+        // Room at the right; then only at the left of the menu (600 to 900).
+        assert_eq!(across(500, 200, Some(302), wa), 500);
+        assert_eq!(across(898, 200, Some(602), wa), 402);
+        // A monitor to the left of the first one.
+        assert_eq!(across(-102, 200, Some(-398), (-1000, 0)), -598);
+        // No room at either side, or nothing to go around: kept on it.
+        assert_eq!(across(898, 700, Some(602), wa), 300);
+        assert_eq!(across(898, 200, None, wa), 800);
+        assert_eq!(across(-50, 200, None, wa), 0);
+        assert_eq!(across(300, 1200, Some(100), wa), 0);
     }
 
     #[test]
