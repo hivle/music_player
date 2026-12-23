@@ -20,7 +20,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSNotification, NSNotificationCenter};
 use winit::window::Window as WinitWindow;
 
-use super::super::{front_changed, post, screens_changed, FrontKind, FrontWindow};
+use super::super::{button_released, front_changed, post, screens_changed, FrontKind, FrontWindow};
 use super::{focused, frame, mtm, native, native_of, scale_of, screens};
 use crate::ui::{PxRect, WinId};
 
@@ -116,7 +116,7 @@ pub(in super::super) fn is_there(_w: u64) -> bool {
 /// (A window at its level is above those below without more ado.)
 pub(in super::super) fn raise(_w: &WinitWindow) {}
 
-/// Calls [`front_changed`] for the release of a mouse button outside our
+/// Calls [`button_released`] for the release of a mouse button outside our
 /// windows, or stops.
 pub(in super::super) fn watch_release(on: bool) {
     RELEASE.with(|r| {
@@ -129,7 +129,7 @@ pub(in super::super) fn watch_release(on: bool) {
             unsafe { NSEvent::removeMonitor(&monitor) };
             return;
         }
-        let up = RcBlock::new(|_: NonNull<NSEvent>| post(front_changed));
+        let up = RcBlock::new(|_: NonNull<NSEvent>| post(button_released));
         let mask = NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp | NSEventMask::OtherMouseUp;
         *r = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &up);
     });

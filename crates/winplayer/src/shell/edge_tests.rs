@@ -502,6 +502,7 @@ fn another_application_ends_the_stay_but_not_the_one_before() {
     let other = |id| Event::Front {
         who: InFront::Other(Some(id)),
         held: false,
+        clicked: false,
     };
     let mut r = Rig::hidden();
     r.step(other(7));
@@ -515,6 +516,7 @@ fn another_application_ends_the_stay_but_not_the_one_before() {
     r.step(Event::Front {
         who: InFront::Ours,
         held: false,
+        clicked: false,
     });
     r.run(2000);
     assert!(r.is_shown(), "ours is active");
@@ -534,7 +536,11 @@ fn another_application_ends_the_stay_but_not_the_one_before() {
 
 #[test]
 fn a_click_elsewhere_sends_it_at_once() {
-    let front = |who, held| Event::Front { who, held };
+    let front = |who, held| Event::Front {
+        who,
+        held,
+        clicked: false,
+    };
     let quick = u64::from(AWAY_MS + SLIDE_MS + 2 * FRAME_MS);
     let active = || {
         let mut r = Rig::hidden();
@@ -579,15 +585,84 @@ fn a_click_elsewhere_sends_it_at_once() {
 }
 
 #[test]
+fn a_click_in_the_window_that_was_in_front_all_along_counts() {
+    // The pointer brought it, nothing in it was clicked: the browser is in
+    // front before, meanwhile and after.
+    let front = |held, clicked| Event::Front {
+        who: InFront::Other(Some(7)),
+        held,
+        clicked,
+    };
+    let quick = u64::from(AWAY_MS + SLIDE_MS + 2 * FRAME_MS);
+    let mut r = Rig::hidden();
+    r.step(front(false, false));
+    assert!(!r.m.wants_clicks(), "hidden: nobody listens");
+    r.enter();
+    r.run(300);
+    assert!(!r.m.wants_clicks(), "nor with the pointer on it");
+    r.leave();
+    r.run(50);
+    assert!(r.m.wants_clicks());
+    r.step(front(false, true));
+    r.run(quick);
+    assert!(r.is_hidden() && !r.m.wants_clicks());
+    // Without a click: the usual pause.
+    r.enter();
+    r.run(300);
+    r.leave();
+    r.run(u64::from(LEAVE_MS) - 1);
+    assert!(r.is_shown());
+    r.run(300);
+    assert!(r.is_hidden());
+    // Held there (a file on its way here): it stays, and goes at the release.
+    r.enter();
+    r.run(300);
+    r.leave();
+    r.f.held = true;
+    r.run(3000);
+    assert!(r.is_shown() && r.m.wants_clicks());
+    r.f.held = false;
+    r.step(front(false, true));
+    r.run(quick);
+    assert!(r.is_hidden());
+}
+
+#[test]
+fn after_a_click_it_is_fast_at_first() {
+    let way = |clicked| {
+        let mut r = Rig::hidden();
+        r.enter();
+        r.run(300);
+        r.leave();
+        if clicked {
+            r.step(Event::Front {
+                who: InFront::Shell,
+                held: false,
+                clicked,
+            });
+        }
+        let from = r.at.top;
+        while !r.m.away() {
+            r.run(1);
+        }
+        r.run(u64::from(SLIDE_MS) * 3 / 10);
+        from - r.at.top
+    };
+    assert!(way(true) > 2 * way(false));
+}
+
+#[test]
 fn a_file_dragged_from_elsewhere_finds_the_window() {
     let front = |held| Event::Front {
         who: InFront::Other(Some(7)),
         held,
+        clicked: false,
     };
     let mut r = Rig::hidden();
     r.step(Event::Front {
         who: InFront::Ours,
         held: false,
+        clicked: false,
     });
     r.enter();
     // Pressed on a file there; the pointer is on its way with it.
@@ -614,6 +689,7 @@ fn never_over_a_full_screen_window() {
     r.step(Event::Front {
         who: InFront::Ours,
         held: false,
+        clicked: false,
     });
     r.run(100);
     assert!(r.is_shown());

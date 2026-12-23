@@ -553,6 +553,8 @@ fn run_deferred() {
 // ---------------------------------------------------------------------------
 
 thread_local! {
+    /// See [`take_released`].
+    static RELEASED: Cell<bool> = const { Cell::new(false) };
     static WINDOWS: RefCell<Vec<Rc<Shared>>> = const { RefCell::new(Vec::new()) };
     /// The loop while it is not running.
     static LOOP: RefCell<Option<EventLoop<()>>> = const { RefCell::new(None) };
@@ -775,10 +777,26 @@ pub fn front_window() -> FrontWindow {
     native::front_window(&|id| find(id).is_some())
 }
 
-/// The next release of a mouse button is reported to [`watch_front`]'s
-/// closure.
+/// Every release of a mouse button is reported to [`watch_front`]'s closure
+/// (and [`take_released`] says that it was one), or no more.
 pub fn watch_release(on: bool) {
     native::watch_release(on);
+}
+
+/// A button was released: [`watch_release`].
+fn button_released() {
+    RELEASED.with(|r| r.set(true));
+    front_changed();
+}
+
+/// Whether a button was released since this was last asked.
+pub fn take_released() -> bool {
+    RELEASED.with(|r| r.replace(false))
+}
+
+/// A mouse button is held.
+pub fn button_held() -> bool {
+    native::button_held()
 }
 
 /// The window of this process under the pointer, and whether a panel (the

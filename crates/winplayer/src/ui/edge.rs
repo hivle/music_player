@@ -40,7 +40,11 @@ pub(in crate::ui) enum Cue {
     /// The monitors changed.
     Screens,
     /// Another window is in front.
-    Front { who: InFront, held: bool },
+    Front {
+        who: InFront,
+        held: bool,
+        clicked: bool,
+    },
     /// A timer.
     Waited,
     /// A timer.
@@ -113,6 +117,7 @@ impl Shared {
         self.edge.owner.set(None);
         self.edge.cues.borrow_mut().clear();
         *self.edge.hide.borrow_mut() = EdgeHide::default();
+        self.watch.clicks(false);
         if let Some(w) = self.owner_win(o) {
             for t in [TIMER_WAIT, TIMER_FRAME, TIMER_CHECK] {
                 w.kill_timer(t);
@@ -221,7 +226,8 @@ impl Shared {
         };
         self.edge.other.set(other);
         if let Some(o) = self.edge.owner.get() {
-            self.edge_cue(o, Cue::Front { who, held: r.held });
+            let (held, clicked) = (r.held, r.clicked);
+            self.edge_cue(o, Cue::Front { who, held, clicked });
         }
     }
 
@@ -319,7 +325,10 @@ impl Shared {
         let was = place();
         for c in self.edge.cues.take() {
             // (Asked each time: a step changes them.)
-            let f = self.edge_facts(o, &w);
+            let f = Facts {
+                held: c == Cue::Waited && front::button_held(),
+                ..self.edge_facts(o, &w)
+            };
             let (all, scale) = match c {
                 Cue::Moved { .. } | Cue::Screens => (window::monitors(), w.scale()),
                 _ => (Vec::new(), 1.0),
@@ -330,7 +339,7 @@ impl Shared {
                 Cue::Off => Event::Off,
                 Cue::ShowMe => Event::ShowMe,
                 Cue::Look => Event::Look,
-                Cue::Front { who, held } => Event::Front { who, held },
+                Cue::Front { who, held, clicked } => Event::Front { who, held, clicked },
                 Cue::Waited => Event::Waited,
                 Cue::Frame => Event::Frame,
                 Cue::Moved { .. } | Cue::Screens | Cue::Check => {
@@ -394,14 +403,16 @@ impl Shared {
             up: w.visible() && !w.is_minimized(),
             covered: self.yields_to(id).is_some(),
             still: self.snap.borrow().settings.less_motion,
+            held: false,
         }
     }
 
     fn edge_step(&self, w: &Window, e: Event, f: &Facts) {
-        let (acts, dock) = {
+        let (acts, dock, clicks) = {
             let mut m = self.edge.hide.borrow_mut();
-            (m.step(e, f), m.dock())
+            (m.step(e, f), m.dock(), m.wants_clicks())
         };
+        self.watch.clicks(clicks);
         for a in acts {
             match a {
                 Act::Move(to) => match dock.map(|d| d.shown) {

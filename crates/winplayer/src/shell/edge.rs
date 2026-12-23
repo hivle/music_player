@@ -32,8 +32,9 @@ pub const AWAY_MS: u32 = 10;
 pub const SLIDE_MS: u32 = 100;
 /// Time between two steps of a slide.
 pub const FRAME_MS: u32 = 10;
-/// The first step of a reveal is made at once, as if this much of the slide
-/// were over. (Nobody waits for the window to go: that starts gently.)
+/// The first step of a slide somebody waits for is made at once, as if this
+/// much of it were over. (Nobody waits for the window to go by itself: that
+/// starts gently.)
 const HEAD_START_MS: u64 = 15;
 /// When to look whether the window manager has let the window go.
 const CHECK_MS: [u32; 2] = [200, 600];
@@ -323,6 +324,8 @@ pub struct Facts {
     pub covered: bool,
     /// The system asks for less motion: nothing slides.
     pub still: bool,
+    /// A mouse button is held (asked for [`Event::Waited`] only).
+    pub held: bool,
 }
 
 /// Whose window is in front of the user.
@@ -375,13 +378,16 @@ pub enum Event<'a> {
     ShowMe,
     /// Something needs the window now (a popup hangs from it): no slide.
     Now,
-    /// Another window came to the front, or the button was released.
+    /// Another window came to the front, or a button was released.
     Front {
         /// Whose it is.
         who: InFront,
         /// A mouse button is held (perhaps to drag a file from there to the
         /// window): the same event follows when it is released.
         held: bool,
+        /// A button was released while [`EdgeHide::wants_clicks`]: a click
+        /// elsewhere, perhaps in the window that was in front all along.
+        clicked: bool,
     },
     /// The time of [`Act::Wait`] is over.
     Waited,
@@ -421,6 +427,8 @@ enum Phase {
         hide: bool,
         from: (i32, i32),
         since: u64,
+        /// Fast at first, as always when it comes.
+        brisk: bool,
     },
     /// Hidden; looked at so many times whether it really is.
     Hidden { checks: usize },
@@ -444,8 +452,8 @@ pub struct EdgeHide {
     visited: bool,
     /// The time that runs ([`Act::Wait`]).
     waiting: Option<u32>,
-    /// Another window came to the front, with a mouse button still held: the
-    /// window stays until that is released.
+    /// A mouse button is held elsewhere: the window stays until that is
+    /// released.
     pressed: bool,
     /// The user clicked elsewhere: it goes at once.
     hurry: bool,
@@ -457,14 +465,15 @@ pub struct EdgeHide {
     given_up: bool,
 }
 
-/// How much of the way is done. Coming it is fast at first, so that it is
-/// there at once; going it starts and ends gently.
-fn eased(t: f32, hide: bool) -> f32 {
+/// How much of the way is done. When somebody waits for it (it comes, or goes
+/// after a click elsewhere) it is fast at first; else it starts and ends
+/// gently.
+fn eased(t: f32, brisk: bool) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    if hide {
-        t * t * (3.0 - 2.0 * t)
-    } else {
+    if brisk {
         1.0 - (1.0 - t).powi(3)
+    } else {
+        t * t * (3.0 - 2.0 * t)
     }
 }
 
@@ -504,6 +513,13 @@ impl EdgeHide {
         self.phase != Phase::Shown
     }
 
+    /// The pointer has left and the window is about to go: a click elsewhere
+    /// makes it go at once. (It need not bring another window to the front:
+    /// the window may have come and gone without ever being clicked.)
+    pub fn wants_clicks(&self) -> bool {
+        self.dock.is_some() && (self.pressed || (self.waiting.is_some() && !self.hurry))
+    }
+
     /// What to do now that `e` happened.
     pub fn step(&mut self, e: Event, f: &Facts) -> Vec<Act> {
         let mut out = Vec::new();
@@ -539,7 +555,7 @@ impl EdgeHide {
                 }
             }
             Event::Now => self.back(&mut out),
-            Event::Front { who, held } => {
+            Event::Front { who, held, clicked } => {
                 // (The first one only says how things are.)
                 let before = self.front.replace(who).unwrap_or(who);
                 if who == InFront::Ours {
@@ -554,9 +570,12 @@ impl EdgeHide {
                         (self.pressed, self.hurry) = (false, true);
                     }
                 }
+                self.hurry |= clicked && !held;
             }
             Event::Waited => {
                 self.waiting = None;
+                // (Pressed on something elsewhere, perhaps to drag it here.)
+                self.pressed |= f.held && !f.over;
                 // (Left just now, unsaid: the time begins.)
                 if self.may_go(f) && !self.was_over {
                     self.kept = false;
@@ -649,11 +668,13 @@ impl EdgeHide {
 
     fn slide(&mut self, hide: bool, f: &Facts, out: &mut Vec<Act>) {
         let from = self.now_at;
+        let brisk = !hide || self.hurry;
         self.set_phase(
             Phase::Slide {
                 hide,
                 from,
-                since: f.now.saturating_sub(if hide { 0 } else { HEAD_START_MS }),
+                since: f.now.saturating_sub(if brisk { HEAD_START_MS } else { 0 }),
+                brisk,
             },
             out,
         );
@@ -661,13 +682,20 @@ impl EdgeHide {
     }
 
     fn frame(&mut self, f: &Facts, out: &mut Vec<Act>) {
-        let (Phase::Slide { hide, from, since }, Some(d)) = (self.phase, self.dock) else {
+        let Some(d) = self.dock else { return };
+        let Phase::Slide {
+            hide,
+            from,
+            since,
+            brisk,
+        } = self.phase
+        else {
             return;
         };
         let to = if hide { d.hidden } else { corner(d.shown) };
         let t = f.now.saturating_sub(since) as f32 / SLIDE_MS as f32;
         if t < 1.0 && !f.still && f.up && from != to {
-            let k = eased(t, hide);
+            let k = eased(t, brisk);
             let mid = |a: i32, b: i32| a + ((b - a) as f32 * k).round() as i32;
             return self.move_to((mid(from.0, to.0), mid(from.1, to.1)), out);
         }

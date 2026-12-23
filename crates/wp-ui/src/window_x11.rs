@@ -617,7 +617,7 @@ fn listen(c: &RustConnection, root: u32, [active, state, area]: [Atom; 3]) {
                 }
             }
             Event::XinputRawButtonRelease(e) if !(4..=7).contains(&e.detail) => {
-                super::post(super::front_changed);
+                super::post(super::button_released);
             }
             Event::PropertyNotify(e) if e.window == root && e.atom == area => {
                 super::post(super::screens_changed);
@@ -697,7 +697,7 @@ pub(super) fn watch_keys(on: bool) {
     hear(|h| h.keys = on);
 }
 
-/// Calls [`super::front_changed`] for every release of a button, or stops.
+/// Calls [`super::button_released`] for every release of a button, or stops.
 pub(super) fn watch_release(on: bool) {
     hear(|h| h.release = on);
 }

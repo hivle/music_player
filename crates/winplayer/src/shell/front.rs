@@ -188,6 +188,8 @@ pub struct Report {
     /// A mouse button is held (the user may be dragging a file). Another
     /// report follows when it is released.
     pub held: bool,
+    /// A mouse button was released ([`Watch::clicks`]).
+    pub clicked: bool,
     /// How the window covers its screen.
     pub cover: Cover,
 }
@@ -217,13 +219,13 @@ impl Want {
 
 #[cfg(windows)]
 pub use win::{
-    exclusive_full_screen, in_menu, is_enabled, is_moving, is_there, is_topmost,
+    button_held, exclusive_full_screen, in_menu, is_enabled, is_moving, is_there, is_topmost,
     own_window_at_pointer, place_below, pointer_on_taskbar, raise, same_monitor, Watch,
 };
 
 #[cfg(not(windows))]
 pub use portable::{
-    dialog_open, in_menu, is_enabled, is_moving, is_there, is_topmost, on_top_support,
+    button_held, dialog_open, in_menu, is_enabled, is_moving, is_there, is_topmost, on_top_support,
     own_window_at_pointer, place_below, pointer_on_taskbar, raise, same_monitor, Watch,
 };
 
@@ -237,7 +239,7 @@ mod portable {
     use wp_ui::window::{self, FrontKind};
 
     pub use wp_ui::window::{
-        is_there, is_topmost, on_top_support, place_below, raise, same_monitor,
+        button_held, is_there, is_topmost, on_top_support, place_below, raise, same_monitor,
     };
 
     use super::{Cover, Front, Report, Want, WinId};
@@ -249,6 +251,8 @@ mod portable {
         due: Cell<bool>,
         /// The last report was `held`.
         held: Cell<bool>,
+        /// Clicks are wanted ([`Watch::clicks`]).
+        clicks: Cell<bool>,
     }
 
     /// Watches the window in front for the UI thread (one at a time).
@@ -274,6 +278,7 @@ mod portable {
                     want: Cell::default(),
                     due: Cell::new(false),
                     held: Cell::new(false),
+                    clicks: Cell::new(false),
                 }),
             }
         }
@@ -299,6 +304,16 @@ mod portable {
                 })));
             }
             look_soon(s);
+        }
+
+        /// Reports every release of a mouse button too, whatever is in
+        /// front. Only while the watch is on, and meant for short moments.
+        pub fn clicks(&self, on: bool) {
+            let s = &self.inner;
+            let on = on && s.want.get() != Want::default();
+            if s.clicks.replace(on) != on {
+                window::watch_release(on || s.held.get());
+            }
         }
 
         /// One of our windows was activated or deactivated: look (without
@@ -336,6 +351,7 @@ mod portable {
             window::watch_front(None);
             window::watch_release(false);
             self.held.set(false);
+            self.clicks.set(false);
         }
 
         fn look(&self) {
@@ -353,11 +369,13 @@ mod portable {
             // release is reported too.
             let held = want.front && !matches!(front, Front::Own(_)) && w.held;
             self.held.set(held);
-            window::watch_release(held);
+            let clicked = window::take_released();
+            window::watch_release(held || self.clicks.get());
             (self.report)(Report {
                 front,
                 window: w.id,
                 held,
+                clicked,
                 // (X11 has no exclusive mode: a full-screen game is an
                 // ordinary window that covers the screen.)
                 cover: if want.cover && w.full_screen {
@@ -466,6 +484,8 @@ mod win {
         /// The last report was `held`; the button has been released since.
         held: Cell<bool>,
         released: Cell<bool>,
+        /// Clicks are wanted ([`Watch::clicks`]).
+        clicks: Cell<bool>,
         /// The other application's window measured last, and the one that
         /// covered its screen then (0 = none).
         seen: Cell<isize>,
@@ -507,6 +527,7 @@ mod win {
                 due: Cell::new(false),
                 held: Cell::new(false),
                 released: Cell::new(false),
+                clicks: Cell::new(false),
                 seen: Cell::new(0),
                 covering: Cell::new(0),
                 timer_window: Cell::new(HWND::default()),
@@ -557,6 +578,16 @@ mod win {
             !s.front_hook.get().is_invalid() || !s.place_hook.get().0.is_invalid()
         }
 
+        /// Reports every release of a mouse button too, whatever is in
+        /// front. Only while the watch is on, and meant for short moments.
+        pub fn clicks(&self, on: bool) {
+            let s = &self.inner;
+            let on = on && s.want.get() != Want::default();
+            if s.clicks.replace(on) != on {
+                s.hear_release();
+            }
+        }
+
         /// One of our windows was activated or deactivated: look (a second
         /// source for the same change; Wine has no foreground event).
         pub fn activation(&self) {
@@ -596,7 +627,17 @@ mod win {
             self.covering.set(0);
             self.held.set(false);
             self.released.set(false);
+            self.clicks.set(false);
             remove_release_hook();
+        }
+
+        /// Hooks the mouse while the release of a button is waited for.
+        fn hear_release(&self) {
+            if self.held.get() || self.clicks.get() {
+                install_release_hook();
+            } else {
+                remove_release_hook();
+            }
         }
 
         /// Looks at the foreground window from the event loop, once for any
@@ -651,18 +692,15 @@ mod win {
 
             // A button held while another window came to the front.
             let released = self.released.replace(false);
-            let held = want.front && !ours && !released && button_down();
+            let held = want.front && !ours && !released && button_held();
             self.held.set(held);
-            if held {
-                install_release_hook();
-            } else {
-                remove_release_hook();
-            }
+            self.hear_release();
 
             (self.report)(Report {
                 front,
                 window: (!h.is_invalid()).then(|| WinId::from_hwnd(h)),
                 held,
+                clicked: released,
                 cover,
             });
         }
@@ -829,7 +867,8 @@ mod win {
 
     // ---- waiting for a mouse button to be released ----
 
-    fn button_down() -> bool {
+    /// A mouse button is held.
+    pub fn button_held() -> bool {
         // SAFETY: plain keyboard-state queries.
         [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
             .iter()
@@ -863,16 +902,17 @@ mod win {
     unsafe extern "system" fn release_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         if code == HC_ACTION as i32 {
             let m = wp.0 as u32;
-            // A move with no button down: the release was not seen (it went
-            // to an elevated window).
-            if matches!(m, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP)
-                || (m == WM_MOUSEMOVE && !button_down())
-            {
-                remove_release_hook();
-                if let Some(s) = current() {
+            let up = matches!(m, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP);
+            if let Some(s) = current() {
+                // A move with no button down: the release was not seen (it
+                // went to an elevated window).
+                if up || (m == WM_MOUSEMOVE && s.held.get() && !button_held()) {
+                    s.held.set(false);
                     s.released.set(true);
                     s.look_soon();
                 }
+            } else {
+                remove_release_hook();
             }
         }
         // SAFETY: passes the event on unchanged.
