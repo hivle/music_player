@@ -3,8 +3,8 @@
 //! `update::winhttp::WinHttpFetcher`, with the same rules: `https` only
 //! (also across redirects), no cookies or credentials, timeouts, at most
 //! [`MAX_BYTES`] (a package: the size it was announced with), the user agent
-//! `WinPlayer/<version>` and nothing else, and any failure (including "curl is not installed") is just "no
-//! update".
+//! `WinPlayer/<version>` and nothing else, and any failure (including "curl
+//! is not installed") is just "no update".
 //!
 //! Like on Windows nothing here runs unless the exe was built with
 //! `WP_UPDATE_URL`: [`update_config`] is `None` without it, so no process

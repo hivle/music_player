@@ -408,6 +408,107 @@ fn a_file_in_use_is_waited_for() {
     assert!(fs::read(Beside::Old.path(&f.place.program)).unwrap() == f.old);
 }
 
+/// Neither rename back works (a scanner has the old program open): the place
+/// still does not stay empty.
+#[cfg(windows)]
+#[test]
+fn a_program_that_cannot_be_renamed_back_is_copied() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = fixture("upd_back");
+    let program = &f.place.program;
+    let old = Beside::Old.path(program);
+    fs::rename(program, &old).unwrap();
+    let mut how = OpenOptions::new();
+    let held = how.read(true).share_mode(1).open(&old).unwrap();
+    assert!(fs::rename(&old, program).is_err());
+    put_back(&old, program).unwrap();
+    assert!(fs::read(program).unwrap() == f.old);
+    drop(held);
+    assert!(clean_up(program));
+    f.assert_untouched("put back");
+}
+
+/// Cancelled while the new program is in use (it says its version, or a
+/// scanner looks at it): it is deleted when that is over.
+#[test]
+fn what_is_in_use_is_deleted_later() {
+    let f = fixture("upd_later");
+    let job = Arc::new(quiet());
+    let n = Net::new("2.1", package(&program("new")));
+    let said = |p: &Path| {
+        let mut how = OpenOptions::new();
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut how, 1);
+        let held = how.read(true).open(p).unwrap();
+        assert!(job.cancel());
+        assert_eq!(p.exists(), cfg!(windows));
+        // (Longer than the answer takes.)
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(held);
+        });
+        Some("WinPlayer 2.1".to_owned())
+    };
+    let order = Order {
+        place: &f.place,
+        url: SITE,
+        current: "2.0",
+        fetcher: &n,
+        version_of: &said,
+    };
+    assert_eq!(run(&order, &job).unwrap_err(), Stop::Cancelled);
+    f.assert_untouched("cancelled at the last moment");
+}
+
+/// Another process put its own half a download under the same name after
+/// ours was complete.
+#[test]
+fn what_is_on_the_disk_is_what_counts() {
+    let f = fixture("upd_other");
+    let whole = package(&program("new"));
+    let part = Beside::Part.path(&f.place.program);
+    struct Swapped(Net, PathBuf);
+    impl Fetcher for Swapped {
+        fn fetch(&self, url: &str) -> Option<Vec<u8>> {
+            self.0.fetch(url)
+        }
+        fn download(&self, url: &str, take: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+            let done = self.0.download(url, take);
+            fs::remove_file(&self.1).unwrap();
+            fs::write(&self.1, &self.0.body[..self.0.body.len() - 1000]).unwrap();
+            done
+        }
+    }
+    let n = Swapped(Net::new("2.1", whole), part);
+    let order = Order {
+        place: &f.place,
+        url: SITE,
+        current: "2.0",
+        fetcher: &n,
+        version_of: &|_| panic!("it must not be run"),
+    };
+    let r = run(&order, &quiet()).unwrap_err();
+    // (Windows notices already that the open file is gone.)
+    let other = cfg!(windows) && r == Stop::Failed(Failure::NoAccess);
+    assert!(other || r == Stop::Failed(Failure::Damaged), "{r:?}");
+    f.assert_untouched("another file");
+}
+
+/// The program was marked read-only: its old copy still goes.
+#[test]
+fn a_read_only_program_can_be_replaced() {
+    let f = fixture("upd_ro");
+    let mut p = fs::metadata(&f.place.program).unwrap().permissions();
+    p.set_readonly(true);
+    fs::set_permissions(&f.place.program, p).unwrap();
+    let new = program("new");
+    let n = Net::new("2.1", package(&new));
+    f.run(&n, &quiet()).unwrap();
+    assert!(fs::read(&f.place.program).unwrap() == new);
+    assert!(clean_up(&f.place.program));
+    assert!(leftovers(&f.place.program).is_empty());
+}
+
 /// The two steps of Windows, each cut off after the first.
 #[test]
 fn whichever_program_is_left_takes_the_name() {
@@ -447,6 +548,28 @@ fn a_program_is_asked_for_its_version() {
     assert_eq!(version_of(Path::new("/no/such/program")), None);
     fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(version_of(&p), None);
+}
+
+/// A scanner that looks at the new program is no reason to say that it does
+/// not start.
+#[cfg(windows)]
+#[test]
+fn a_program_in_use_is_started_a_moment_later() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp = TempDir::new("upd_spawn");
+    let p = Path::new(&tmp.0).join("p.exe");
+    fs::copy(std::env::current_exe().unwrap(), &p).unwrap();
+    let mut how = OpenOptions::new();
+    let held = how.read(true).share_mode(0).open(&p).unwrap();
+    let start = || Command::new(&p).arg("--list").stdout(Stdio::null()).spawn();
+    assert!(start().is_err());
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        drop(held);
+    });
+    let mut command = Command::new(&p);
+    let child = spawn(command.arg("--list").stdout(Stdio::null()));
+    assert!(child.unwrap().wait().unwrap().success());
 }
 
 /// The same menu entry as from the script that installs it.

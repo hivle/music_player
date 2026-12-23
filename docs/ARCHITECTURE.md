@@ -139,8 +139,8 @@ someone who controls the site.
 and × calls `Job::cancel`):
 
 1. The version file is fetched again; nothing that is not newer is taken.
-2. The package is written beside the program, hashed on the way. Size and
-   SHA-256 must be right before anything looks at it. Redirects may lead to
+2. The package is written beside the program, hashed on the way and once more
+   from the disk. Size and SHA-256 must be right before anything looks at it. Redirects may lead to
    another host, but only to `https`.
 3. It must be a program for this computer (`is_program`), and it must run:
    `WinPlayer --version` has to answer with the version announced. That finds
@@ -166,7 +166,9 @@ at every moment. Windows lets nothing take the place of a program that runs,
 but that one can be renamed, so there are two renames, one right after the
 other. If the power fails between them, `WinPlayer.exe` is missing and both
 others are whole programs; whichever the user starts takes the name again
-(`install::repair`). A process that is asked to end meanwhile waits for the
+(`install::repair`). If the second rename fails, the old program gets its name
+back, or a copy takes it if something keeps it from being renamed
+(`put_back`). A process that is asked to end meanwhile waits for the
 second rename (`Job::cancel`).
 
 **The hand-over** (`update::restart`). The old process has no window any more

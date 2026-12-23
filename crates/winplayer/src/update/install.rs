@@ -13,7 +13,7 @@
 //! is as it was and what was downloaded is deleted.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -100,10 +100,20 @@ impl Job {
     pub fn cancel(&self) -> bool {
         self.cancelled.store(true, Ordering::SeqCst);
         let mut hold = self.hold();
-        for f in hold.files.drain(..) {
-            let _ = fs::remove_file(f);
-        }
+        // (What is in use, as the new exe while it says its version, is for
+        // `delete_rest`.)
+        hold.files.retain(|f| remove_own(f).is_err());
         !hold.exchanged
+    }
+
+    /// After [`cancel`](Self::cancel), on the worker thread: waits for what
+    /// could not be deleted.
+    fn delete_rest(&self) {
+        let end = Instant::now() + BUSY_LIMIT;
+        while !self.hold().files.is_empty() && Instant::now() < end {
+            std::thread::sleep(RETRY_EVERY);
+            self.cancel();
+        }
     }
 
     fn hold(&self) -> MutexGuard<'_, Hold> {
@@ -121,14 +131,15 @@ impl Job {
     fn create(&self, path: &Path) -> Result<File, Stop> {
         let mut hold = self.hold();
         self.check()?;
-        remove_own(path)?;
+        // (One that was cancelled a moment ago may still have it open.)
+        patiently(|| remove_own(path))?;
         let mut how = OpenOptions::new();
         how.write(true).create_new(true);
         // (Runnable from the start, for its owner; the permissions of the
         // program itself follow.)
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o700);
-        let file = how.open(path)?;
+        let file = patiently(|| how.open(path))?;
         hold.files.push(path.to_owned());
         Ok(file)
     }
@@ -196,6 +207,7 @@ pub fn run(order: &Order<'_>, job: &Job) -> Result<Exchanged, Stop> {
     if result.is_err() {
         // (Not after a success: `exchange` has used what it made.)
         job.cancel();
+        job.delete_rest();
     }
     result
 }
@@ -219,7 +231,7 @@ fn prepare(order: &Order<'_>, job: &Job) -> Result<Exchanged, Stop> {
     file.sync_all()?;
     drop(file);
 
-    let extras = unpack(*kind, &part, &new, job)?;
+    let extras = unpack(*kind, &part, &new, package, job)?;
     job.check()?;
     let mut head = Vec::new();
     File::open(&new)?.take(4096).read_to_end(&mut head)?;
@@ -293,13 +305,42 @@ fn download(
     }
 }
 
+/// `file` holds the package. What came was hashed on its way; this is about
+/// what is on the disk under that name: another process that updates the
+/// same program (another user's) may have put its own there.
+fn is_package(file: &mut File, package: &super::Package) -> io::Result<bool> {
+    let mut hash = Sha256::default();
+    let mut buffer = vec![0; 64 << 10];
+    let mut size = 0;
+    loop {
+        match file.read(&mut buffer)? {
+            0 => break,
+            n => {
+                hash.update(&buffer[..n]);
+                size += n as u64;
+            }
+        }
+    }
+    file.seek(SeekFrom::Start(0))?;
+    Ok(size == package.size && hash.finish() == package.sha256)
+}
+
 /// Makes the new program out of the package, and deletes that.
-fn unpack(kind: Kind, part: &Path, new: &Path, job: &Job) -> Result<Extras, Stop> {
+fn unpack(
+    kind: Kind,
+    part: &Path,
+    new: &Path,
+    package: &super::Package,
+    job: &Job,
+) -> Result<Extras, Stop> {
     #[cfg(target_os = "linux")]
     if kind == Kind::Linux {
+        let mut from = File::open(part)?;
+        if !is_package(&mut from, package)? {
+            return Err(Failure::Damaged.into());
+        }
         let mut file = job.create(new)?;
-        let package = io::BufReader::new(File::open(part)?);
-        let extras = super::unpack::unpack(package, &mut file)?;
+        let extras = super::unpack::unpack(io::BufReader::new(from), &mut file)?;
         file.sync_all()?;
         let _ = fs::remove_file(part);
         return Ok(extras);
@@ -307,9 +348,13 @@ fn unpack(kind: Kind, part: &Path, new: &Path, job: &Job) -> Result<Extras, Stop
     let _ = kind;
     let mut hold = job.hold();
     job.check()?;
-    remove_own(new)?;
+    patiently(|| remove_own(new))?;
     patiently(|| fs::rename(part, new))?;
     hold.files.push(new.to_owned());
+    drop(hold);
+    if !is_package(&mut patiently(|| File::open(new))?, package)? {
+        return Err(Failure::Damaged.into());
+    }
     Ok(Default::default())
 }
 
@@ -364,7 +409,12 @@ pub(super) fn spawn(command: &mut Command) -> io::Result<std::process::Child> {
         match command.spawn() {
             // Another thread was starting a process while the file was open
             // for writing, and that one has it open for a moment too.
-            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && Instant::now() < end => {
+            // On Windows it is a scanner that has it.
+            Err(e)
+                if (e.kind() == ErrorKind::ExecutableFileBusy
+                    || cfg!(windows) && e.kind() != ErrorKind::NotFound)
+                    && Instant::now() < end =>
+            {
                 std::thread::sleep(RETRY_EVERY);
             }
             r => return r,
@@ -380,9 +430,11 @@ pub(super) fn spawn(command: &mut Command) -> io::Result<std::process::Child> {
 /// that).
 fn patiently<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let end = Instant::now() + BUSY_LIMIT;
+    let settled =
+        |e: &io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::AlreadyExists);
     loop {
         match f() {
-            Err(e) if cfg!(windows) && e.kind() != ErrorKind::NotFound && Instant::now() < end => {
+            Err(e) if cfg!(windows) && !settled(&e) && Instant::now() < end => {
                 std::thread::sleep(RETRY_EVERY);
             }
             r => return r,
@@ -394,7 +446,20 @@ fn patiently<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 /// fine.
 fn remove_own(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(m) if m.is_file() => fs::remove_file(path),
+        Ok(m) if m.is_file() => {
+            let gone = fs::remove_file(path);
+            // Windows keeps a file that is marked read-only (the old program
+            // may be: copied from a disc).
+            #[cfg(windows)]
+            if gone.is_err() && m.permissions().readonly() {
+                let mut p = m.permissions();
+                #[allow(clippy::permissions_set_readonly_false)] // not Unix
+                p.set_readonly(false);
+                fs::set_permissions(path, p)?;
+                return fs::remove_file(path);
+            }
+            gone
+        }
         Ok(_) => Err(ErrorKind::AlreadyExists.into()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
@@ -415,7 +480,7 @@ fn remove_own(path: &Path) -> io::Result<()> {
 /// the user starts takes the name again ([`repair`]).
 fn exchange(program: &Path) -> io::Result<()> {
     let (new, old) = (Beside::New.path(program), Beside::Old.path(program));
-    remove_own(&old)?;
+    patiently(|| remove_own(&old))?;
     #[cfg(unix)]
     {
         if fs::hard_link(program, &old).is_err() {
@@ -436,11 +501,33 @@ fn exchange(program: &Path) -> io::Result<()> {
     {
         patiently(|| fs::rename(program, &old))?;
         if let Err(e) = patiently(|| fs::rename(&new, program)) {
-            let _ = patiently(|| fs::rename(&old, program));
+            let _ = put_back(&old, program);
             return Err(e);
         }
     }
     Ok(())
+}
+
+/// The old program takes its place again. If something holds on to it so
+/// that it cannot be renamed, a copy does: the place must not stay empty.
+fn put_back(old: &Path, program: &Path) -> io::Result<()> {
+    patiently(|| fs::rename(old, program)).or_else(|e| {
+        // (Not over a program that is there, which would be cut short if
+        // this fails.)
+        if !is_missing(program) {
+            return Err(e);
+        }
+        let copied = fs::copy(old, program)
+            .and_then(|_| OpenOptions::new().write(true).open(program)?.sync_all());
+        if copied.is_err() {
+            let _ = fs::remove_file(program);
+        }
+        copied
+    })
+}
+
+fn is_missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
 /// The names are on the disk, too.
@@ -474,7 +561,7 @@ impl Exchanged {
         }
         #[cfg(windows)]
         let _ = remove_own(&new).and_then(|()| patiently(|| fs::rename(&self.program, &new)));
-        let back = patiently(|| fs::rename(&old, &self.program));
+        let back = put_back(&old, &self.program);
         let _ = patiently(|| remove_own(&new));
         #[cfg(unix)]
         sync_folder(&self.program);
@@ -519,7 +606,7 @@ pub fn clean_up(program: &Path) -> bool {
     // (All of them, also after a failure.)
     let failed = leftovers(program)
         .iter()
-        .filter(|f| fs::remove_file(f).is_err())
+        .filter(|f| remove_own(f).is_err())
         .count();
     failed == 0
 }
@@ -544,8 +631,7 @@ pub fn clean_up_soon(program: PathBuf) {
 /// where it is, to be started again.
 pub fn repair(running: &Path) -> Option<PathBuf> {
     let program = super::package::program_beside(running)?;
-    let missing = fs::symlink_metadata(&program).is_err_and(|e| e.kind() == ErrorKind::NotFound);
-    if !missing {
+    if !is_missing(&program) {
         return None;
     }
     fs::rename(running, &program).ok()?;
