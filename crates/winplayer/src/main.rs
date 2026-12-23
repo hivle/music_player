@@ -8,7 +8,7 @@
 //! language and theme → the main window → tray, SMTC / media keys →
 //! session resume and command-line files (`App::start`) → message loop.
 //! (A build with an update address asks it for the newest version a few
-//! seconds later, at most once a day, on a worker thread; see
+//! seconds later, and once a day while it runs, on a worker thread; see
 //! `winplayer::update`. A build without one makes no network request.)
 //!
 //! Shut-down (`AppEvent::Quit`, from Exit, the close button or the tray):

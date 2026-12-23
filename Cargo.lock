@@ -2643,7 +2643,7 @@ dependencies = [
 
 [[package]]
 name = "winplayer"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "block2 0.6.2",
  "encoding_rs",
@@ -2664,7 +2664,7 @@ dependencies = [
 
 [[package]]
 name = "wp-audio"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "cpal",
  "realfft",
@@ -2677,7 +2677,7 @@ dependencies = [
 
 [[package]]
 name = "wp-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "encoding_rs",
  "lofty",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "wp-ui"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "arboard",
  "block2 0.6.2",

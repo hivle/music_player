@@ -42,8 +42,8 @@ Built. The release builds get their address from the repository secret
       url=https://…          (optional: the download page)
       notes=One line.        (optional)
 
-- What a build with an address does: a few seconds after start-up, at
-  most once a day, off the UI thread, it fetches the file over HTTPS
+- What a build with an address does: a few seconds after every
+  start, and once a day while it stays open, off the UI thread, it fetches the file over HTTPS
   (5 s timeouts, user agent `WinPlayer/<version>`, no cookies, nothing
   else sent) and fails silently. A newer version shows a one-line banner
   at the top of the main window, under the title bar: "Version X is

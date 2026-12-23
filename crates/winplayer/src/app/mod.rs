@@ -454,6 +454,8 @@ pub struct App {
     update_timer: bool,
     /// A check is on its way (the worker thread has not answered yet).
     update_running: bool,
+    /// This run of the app has asked already.
+    update_asked: bool,
     scan_saved: bool,
     index_saved_version: u64,
     events: Vec<AppEvent>,
@@ -613,6 +615,7 @@ impl App {
             update: cfg.update,
             update_timer: false,
             update_running: false,
+            update_asked: false,
             scan_saved: false,
             index_saved_version,
             events: Vec::new(),

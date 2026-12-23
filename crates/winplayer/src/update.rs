@@ -16,8 +16,8 @@
 //! ```
 //!
 //! Everything here is portable and pure except [`winhttp`] (Windows): the
-//! controller ([`crate::app::App`]) decides when to ask (at most once per
-//! [`CHECK_INTERVAL`] seconds, on a worker thread, through a [`Fetcher`])
+//! controller ([`crate::app::App`]) decides when to ask (at each start,
+//! then once per [`CHECK_INTERVAL`] seconds, on a worker thread, through a [`Fetcher`])
 //! and what to show. Any error means "no update": nothing is reported.
 
 use std::cmp::Ordering;
@@ -25,7 +25,7 @@ use std::cmp::Ordering;
 /// The address compiled in (`WP_UPDATE_URL` at build time), unchecked.
 const BUILD_URL: Option<&str> = option_env!("WP_UPDATE_URL");
 
-/// Seconds between two checks.
+/// Seconds between two checks while the app stays open.
 pub const CHECK_INTERVAL: i64 = 24 * 60 * 60;
 /// The largest version file accepted.
 pub const MAX_BYTES: usize = 4096;

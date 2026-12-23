@@ -35,7 +35,7 @@ Mini mode:
 - **Always on top:** the pin in the title bar, or Options → "Always on top". Pinned windows and the strip make way for full-screen games and videos and come back afterwards. "Stay over borderless full screen" keeps them above full-screen *windows* (not above exclusive full-screen games).
 - **Hide at the screen edge:** with Options → "Hide at the screen edge" (off by default), drag the window or the strip against the top, left or right edge of the screen. It slides away when the pointer leaves it and comes back the moment you touch the edge. Drag it away from the edge to stop that. It never hides at an edge with a taskbar, panel or menu bar, nor between two monitors, and never comes out over a full-screen game or video.
 - **Resume:** reopens with your library, queue and position where you left off.
-- **Offline:** WinPlayer makes one kind of network request: once a day it asks the download site whether a newer version exists, sending nothing but its own version, and shows a banner in the window if so. It never downloads or installs anything. Options → "Check for updates" turns it off, and an app you build yourself has no update check unless you give it an address (`WP_UPDATE_URL`, see [docs/TODO.md](docs/TODO.md)).
+- **Offline:** WinPlayer makes one kind of network request: when it starts, and once a day while it stays open, it asks the download site whether a newer version exists, sending nothing but its own version, and shows a banner in the window if so. It never downloads or installs anything. Options → "Check for updates" turns it off, and an app you build yourself has no update check unless you give it an address (`WP_UPDATE_URL`, see [docs/TODO.md](docs/TODO.md)).
 
 ## Download
 

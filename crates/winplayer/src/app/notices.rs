@@ -18,8 +18,8 @@
 //! see [`crate::update`]). Without one nothing below ever runs: no timer,
 //! no thread, no request. With one, and while `update.check` is on, the
 //! one-shot [`Timer::UpdateCheck`] fires a few seconds after
-//! [`App::start`] if the last check (`update.last`) is at least a day old,
-//! else when it will be. The download runs on a short-lived worker thread
+//! every [`App::start`], and again whenever the last check (`update.last`)
+//! is a day old while the app stays open. The download runs on a short-lived worker thread
 //! and comes back through [`Wake::Update`]. A newer version is remembered
 //! (`update.seen`, `update.url`, `update.notes`) so the notice survives a
 //! restart without another request, until the user dismisses that version
@@ -276,7 +276,11 @@ impl App {
             }
             return;
         }
-        let wait = update::seconds_until_due(self.update_last(), unix_now());
+        let wait = if self.update_asked {
+            update::seconds_until_due(self.update_last(), unix_now())
+        } else {
+            0
+        };
         let ms = (wait.clamp(0, update::CHECK_INTERVAL) as u64 * 1000)
             .max(u64::from(UPDATE_START_DELAY_MS)) as u32;
         self.update_timer = true;
@@ -293,9 +297,11 @@ impl App {
             return;
         }
         let now = unix_now();
-        if update::due(self.update_last(), now) && !self.update_running {
+        let due = !self.update_asked || update::due(self.update_last(), now);
+        if due && !self.update_running {
+            self.update_asked = true;
             // Recorded before the request: a failing check is not repeated
-            // until tomorrow either.
+            // until tomorrow or the next start either.
             self.settings.set(keys::UPDATE_LAST, &now.to_string());
             let _ = self.settings.save();
             let ib = Arc::clone(&self.inbox);

@@ -378,18 +378,20 @@ fn a_newer_version_is_announced_and_remembered() {
     let ini = std::fs::read_to_string(paths::join(&data, "settings.ini")).unwrap();
     assert!(ini.contains("update.seen=2.1.0"), "{ini}");
 
-    // Throttled: within 24 h the timer makes no request.
+    // Throttled: within 24 h the timer makes no other request.
     let ev = check(&mut h, &f);
     assert_eq!(f.calls(), 1);
     assert!(ev.is_empty(), "{ev:?}");
 
-    // A restart within the day: the notice is back without a request.
+    // A restart within the day: the notice is back at once, and the new
+    // run asks for itself.
     h.app.quit();
     assert_eq!(armed(&h, Timer::UpdateCheck), None, "stopped on exit");
     let mut h = update_app(&data, &f);
     assert_eq!(h.app.update_notice().unwrap().version, "2.1.0");
+    assert_eq!(armed(&h, Timer::UpdateCheck), Some(UPDATE_START_DELAY_MS));
     let ev = check(&mut h, &f);
-    assert_eq!(f.calls(), 1);
+    assert_eq!(f.calls(), 2);
     assert!(ev.is_empty());
 
     // Dismissed: gone, also after a restart and after the next check.
@@ -405,12 +407,14 @@ fn a_newer_version_is_announced_and_remembered() {
     h.app.quit();
     let mut h = update_app(&data, &f);
     assert_eq!(h.app.update_notice(), None);
+    check(&mut h, &f);
+    assert_eq!(f.calls(), 3);
     h.app.settings_mut().set(
         keys::UPDATE_LAST,
         &(unix_now() - update::CHECK_INTERVAL).to_string(),
     );
     let ev = check(&mut h, &f);
-    assert_eq!(f.calls(), 2, "a day later it asks again");
+    assert_eq!(f.calls(), 4, "a day later it asks again");
     assert!(!ev.contains(&AppEvent::UpdateChanged), "{ev:?}");
     assert_eq!(h.app.update_notice(), None);
 
@@ -433,7 +437,7 @@ fn a_newer_version_is_announced_and_remembered() {
         &(unix_now() - update::CHECK_INTERVAL).to_string(),
     );
     let ev = check(&mut h, &f);
-    assert_eq!(f.calls(), 4);
+    assert_eq!(f.calls(), 6);
     assert!(!ev.contains(&AppEvent::UpdateChanged));
     assert!(notices(&h).is_empty());
 
@@ -592,7 +596,7 @@ fn without_an_update_address_nothing_is_ever_fetched() {
 }
 
 #[test]
-fn a_check_that_is_not_due_waits_for_its_day() {
+fn every_start_asks_once_and_then_it_waits_a_day() {
     let tmp = TempDir::new("update_wait");
     let data = tmp.path("data");
     paths::create_dirs(&data).unwrap();
@@ -604,13 +608,17 @@ fn a_check_that_is_not_due_waits_for_its_day() {
     .unwrap();
     let f = FakeFetcher::new(Some("version=2.1.0\n"));
     let mut h = update_app(&data, &f);
-    let ms = armed(&h, Timer::UpdateCheck).unwrap();
-    assert!(
-        (82_700_000..=82_800_000).contains(&ms),
-        "23 hours from now: {ms}"
-    );
+    // Asked an hour ago, by another run: asks all the same.
+    assert_eq!(armed(&h, Timer::UpdateCheck), Some(UPDATE_START_DELAY_MS));
     check(&mut h, &f);
-    assert_eq!(f.calls(), 0);
+    assert_eq!(f.calls(), 1);
+    // Switching it off and on does not ask again.
+    h.app.set_update_check(false);
+    h.app.set_update_check(true);
+    let ms = armed(&h, Timer::UpdateCheck).unwrap();
+    assert!((86_390_000..=86_400_000).contains(&ms), "a day: {ms}");
+    check(&mut h, &f);
+    assert_eq!(f.calls(), 1);
     // Garbage or a time in the future counts as "never checked".
     for bad in ["soon", "99999999999999"] {
         h.app.settings_mut().set(keys::UPDATE_LAST, bad);
