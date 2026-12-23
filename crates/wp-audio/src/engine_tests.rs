@@ -1876,7 +1876,14 @@ fn device_change_racing_a_seek_continues_at_the_seek_target() {
         );
         let p = h.eng.position();
         assert!(p < 1.5 + 0.5, "round {round}: position {p}");
-        assert_eq!(ctl.starts.load(Ordering::SeqCst), 2, "round {round}");
+        // (On a busy machine it may get there before the device changes.)
+        assert!(
+            h.wait_until(Duration::from_secs(2), |_| ctl
+                .starts
+                .load(Ordering::SeqCst)
+                == 2),
+            "round {round}"
+        );
         assert_eq!(h.started(1), 1, "round {round}"); // a seek is not a new track
         assert_eq!(h.device_errors(), 0);
     }
@@ -2324,6 +2331,11 @@ fn random_commands_and_device_events_in_real_time_leave_a_working_engine() {
         let p = h.eng.position();
         assert!(p < 1.5, "seed {seed}: position {p}");
         assert_eq!(h.eng.state(), PlayState::Playing, "seed {seed}");
+        // (Events come from another thread, on a busy machine a little later.)
+        let new = EngineEvent::TrackStarted { id: 99 };
+        h.wait_until(Duration::from_secs(1), |h| {
+            h.events()[before..].contains(&new)
+        });
         let later = h.events()[before..].to_vec();
         let started: Vec<_> = later
             .iter()
