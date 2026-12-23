@@ -1180,6 +1180,7 @@ impl ViewModel for Bridge {
             mini_on_top: a.mini_on_top(),
             over_borderless: a.over_borderless(),
             edge_hide: a.edge_hide(),
+            menu_bar: cfg!(target_os = "macos").then(|| (a.menu_bar_buttons(), a.menu_bar_title())),
             less_motion: a.less_motion(),
             bars: a.bars(),
             resume: a.resume_on_start(),
@@ -1414,6 +1415,8 @@ impl ViewModel for Bridge {
             Command::SetOnTop(on) => self.call(|a| a.set_on_top(on)),
             Command::SetOverBorderless(on) => self.call(|a| a.set_over_borderless(on)),
             Command::SetEdgeHide(on) => self.call(|a| a.set_edge_hide(on)),
+            Command::SetMenuBarButtons(on) => self.call(|a| a.set_menu_bar_buttons(on)),
+            Command::SetMenuBarTitle(on) => self.call(|a| a.set_menu_bar_title(on)),
             Command::SetBars(on) => self.call(|a| a.set_bars(on)),
             Command::SetResume(on) => self.call(|a| a.set_resume_on_start(on)),
             Command::SetNotify(on) => self.call(|a| a.set_notify_on_track_change(on)),
@@ -3464,6 +3467,38 @@ mod tests {
                     .get_bool("window.edge_hide", false)
         );
         assert!(f.events.borrow().contains(&AppEvent::SettingsChanged));
+    }
+
+    #[test]
+    fn the_menu_bar_options_reach_the_settings() {
+        let tmp = TempDir::new("bridge_menu_bar");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        // Offered only where there is such a menu bar.
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(f.b.settings().menu_bar, mac.then_some((true, true)));
+        let now = |f: &Fx| {
+            let a = f.app.borrow();
+            (a.menu_bar_buttons(), a.menu_bar_title())
+        };
+        assert_eq!(now(&f), (true, true), "on by default");
+        for (c, key, want) in [
+            (
+                Command::SetMenuBarButtons(false),
+                "desktop.menu_bar_buttons",
+                (false, true),
+            ),
+            (
+                Command::SetMenuBarTitle(false),
+                "desktop.menu_bar_title",
+                (false, false),
+            ),
+        ] {
+            f.events.borrow_mut().clear();
+            f.b.command(c);
+            assert_eq!(now(&f), want);
+            assert!(!f.app.borrow().settings().get_bool(key, true));
+            assert!(f.events.borrow().contains(&AppEvent::SettingsChanged));
+        }
     }
 
     #[test]

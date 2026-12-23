@@ -869,6 +869,23 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 },
                 _ => true,
             });
+            // Only where there is a menu bar with our icon (macOS).
+            if let Some((buttons, title)) = st.menu_bar {
+                items.push(with(
+                    entry(
+                        tr("Play buttons in the menu bar", "菜单栏播放按钮"),
+                        Act::Cmd(Command::SetMenuBarButtons(!buttons)),
+                    ),
+                    |e| e.mark = check(buttons),
+                ));
+                items.push(with(
+                    entry(
+                        tr("Song title in the menu bar", "菜单栏显示歌名"),
+                        Act::Cmd(Command::SetMenuBarTitle(!title)),
+                    ),
+                    |e| e.mark = check(title),
+                ));
+            }
             // Only in a build that has an update address.
             if let Some(on) = st.update_check {
                 items.push(with(
@@ -2320,6 +2337,36 @@ mod tests {
         assert_eq!(two.height(), one.height() + 18.0);
         let long = message(MessageKind::Info, &"many words in one line ".repeat(12));
         assert!(long.height() > two.height());
+    }
+
+    #[test]
+    fn the_menu_bar_options_are_offered_only_where_it_is() {
+        let options = |menu_bar| {
+            let mut s = Snap::read(&super::super::fake::FakeModel::new());
+            s.settings.menu_bar = menu_bar;
+            let Body::Menu { items, .. } = build(&PopupReq::Options, &s) else {
+                panic!("not a menu");
+            };
+            // What a click does, and whether there is a check mark now.
+            let of = |i| match i {
+                Item::Entry(e) => match e.act {
+                    Act::Cmd(Command::SetMenuBarButtons(on)) => {
+                        Some(("buttons", on, e.mark == Mark::Check))
+                    }
+                    Act::Cmd(Command::SetMenuBarTitle(on)) => {
+                        Some(("title", on, e.mark == Mark::Check))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            items.into_iter().filter_map(of).collect::<Vec<_>>()
+        };
+        assert!(options(None).is_empty());
+        assert_eq!(
+            options(Some((true, false))),
+            [("buttons", false, true), ("title", true, false)]
+        );
     }
 
     #[test]

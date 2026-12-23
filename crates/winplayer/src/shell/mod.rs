@@ -22,7 +22,8 @@
 //! (Music folder, language, legacy code page), gives [`local_time`] its time
 //! zone and shows a file in the file manager. On Linux, `linux` is the
 //! desktop integration over D-Bus, on macOS `macos` the one over AppKit
-//! (what both have in common is in `desktop`); `instance_unix` is the single
+//! (what both have in common is in `desktop`; what the Mac's menu bar shows
+//! in `menubar`); `instance_unix` is the single
 //! instance and `signals` SIGTERM and its like; the host is
 //! `crate::app::unix`.
 //!
@@ -53,6 +54,8 @@ pub mod instance_unix;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+pub mod menubar;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod signals;
 #[cfg(windows)]

@@ -28,7 +28,7 @@ Mini mode:
 - **Chinese, Japanese and Korean:** file names, tags and lyrics display correctly, including old GBK, Big5 and Shift-JIS encoded tags and files. The interface is in English or Simplified Chinese.
 - **Keys:** Space plays and pauses, Left / Right jump 5 seconds, Ctrl+Left / Ctrl+Right go to the previous / next song (⌘ on a Mac), Up / Down change the volume, Ctrl+F searches. The keyboard's own media keys work from any application.
 - **Windows integration:** media keys and the Windows media flyout, tray icon, single instance (opening a file plays it in the running window), and drag and drop from Explorer.
-- **Tray:** with Options → "Notify on track change" (off by default), a quiet notification names each song as it starts while the window is hidden or minimised. Scrolling the mouse wheel over the tray icon changes the volume.
+- **Tray:** with Options → "Notify on track change" (off by default), a quiet notification names each song as it starts while the window is hidden or minimised. Scrolling the mouse wheel over the tray icon changes the volume, and a middle click on it plays and pauses.
 - **Closing:** the first time you close the window (× or Alt+F4), WinPlayer asks whether to keep playing in the tray or exit, and remembers the answer. Settings ▾ → Options → "Close button minimises to tray" changes it later. On a Linux desktop without a tray, "keep playing" minimises the window instead.
 - **Jumping bars:** a small spectrum in the clock display moves with the music, as on an old MP3 player, in the window and in mini mode. Options → "Jumping bars", or a right click on them, turns them off. They start off if your system asks for less motion.
 - **Mini mode:** a small strip with cover, title and play controls that stays on top.
@@ -48,7 +48,11 @@ Windows may show a "Windows protected your PC" warning because the file is not s
 
 The same releases carry `WinPlayer-linux-x86_64.tar.gz`, for 64-bit Ubuntu 22.04 or newer and similar systems. Unpack it, then run `./winplayer`, or `./install.sh` to add it to your menu (no root needed; `./uninstall.sh` removes it, `./uninstall.sh --data` with its settings and playlists). There is also an AppImage: make it executable and run it.
 
-It looks and works like the Windows version. `.wma`, `.opus` and `.ac3` files do not play there, and a plain GNOME desktop needs the AppIndicator extension for the tray icon (without it, closing the window can minimise it and keep playing). It has been tested on a virtual display, not yet on real desktops.
+It looks and works like the Windows version. `.wma`, `.opus` and `.ac3` files do not play there, and a plain GNOME desktop needs the AppIndicator extension for the tray icon (without it, closing the window can minimise it and keep playing).
+
+A tray icon on Linux is one icon and cannot hold play buttons. GNOME and KDE have their own for every player, beside the clock or calendar and on the lock screen, and WinPlayer works with them (through MPRIS): song, cover, Previous, Play / Pause and Next.
+
+It has been tested on a virtual display, not yet on real desktops.
 
 ![WinPlayer on Linux](docs/screenshots/linux.png)
 
@@ -56,7 +60,11 @@ It looks and works like the Windows version. `.wma`, `.opus` and `.ac3` files do
 
 `WinPlayer-macos.zip`, for macOS 11 or newer on Apple silicon and Intel. Unpack it and drag WinPlayer into Applications. It is not signed with a paid Apple certificate, so macOS refuses to open it the first time: open **System Settings > Privacy & Security** and click **Open Anyway**.
 
-Closing the window can leave the music playing; the Dock icon or the note in the menu bar brings it back. `.wma`, `.opus` and `.ac3` files do not play. It has been started and tested on GitHub's Mac machines, not yet by a person on their own Mac.
+Closing the window can leave the music playing; the Dock icon or the note in the menu bar brings it back. `.wma`, `.opus` and `.ac3` files do not play.
+
+The menu bar also shows the song's title and Previous, Play / Pause and Next, one click each. Options → "Song title in the menu bar" and "Play buttons in the menu bar" turn them off, which helps on a Mac with a notch: macOS hides what does not fit there.
+
+It has been started and tested on GitHub's Mac machines, not yet by a person on their own Mac.
 
 ### Uninstall
 

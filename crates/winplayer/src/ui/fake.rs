@@ -439,6 +439,7 @@ impl FakeModel {
                 mini_on_top: true,
                 over_borderless: false,
                 edge_hide: false,
+                menu_bar: cfg!(target_os = "macos").then_some((true, true)),
                 less_motion: false,
                 bars: true,
                 resume: true,
@@ -1297,6 +1298,16 @@ impl ViewModel for FakeModel {
             }
             Command::SetOverBorderless(on) => self.settings.over_borderless = on,
             Command::SetEdgeHide(on) => self.settings.edge_hide = on,
+            Command::SetMenuBarButtons(on) => {
+                if let Some(m) = &mut self.settings.menu_bar {
+                    m.0 = on;
+                }
+            }
+            Command::SetMenuBarTitle(on) => {
+                if let Some(m) = &mut self.settings.menu_bar {
+                    m.1 = on;
+                }
+            }
             Command::SetBars(on) => self.settings.bars = on,
             Command::SetResume(on) => self.settings.resume = on,
             Command::SetNotify(on) => self.settings.notify = on,

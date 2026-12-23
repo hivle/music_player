@@ -358,6 +358,7 @@ mod tests {
             volume: 0.8,
             can_next: true,
             can_prev: false,
+            can_play: true,
         }
     }
 

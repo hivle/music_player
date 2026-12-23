@@ -132,6 +132,12 @@ pub mod keys {
     /// The desktop asked for less motion when it last told (Linux, where
     /// the answer comes after the window).
     pub const LESS_MOTION: &str = "desktop.less_motion";
+    /// macOS: Previous, Play / Pause and Next beside the menu-bar icon
+    /// (default true). New with the Rust app.
+    pub const MENU_BAR_BUTTONS: &str = "desktop.menu_bar_buttons";
+    /// macOS: the song's title beside that icon (default true). New with the
+    /// Rust app.
+    pub const MENU_BAR_TITLE: &str = "desktop.menu_bar_title";
     /// `en`, `zh`, empty = automatic.
     pub const LANGUAGE: &str = "ui.language";
     /// `light`, `dark`, `system` (default).
@@ -1371,6 +1377,26 @@ impl App {
     /// Sets "Hide at the screen edge".
     pub fn set_edge_hide(&mut self, on: bool) {
         self.set_flag(keys::EDGE_HIDE, false, on);
+    }
+
+    /// "Play buttons in the menu bar" (macOS).
+    pub fn menu_bar_buttons(&self) -> bool {
+        self.settings.get_bool(keys::MENU_BAR_BUTTONS, true)
+    }
+
+    /// Sets "Play buttons in the menu bar".
+    pub fn set_menu_bar_buttons(&mut self, on: bool) {
+        self.set_flag(keys::MENU_BAR_BUTTONS, true, on);
+    }
+
+    /// "Song title in the menu bar" (macOS).
+    pub fn menu_bar_title(&self) -> bool {
+        self.settings.get_bool(keys::MENU_BAR_TITLE, true)
+    }
+
+    /// Sets "Song title in the menu bar".
+    pub fn set_menu_bar_title(&mut self, on: bool) {
+        self.set_flag(keys::MENU_BAR_TITLE, true, on);
     }
 
     /// "Jumping bars": as the user chose; else on, unless the system asks

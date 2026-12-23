@@ -16,7 +16,9 @@ Released as a preview. Still open:
 Released as a preview. CI starts and drives it on GitHub's Mac machines
 (`scripts/report-macos.sh`, `scripts/e2e-macos.sh`). Still needs a person at a
 real Mac: sound, media keys and Control Center, notifications, the menu-bar
-icon's menu, the first-open steps, Retina and mixed screens, input methods,
+icon's menu, the buttons and the title beside it (a notch, macOS 26 and 27,
+several screens, VoiceOver, dragging them with Command; how wide the system
+makes the gaps between them), the first-open steps, Retina and mixed screens, input methods,
 always on top over a full-screen app.
 
 ## Update reminder

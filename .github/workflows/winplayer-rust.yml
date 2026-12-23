@@ -406,6 +406,11 @@ jobs:
         timeout-minutes: 10
         run: scripts/report-macos.sh settings
 
+      - name: The title and the buttons in the menu bar
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: scripts/report-macos.sh menubar
+
       - name: Start the debug build
         if: ${{ !cancelled() }}
         timeout-minutes: 5

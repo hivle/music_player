@@ -73,8 +73,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SetTimer, SetWindowLongPtrW, GWLP_USERDATA, HWND_MESSAGE, MSGFLT_ALLOW,
     WINDOW_EX_STYLE, WM_APPCOMMAND, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_MOUSEMOVE, WM_NCDESTROY, WM_QUERYENDSESSION,
-    WM_SETTINGCHANGE, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY,
+    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 
 use wp_audio::engine::PlayState;
@@ -357,6 +358,9 @@ impl Inner {
             NIN_SELECT | NIN_KEYSELECT | NIN_BALLOONUSERCLICK => {
                 self.deliver(Pending::Command(Command::ShowWindow));
             }
+            // (The mouse messages come too in version 4; this one has no
+            // meaning of its own there.)
+            WM_MBUTTONUP => self.deliver(Pending::Command(Command::PlayPause)),
             WM_MOUSEMOVE | NIN_POPUPOPEN => {
                 if let Some(t) = self.tray.borrow().as_ref() {
                     t.pointer_over();
@@ -1413,6 +1417,12 @@ mod tests {
         assert!(!f.saw(&AppEvent::ShowWindow));
         f.post_lp(WM_APP_TRAY, 0, NIN_BALLOONUSERCLICK as isize);
         f.pump_until("show", |f| f.saw(&AppEvent::ShowWindow));
+        // A middle click plays and pauses.
+        let before = f.app.borrow().state();
+        f.post_lp(WM_APP_TRAY, 0, WM_MBUTTONUP as isize);
+        f.pump_until("play / pause", |f| f.app.borrow().state() != before);
+        f.post_lp(WM_APP_TRAY, 0, WM_MBUTTONUP as isize);
+        f.pump_until("and back", |f| f.app.borrow().state() == before);
         // Pointer moves over the icon are harmless without an icon
         // rectangle under the pointer; so is "the pointer left".
         f.post_lp(WM_APP_TRAY, 0, WM_MOUSEMOVE as isize);

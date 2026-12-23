@@ -41,11 +41,13 @@ define_class!(
     unsafe impl NSObjectProtocol for Target {}
 
     impl Target {
-        /// The item's tag is a [`Command::code`].
+        /// Of a menu item or a button: its tag is a [`Command::code`].
         // SAFETY: the signature of an action method.
         #[unsafe(method(wpCommand:))]
-        fn command(&self, sender: &NSMenuItem) {
-            if let Some(c) = usize::try_from(sender.tag()).ok().and_then(Command::from_code) {
+        fn command(&self, sender: &AnyObject) {
+            // SAFETY: menu items and controls both have this getter.
+            let tag: isize = unsafe { msg_send![sender, tag] };
+            if let Some(c) = usize::try_from(tag).ok().and_then(Command::from_code) {
                 (self.ivars().emit)(Event::Command(c));
             }
         }

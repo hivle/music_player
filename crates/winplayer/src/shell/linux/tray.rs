@@ -336,7 +336,12 @@ impl Tray {
                     });
                     Ok(Vec::new())
                 }
-                "SecondaryActivate" | "ProvideXdgActivationToken" => Ok(Vec::new()),
+                // A middle click.
+                "SecondaryActivate" => {
+                    out.event(Event::Command(Command::PlayPause));
+                    Ok(Vec::new())
+                }
+                "ProvideXdgActivationToken" => Ok(Vec::new()),
                 "Scroll" => {
                     self.on_scroll(int(0)?, m.arg_str(1), out);
                     Ok(Vec::new())
@@ -523,6 +528,12 @@ mod tests {
             &mut out,
         )
         .unwrap();
+        // The middle button.
+        t.call(
+            &Msg::call("", ITEM_PATH, ITEM, "SecondaryActivate").args(pt.clone()),
+            &mut out,
+        )
+        .unwrap();
         t.call(
             &Msg::call("", ITEM_PATH, ITEM, "ContextMenu").args(pt),
             &mut out,
@@ -548,6 +559,7 @@ mod tests {
             out.events,
             [
                 Event::Command(Command::ShowWindow),
+                Event::Command(Command::PlayPause),
                 Event::TrayMenu { x: 10, y: 20 },
                 Event::Command(Command::PlayPause),
                 Event::Command(Command::Prev),

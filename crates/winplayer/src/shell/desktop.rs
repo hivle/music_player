@@ -113,6 +113,8 @@ pub struct NowPlaying {
     pub can_next: bool,
     /// "Previous" would do something.
     pub can_prev: bool,
+    /// "Play" would do something, also with nothing loaded.
+    pub can_play: bool,
 }
 
 impl Default for NowPlaying {
@@ -124,6 +126,7 @@ impl Default for NowPlaying {
             volume: 1.0,
             can_next: false,
             can_prev: false,
+            can_play: false,
         }
     }
 }

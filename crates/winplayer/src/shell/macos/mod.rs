@@ -3,7 +3,7 @@
 //!
 //! | job | framework | module |
 //! |---|---|---|
-//! | menu-bar item and its menu | AppKit `NSStatusItem` | `status` |
+//! | menu-bar item, its menu, the title and the buttons beside it | AppKit `NSStatusItem` | `status` |
 //! | the app's menu bar, Command+Q / W / M / H | AppKit `NSMenu` | `menu` |
 //! | notifications | UserNotifications | `notify` |
 //! | media keys, Control Center's Now Playing | MediaPlayer | `media` |
@@ -29,7 +29,6 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSLocale, NSString, NSURL};
 
-use wp_audio::engine::PlayState;
 use wp_ui::window::mac::{self, AppRequest};
 
 use crate::app::Command;
@@ -41,6 +40,8 @@ mod menu;
 mod notify;
 mod panel;
 mod status;
+
+pub use super::menubar::Look;
 
 pub use super::desktop::{
     file_uri, path_from_uri, safe_file_name, ColorScheme, DialogKind, DialogRequest, DialogResult,
@@ -210,11 +211,18 @@ impl Desktop {
     pub fn set_now_playing(&self, now: &NowPlaying) {
         let Some(p) = &self.parts else { return };
         if let Some(s) = &p.status {
-            s.set_playing(now.track.is_some() && now.state == PlayState::Playing);
-            s.set_tip(now.track.as_ref().map(TrackMeta::tooltip));
+            s.update(now);
         }
         if let Some(m) = &p.media {
             m.update(now, false);
+        }
+    }
+
+    /// What the user wants to see beside the menu-bar icon. Takes effect
+    /// with the next [`set_now_playing`](Self::set_now_playing).
+    pub fn set_menu_bar(&self, look: Look) {
+        if let Some(s) = self.parts.as_ref().and_then(|p| p.status.as_ref()) {
+            s.set_look(look);
         }
     }
 

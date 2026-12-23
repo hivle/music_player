@@ -408,6 +408,10 @@ pub struct SettingsState {
     pub over_borderless: bool,
     /// A window at the edge of the screen hides there.
     pub edge_hide: bool,
+    /// Whether the play buttons and the song's title are beside the icon in
+    /// the Mac's menu bar. `None` on the other systems (the entries are
+    /// hidden).
+    pub menu_bar: Option<(bool, bool)>,
     /// The system asks for less motion: nothing slides.
     pub less_motion: bool,
     /// The jumping bars (spectrum) in the LCD and the mini strip.
@@ -588,6 +592,10 @@ pub enum Command {
     SetOverBorderless(bool),
     /// "Hide at the screen edge" on / off.
     SetEdgeHide(bool),
+    /// "Play buttons in the menu bar" on / off (macOS).
+    SetMenuBarButtons(bool),
+    /// "Song title in the menu bar" on / off (macOS).
+    SetMenuBarTitle(bool),
     /// "Jumping bars" on / off.
     SetBars(bool),
     /// Resume the last song on start.

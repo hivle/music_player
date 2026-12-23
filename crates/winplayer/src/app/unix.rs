@@ -577,6 +577,7 @@ fn concerns_desktop(e: &AppEvent) -> bool {
             | AppEvent::PlayState(_)
             | AppEvent::Position { .. }
             | AppEvent::QueueChanged
+            | AppEvent::LibraryChanged
             | AppEvent::ModesChanged(_)
             | AppEvent::VolumeChanged
             | AppEvent::CoverReady
@@ -813,6 +814,7 @@ impl Inner {
                 can_next: a.queue.next_auto(a.modes).is_some()
                     || a.queue.list().peek_next(a.modes.user_mode()).is_some(),
                 can_prev: track.is_some(),
+                can_play: a.can_play(),
             };
             let new = track.map(|t| Shown {
                 path: t.path.clone(),
@@ -824,6 +826,11 @@ impl Inner {
             if old.is_some_and(|o| track.is_some_and(|t| o.jumped_to(&t.path, now.position))) {
                 d.seeked(now.position);
             }
+            #[cfg(target_os = "macos")]
+            d.set_menu_bar(platform::Look {
+                buttons: a.menu_bar_buttons(),
+                title: a.menu_bar_title(),
+            });
             d.set_now_playing(&now);
             if events.contains(&AppEvent::SettingsChanged) {
                 d.set_language(a.is_chinese());

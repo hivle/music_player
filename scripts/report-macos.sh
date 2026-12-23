@@ -15,6 +15,9 @@
 #                                      keys, which the system has to allow)
 #   scripts/report-macos.sh settings   dark, Chinese, and mini mode by clicking
 #                                      away: reached without a click
+#   scripts/report-macos.sh menubar    the title and the buttons in the menu bar:
+#                                      playing, paused, a long title, dark, off;
+#                                      clicked, and switched off and on
 #   scripts/report-macos.sh debug      a build with debug assertions (objc2 then
 #                                      checks the types of every AppKit call)
 #   scripts/report-macos.sh lldb       that build in the debugger, which says
@@ -35,7 +38,7 @@ cd "$(dirname "$0")/.." || exit 2
 
 part="${1:-}"
 case "$part" in
-    setup|bundle|direct|settings|debug|lldb|demos|collect|pictures) ;;
+    setup|bundle|direct|settings|menubar|debug|lldb|demos|collect|pictures) ;;
     *) echo "report: which part? See the head of $0" >&2; exit 2 ;;
 esac
 W="${WP_REPORT_WORK:-/tmp/wp-report}" # (short: a socket goes there)
@@ -348,6 +351,107 @@ do_settings() {
     kill -TERM "$PID" 2>/dev/null; ended chinese SIGTERM
 }
 
+# Our items in the menu bar, from left to right: "x y width height". (They are
+# windows of the status level. A later macOS may give them to another process:
+# then there are none here, only the pictures.)
+bar_items() {
+    [ -x "$TOOL" ] || return 0
+    limit 10 "$TOOL" wins "${PID:-0}" |
+        awk '$2 == 25 && $4 < 40 && $6 <= 60 && $7 == "onscreen" { print $3, $4, $5, $6 }' | sort -n
+}
+# shellcheck disable=SC2317 # (called through until_ok)
+bar_count() { [ "$(bar_items | wc -l | tr -d ' ')" -eq "$1" ]; }
+# bar NAME COUNT: a picture of the menu bar, and whether COUNT items are ours.
+bar() {
+    local wide
+    sleep 1
+    wide="$(limit 10 "$TOOL" access | awk -F '[(, )]+' '/^screen/ { print int($4); exit }')"
+    limit 15 screencapture -x -R"0,0,${wide:-1024},40" "$OUT/$1-bar.png" || say "no picture of the menu bar"
+    say "$1: our items in the menu bar (x y width height):"
+    bar_items | sed 's/^/report:   /'
+    if until_ok 5 bar_count "$2"; then good "$1: $2 items in the menu bar"
+    else wrong "$1: not $2 items in the menu bar (no room, or not windows of this process: see the picture)"; fi
+}
+in_front() { limit 10 lsappinfo info -only name "$(lsappinfo front)" 2>/dev/null; }
+# bar_click N COMMAND: clicks our item N with another app in front.
+bar_click() {
+    local at n
+    at="$(bar_items | sed -n "$1p")"
+    [ -n "$at" ] || { wrong "there is no item $1 to click ($2)"; return; }
+    limit 10 open -a Finder; sleep 1
+    n="$(grep -c "from the desktop: Command($2)" "$LOG")"
+    # shellcheck disable=SC2086 # (four numbers)
+    set -- "$2" "$n" $at
+    limit 10 "$TOOL" click $(($3 + $5 / 2)) $(($4 + $6 / 2))
+    sleep 1
+    n="$(($(grep -c "from the desktop: Command($1)" "$LOG") - $2))"
+    if [ $n -eq 1 ]; then good "a click in the menu bar: $1"
+    else wrong "a click in the menu bar should be $1 once, was $n times"; fi
+    case "$(in_front)" in
+        *WinPlayer*) wrong "the click on $1 brought the app to the front" ;;
+        *) good "the click on $1 left the other app in front" ;;
+    esac
+}
+key() { limit 10 "$TOOL" key "$1"; sleep 0.2; }
+# Settings > Options > "Play buttons in the menu bar", by keys. How far down
+# it is, the source knows.
+switch_buttons() {
+    local n
+    n="$(sed -n '/PopupReq::Options => {/,/SetMenuBarButtons(!/p' crates/winplayer/src/ui/popup.rs | grep -c 'Command::Set[A-Za-z]*(!')"
+    press 60 11 # (the window's title: it is active now)
+    sleep 0.5
+    press 224 11; sleep 1
+    key 126; key 126; key 124; sleep 0.5 # Up: Exit, Options; Right
+    while [ "$n" -gt 0 ]; do key 125; n=$((n - 1)); done
+    key 36; sleep 0.5 # Return
+    limit 15 screencapture -x "$OUT/options-$1-screen.png"
+    key 53; key 53
+    grep -q "^desktop.menu_bar_buttons=$1" "$WP_DATA_DIR/settings.ini" ||
+        wrong "the option could not be switched to $1 (the picture options-$1 shows where the keys went)"
+}
+do_menubar() {
+    need "$BIN"
+    local long
+    fresh theme=light
+    run on "$BIN" "$FIRST"
+    wait_window on || { ended on "nothing"; return; }
+    bar playing 4
+    bar_click 3 PlayPause; bar paused 4
+    bar_click 3 PlayPause; bar_click 4 Next; bar next 4
+    bar_click 2 Prev
+    # The note still opens the menu.
+    local at
+    at="$(bar_items | head -n 1)"
+    if [ -n "$at" ]; then
+        # shellcheck disable=SC2086
+        set -- $at
+        limit 10 "$TOOL" click $(($1 + $3 / 2)) $(($2 + $4 / 2))
+        sleep 1; limit 15 screencapture -x "$OUT/menu-screen.png"
+        key 53
+    fi
+    if limit 20 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' >/dev/null 2>&1; then
+        sleep 2; bar dark 4
+        limit 20 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to false' >/dev/null 2>&1
+        sleep 1
+    else say "no dark menu bar: the script may not switch it"; fi
+    switch_buttons 0; bar switched-off 1
+    switch_buttons 1; bar switched-on 4
+    kill -TERM "$PID" 2>/dev/null; ended on SIGTERM
+
+    mkdir -p "$W/long"
+    long="$W/long/An invented song with a title that goes on and on 还有很长很长的中文歌名 until nobody reads it.wav"
+    cp "$FIRST" "$long"
+    fresh theme=light
+    run long "$BIN" "$long"
+    wait_window long && bar long 4
+    kill -TERM "$PID" 2>/dev/null; ended long SIGTERM
+
+    fresh theme=light desktop.menu_bar_buttons=0 desktop.menu_bar_title=0
+    run off "$BIN" "$FIRST"
+    wait_window off && bar off 1
+    kill -TERM "$PID" 2>/dev/null; ended off SIGTERM
+}
+
 do_debug() {
     need "$DEBUG/WinPlayer"
     fresh theme=light
@@ -469,7 +573,7 @@ PY
 do_pictures() {
     local f n
     # Whole screens of the real app, not the many of the demos.
-    find "$REPORT" -name '*-screen.png' ! -path '*/demos/*' | sort | while IFS= read -r f; do
+    find "$REPORT" \( -name '*-screen.png' -o -name '*-bar.png' \) ! -path '*/demos/*' | sort | while IFS= read -r f; do
         n="$(basename "$(dirname "$f")")-$(basename "$f" -screen.png)"
         sips -s format jpeg -s formatOptions 60 "$f" --out "$W/pic.jpg" >/dev/null 2>&1 || continue
         echo "PIC $n $(base64 <"$W/pic.jpg" | tr -d '\n')"
@@ -482,6 +586,7 @@ case "$part" in
     bundle) do_bundle ;;
     direct) do_direct ;;
     settings) do_settings ;;
+    menubar) do_menubar ;;
     debug) do_debug ;;
     lldb) do_lldb ;;
     demos) do_demos ;;
