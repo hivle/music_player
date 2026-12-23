@@ -394,7 +394,9 @@ switch_buttons() {
     local n
     n="$(sed -n '/PopupReq::Options => {/,/SetMenuBarButtons(!/p' crates/winplayer/src/ui/popup.rs | grep -c 'Command::Set[A-Za-z]*(!')"
     n=$((n - 1)) # ("Stay over borderless full screen" is not there on a Mac.)
-    press 60 11 # (the window's title: it is active now)
+    # (A click alone does not always bring it before the Finder in time.)
+    limit 20 osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $PID) to true" >/dev/null 2>&1
+    sleep 1; press 60 11
     sleep 0.5
     press 224 11; sleep 1
     key 126; key 126; key 124; sleep 0.5 # Up: Exit, Options; Right
