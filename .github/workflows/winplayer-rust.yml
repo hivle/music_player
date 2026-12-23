@@ -201,7 +201,10 @@ jobs:
       - name: Build the package
         env:
           WP_UPDATE_URL: ${{ secrets.WP_UPDATE_URL }}
-        run: scripts/build-linux.sh --appimage --max-glibc 2.35
+        run: |
+          # (from the cache: packages of an earlier version)
+          rm -f target/dist/*.tar.gz target/dist/*.AppImage
+          scripts/build-linux.sh --appimage --max-glibc 2.35
 
       - name: End-to-end test
         run: |
