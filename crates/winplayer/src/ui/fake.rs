@@ -830,10 +830,7 @@ impl SongSource for FakeModel {
         let list = self.song_list().iter().enumerate().skip(first).take(n);
         list.map(|(i, &s)| SongRow {
             key: if self.queue.is_empty() {
-                SongKey::Library {
-                    index: i,
-                    version: 0,
-                }
+                SongKey::Library(i as u64)
             } else {
                 SongKey::Queue(i as u64)
             },
@@ -846,8 +843,7 @@ impl SongSource for FakeModel {
 
     fn song_position(&self, key: SongKey) -> Option<usize> {
         let i = match key {
-            SongKey::Queue(id) => id as usize,
-            SongKey::Library { index, .. } => index,
+            SongKey::Queue(id) | SongKey::Library(id) => id as usize,
         };
         let queue = matches!(key, SongKey::Queue(_));
         (i < self.song_list().len() && queue != self.queue.is_empty()).then_some(i)

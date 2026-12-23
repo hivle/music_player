@@ -439,7 +439,8 @@ impl Shared {
                 .is_some()
         });
         if !(told && told_mini) && again {
-            // The window is busy: the popup was closed by a click in it. Nothing else would come by to release the button.
+            // The window is busy: the popup was closed by a click in it.
+            // Nothing else would come by to release the button.
             let me = self.me.clone();
             window::defer(move || {
                 if let Some(sh) = me.upgrade() {
@@ -658,7 +659,7 @@ impl Shared {
             let list = SongList::open(m, songs, rows, above);
             let y = if above { r.top } else { r.bottom };
             let anchor = Anchor {
-                screen: Some((r.left, y)),
+                screen: Some((songs::left(r, work), y)),
                 above,
                 ..Anchor::at(Owner::Mini, 0.0, 0.0)
             };

@@ -574,7 +574,14 @@ impl Handler for MiniWin {
                 let closed = self.sh.just_closed(Kind::Songs);
                 ui.update::<ListArrow, _>(e.id, |l| l.closed = closed);
             }
-            EventKind::Clicked if is(ids.list) => self.open_list(),
+            // (The second press of a double click closes no menu by itself.)
+            EventKind::Clicked if is(ids.list) => {
+                if self.sh.popup_open() == Some(Kind::Songs) {
+                    self.sh.send(Do::Close(0));
+                } else {
+                    self.open_list();
+                }
+            }
             EventKind::Clicked if is(ids.prev) => self.sh.cmd(Command::Prev),
             EventKind::Clicked if is(ids.play) => self.sh.cmd(Command::PlayPause),
             EventKind::Clicked if is(ids.next) => self.sh.cmd(Command::Next),

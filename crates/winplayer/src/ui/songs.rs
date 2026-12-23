@@ -37,6 +37,9 @@ const WHEEL: f32 = 3.0;
 /// Letters typed within this time belong to one word.
 const TYPING: Duration = Duration::from_millis(1000);
 
+/// The key 0 of the number pad; 1 to 9 follow.
+const NUMPAD_0: u8 = 0x60;
+
 /// What a key or a click did.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Did {
@@ -58,6 +61,12 @@ pub(super) fn room(owner: PxRect, work: PxRect, scale: f32, len: usize) -> (usiz
     let up = below < len.clamp(1, ROWS) && above > below;
     let fits = if up { above } else { below };
     (fits.clamp(ROWS_MIN, ROWS), up)
+}
+
+/// The list's left edge: the strip's, or on its monitor where the strip hangs
+/// over the side of it.
+pub(super) fn left(owner: PxRect, work: PxRect) -> i32 {
+    owner.left.min(work.right - owner.width()).max(work.left)
 }
 
 /// The list.
@@ -321,7 +330,11 @@ impl SongList {
             self.typed.clear();
         }
         let c = match u8::try_from(vk) {
-            Ok(b) if b.is_ascii_alphanumeric() => b.to_ascii_lowercase() as char,
+            // (Codes of keys, not characters: 'a' to 'z' are the number pad
+            // and F1 to F11.)
+            Ok(b) if b.is_ascii_uppercase() => b.to_ascii_lowercase() as char,
+            Ok(b) if b.is_ascii_digit() => b as char,
+            Ok(b) if (NUMPAD_0..NUMPAD_0 + 10).contains(&b) => (b - NUMPAD_0 + b'0') as char,
             // Inside a title; else Space is Play / Pause.
             Ok(_) if vk == VK_SPACE && !self.typed.is_empty() => ' ',
             _ => return Did::Nothing,
@@ -539,6 +552,26 @@ mod tests {
     }
 
     #[test]
+    fn across_two_monitors_it_stays_on_the_strips_one() {
+        let work = |left: i32| PxRect {
+            left,
+            top: 0,
+            right: left + 640,
+            bottom: 800,
+        };
+        let strip = |left: i32| PxRect {
+            left,
+            top: 100,
+            right: left + 360,
+            bottom: 164,
+        };
+        assert_eq!(left(strip(700), work(640)), 700);
+        assert_eq!(left(strip(500), work(640)), 640);
+        assert_eq!(left(strip(400), work(0)), 280);
+        assert_eq!(left(strip(-90), work(0)), 0);
+    }
+
+    #[test]
     fn opens_at_the_current_song_and_reads_only_what_it_shows() {
         let mut m = Source::new(100_000);
         m.current = Some(50_001);
@@ -604,7 +637,15 @@ mod tests {
     #[test]
     fn typing_goes_to_a_title() {
         let mut m = Source::new(0);
-        let titles = ["Cold", "Kettle", "Keep", "纸飞机", "Kite", "Cold Tea"];
+        let titles = [
+            "Cold",
+            "Kettle",
+            "Keep",
+            "纸飞机",
+            "Kite",
+            "Cold Tea",
+            "7 Seconds",
+        ];
         m.songs = (1..).zip(titles.map(String::from)).collect();
         let mut l = open(&m);
         let t0 = Instant::now();
@@ -630,6 +671,13 @@ mod tests {
         }
         assert_eq!(at(&l), Some(5));
         assert_eq!(typed(&mut l, b'Z', 9000), Some(5));
+        // The number pad types digits; F1 to F11 and its other keys nothing.
+        assert_eq!(typed(&mut l, 0x67, 12_000), Some(6));
+        l.select(&m, 0);
+        for vk in 0x6A..=0x7B {
+            assert_eq!(typed(&mut l, vk, 15_000), Some(0), "{vk:x}");
+            assert!(l.typed.is_empty());
+        }
     }
 
     #[test]

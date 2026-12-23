@@ -365,13 +365,9 @@ pub struct Songs {
 pub enum SongKey {
     /// A row of the queue (its id).
     Queue(u64),
-    /// A song of the library.
-    Library {
-        /// Its index there.
-        index: usize,
-        /// The version of the library the index is from.
-        version: u64,
-    },
+    /// A song of the library: a hash of its file and place in it, which it
+    /// keeps while a scan adds and removes others.
+    Library(u64),
 }
 
 /// What the list shows of a song.

@@ -16,6 +16,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::{Rc, Weak};
 
 use wp_audio::spectrum::Spectrum;
@@ -144,6 +145,13 @@ impl SongOrder {
             SongOrder::Library(v) => a.library().tracks().get(*v.get(i)?),
         }
     }
+}
+
+/// What a library song keeps through every scan ([`SongKey::Library`]).
+fn library_id(t: &TrackInfo) -> u64 {
+    let mut h = DefaultHasher::new();
+    (&t.path, t.cue.then(|| t.start.to_bits())).hash(&mut h);
+    h.finish()
 }
 
 /// The view model of the screens on the App. See the module docs.
@@ -768,10 +776,11 @@ impl Bridge {
         match key {
             SongKey::Queue(id) => self.call(|a| a.play_queued(id)),
             // As a double click on the Songs tab.
-            SongKey::Library { index, version } => self.call(|a| {
+            SongKey::Library(id) => self.call(|a| {
                 let all = a.songs_az();
-                let at = all.iter().position(|&t| t == index);
-                if let Some(at) = at.filter(|_| a.library().version() == version) {
+                let tracks = a.library().tracks();
+                let at = all.iter().position(|&t| library_id(&tracks[t]) == id);
+                if let Some(at) = at {
                     a.play_library_tracks(&all, at);
                 }
             }),
@@ -980,16 +989,12 @@ impl SongSource for Bridge {
         self.refresh_songs();
         let c = self.songs.borrow();
         self.read(|a| {
-            let version = a.library().version();
             (first..first.saturating_add(n).min(c.order.len()))
                 .filter_map(|i| {
                     let t = c.order.track(a, i)?;
                     let key = match &c.order {
                         SongOrder::Queue(_) => SongKey::Queue(t.id),
-                        SongOrder::Library(v) => SongKey::Library {
-                            index: v[i],
-                            version,
-                        },
+                        SongOrder::Library(_) => SongKey::Library(library_id(t)),
                     };
                     Some(SongRow {
                         key,
@@ -1010,10 +1015,11 @@ impl SongSource for Bridge {
                 let row = self.read(|a| a.queue().index_of(id))? as u32;
                 v.iter().position(|&r| r == row)
             }
-            (SongOrder::Library(v), SongKey::Library { index, version }) => {
-                let same = self.read(|a| a.library().version() == version);
-                v.iter().position(|&t| t == index).filter(|_| same)
-            }
+            (SongOrder::Library(v), SongKey::Library(id)) => self.read(|a| {
+                let all = a.library().tracks();
+                v.iter()
+                    .position(|&t| all.get(t).is_some_and(|t| library_id(t) == id))
+            }),
             _ => None,
         }
     }
@@ -3593,11 +3599,8 @@ mod tests {
 
         let row = b.song_rows(1, 1).remove(0);
         assert_eq!(b.song_position(row.key), Some(1));
-        // From a library that is gone: nothing happens.
-        if let SongKey::Library { index, version } = row.key {
-            let version = version + 1;
-            b.command(Command::PlaySong(SongKey::Library { index, version }));
-        }
+        // One that is gone: nothing happens.
+        b.command(Command::PlaySong(SongKey::Library(0)));
         assert!(b.now_playing().is_none());
         b.command(Command::PlaySong(row.key));
         assert_eq!(b.now_playing().unwrap().title, "01 Dusk");
@@ -3609,6 +3612,37 @@ mod tests {
             None,
             "of the library, not the queue"
         );
+    }
+
+    /// A scan goes on for minutes and changes the library all the time: the
+    /// click that goes on meanwhile still plays the song it was on.
+    #[test]
+    fn a_library_song_keeps_its_name_while_a_scan_runs() {
+        let tmp = TempDir::new("bridge_songs_scan");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let dusk = f.b.song_rows(1, 1).remove(0);
+        let gone = f.b.song_rows(2, 1).remove(0);
+        assert_eq!((&*dusk.title, &*gone.title), ("01 Dusk", "02 Night"));
+        write_wav(&paths::join(&f.music, "Alpha/00 First.wav"), 0.4, 8000);
+        std::fs::remove_file(paths::join(&f.music, "Beta/02 Night.wav")).unwrap();
+        f.app.borrow_mut().rescan();
+        let want = ["00 First", "01 Dawn", "01 Dusk", "02 Noon"];
+        for _ in 0..500 {
+            f.app.borrow_mut().handle_wake(app::Wake::Library);
+            f.b.gen.set(f.b.gen.get() + 1);
+            if song_titles(&f.b) == want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(song_titles(&f.b), want);
+        assert_eq!(f.b.song_position(dusk.key), Some(2));
+        assert_eq!(f.b.song_position(gone.key), None);
+        f.b.command(Command::PlaySong(gone.key));
+        assert!(f.b.now_playing().is_none());
+        f.b.command(Command::PlaySong(dusk.key));
+        assert_eq!(f.b.now_playing().unwrap().title, "01 Dusk");
+        assert_eq!(f.b.songs().current, Some(2));
     }
 
     #[test]
