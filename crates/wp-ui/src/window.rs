@@ -643,7 +643,8 @@ fn dpi_of(hwnd: HWND) -> u32 {
 }
 
 /// `SetCoalescableTimer` (Windows 8+) when available, else `SetTimer`: lets
-/// the system batch our wakeups with others.
+/// the system batch our wakeups with others. Tolerance 0: not this one. (To
+/// the system 0 means its own tolerance, as `SetTimer` has it.)
 fn set_coalescable_timer(hwnd: HWND, id: usize, ms: u32, tolerance: u32) {
     type Fn = unsafe extern "system" fn(HWND, usize, u32, TIMERPROC, u32) -> usize;
     thread_local!(static F: Option<Fn> = proc_addr(w!("user32.dll"), b"SetCoalescableTimer\0").map(|p| {
@@ -652,8 +653,11 @@ fn set_coalescable_timer(hwnd: HWND, id: usize, ms: u32, tolerance: u32) {
     }));
     // SAFETY: timer calls on our own window, no callback procedure.
     unsafe {
-        // (Tolerance 0 would mean the system's own, which is long.)
-        if let Some(f) = F.with(|f| *f).filter(|_| tolerance > 0) {
+        let tolerance = match tolerance {
+            0 => TIMERV_NO_COALESCING,
+            t => t,
+        };
+        if let Some(f) = F.with(|f| *f) {
             if f(hwnd, id, ms, None, tolerance) != 0 {
                 return;
             }

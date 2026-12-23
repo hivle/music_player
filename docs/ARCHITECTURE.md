@@ -116,6 +116,10 @@ mouse event without a timer.
   change while the window is minimised or in the tray: a docked one is put
   right then, any other is looked at when it is shown again and brought back
   if nothing of its top can be reached.
+- **At the top of the screen** `Ui::set_flush_top` takes the resizing border
+  from the window's upper edge, so that a click or a drag from the outermost
+  pixel reaches the buttons or moves the window. The strip of a hidden window
+  is no border to pull at either.
 - **Hidden** counts as not on the screen: `Ui::set_concealed` stops the ticks
   and the sound tap as minimising does, no timer runs, and
   `Screens::is_on_screen` says no, so track notifications appear.

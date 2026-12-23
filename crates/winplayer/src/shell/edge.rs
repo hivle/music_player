@@ -30,13 +30,17 @@ pub const LEAVE_MS: u32 = 400;
 pub const SLIDE_MS: u32 = 100;
 /// Time between two steps of a slide.
 pub const FRAME_MS: u32 = 10;
-/// The first step is made at once, as if this much of the slide were over.
+/// The first step of a reveal is made at once, as if this much of the slide
+/// were over. (Nobody waits for the window to go: that starts gently.)
 const HEAD_START_MS: u64 = 15;
 /// When to look whether the window manager has let the window go.
 const CHECK_MS: [u32; 2] = [200, 600];
 /// So often may something else pull the hidden window back before the app
 /// gives up.
 const STRIKES: u32 = 3;
+/// Only if it happens again within this time is it a fight. (A laptop that
+/// is put on its desk and taken away moves windows now and then.)
+const STRIKE_MS: u64 = 30_000;
 /// A window this near an edge is at it (DIPs).
 const NEAR: f32 = 8.0;
 /// What stays visible of a hidden window (DIPs, but at least 3 px).
@@ -74,6 +78,14 @@ pub struct Dock {
     pub monitor: PxRect,
     /// The most that may stay visible (px).
     most: i32,
+}
+
+impl Dock {
+    /// Shown, its top edge is that of the screen (also of one at the side,
+    /// in a corner).
+    pub fn at_top(&self) -> bool {
+        self.shown.top == self.monitor.top
+    }
 }
 
 fn px(v: f32, scale: f32) -> i32 {
@@ -425,12 +437,19 @@ pub struct EdgeHide {
     was_over: bool,
     front: Option<InFront>,
     strikes: u32,
+    struck: u64,
     given_up: bool,
 }
 
-/// Fast at first, so that it is there at once.
-fn eased(t: f32) -> f32 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+/// How much of the way is done. Coming it is fast at first, so that it is
+/// there at once; going it starts and ends gently.
+fn eased(t: f32, hide: bool) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if hide {
+        t * t * (3.0 - 2.0 * t)
+    } else {
+        1.0 - (1.0 - t).powi(3)
+    }
 }
 
 impl EdgeHide {
@@ -477,12 +496,13 @@ impl EdgeHide {
                 rect,
                 by_user,
                 scene,
-            } => self.placed(rect, by_user, scene, &mut out),
+            } => self.placed(rect, by_user, scene, f.now, &mut out),
             Event::Screens { size, scene } => self.screens(size, scene, &mut out),
             Event::On => {
                 // (Not over it any more, or not yet: what it leaves next may
                 // go unsaid.)
                 self.tracked = f.over;
+                // (It may be gone again by now, if the app was busy.)
                 self.visited = true;
                 if self.hidden() {
                     // It has stayed away until now: nothing is pulling at it.
@@ -604,7 +624,7 @@ impl EdgeHide {
             Phase::Slide {
                 hide,
                 from,
-                since: f.now.saturating_sub(HEAD_START_MS),
+                since: f.now.saturating_sub(if hide { 0 } else { HEAD_START_MS }),
             },
             out,
         );
@@ -618,7 +638,7 @@ impl EdgeHide {
         let to = if hide { d.hidden } else { corner(d.shown) };
         let t = f.now.saturating_sub(since) as f32 / SLIDE_MS as f32;
         if t < 1.0 && !f.still && f.up && from != to {
-            let k = eased(t);
+            let k = eased(t, hide);
             let mid = |a: i32, b: i32| a + ((b - a) as f32 * k).round() as i32;
             return self.move_to((mid(from.0, to.0), mid(from.1, to.1)), out);
         }
@@ -631,7 +651,7 @@ impl EdgeHide {
         }
     }
 
-    fn placed(&mut self, r: PxRect, by_user: bool, scene: Scene, out: &mut Vec<Act>) {
+    fn placed(&mut self, r: PxRect, by_user: bool, scene: Scene, now: u64, out: &mut Vec<Act>) {
         if self.given_up || scene.all.is_empty() {
             return;
         }
@@ -649,6 +669,10 @@ impl EdgeHide {
             // (The window manager's own idea of "off the screen".)
             Phase::Hidden { .. } if !by_user && self.dock.is_some_and(|d| gone(&d, r)) => return,
             Phase::Hidden { .. } if !by_user => {
+                if now.saturating_sub(self.struck) > STRIKE_MS {
+                    self.strikes = 0;
+                }
+                self.struck = now;
                 self.strikes += 1;
                 if self.strikes >= STRIKES {
                     return self.give_up(out);

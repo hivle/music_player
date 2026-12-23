@@ -41,8 +41,9 @@ Every edge sits on x=8 and x=330. That now includes the lyric line, which has a 
 ## Hiding at the screen edge (added later)
 - Options → **Hide at the screen edge** (贴边自动隐藏), under "Mini mode when I click away", off by default. It holds for the window and the strip.
 - Pushed against the top, left or right edge (within 8 DIPs), the window sits flush there. 0.4 s after the pointer left it slides out and leaves a **strip of 4 DIPs**, which is simply what is there of the window: nothing is drawn for it. On Windows and macOS that is its far edge, on Linux the edge it stands on (it is uncovered like a blind instead of moving).
-- The slide takes 0.1 s, fast at first: the first step shows two fifths of the window and comes with the first mouse event. With less motion asked for it jumps.
+- The slide takes 0.1 s. Coming it is fast at first: the first step shows two fifths of the window and comes with the first mouse event. Going it starts and ends gently. With less motion asked for it jumps.
 - In a corner the edge it was pushed over further counts, else the top one. At the side it never goes higher than a bar at the top, and keeps 48 DIPs above the bottom.
+- At the top edge the window's upper border does not resize it: a pointer thrown against the edge of the screen is on the title bar and its buttons at once, down to the outermost pixel.
 
 ## Jumping bars (added later: option A of four)
 Drawn in the mockup: `mock.html?bars=A&theme=dark&step=52`. Tokens: `colors.barsOn`, `barsOff`, `barsCap`, `layout … lcd.bars`.
