@@ -1,9 +1,9 @@
-//! Mini mode (360 × 64, on top unless switched off): cover, the LCD panel (title,
+//! Mini mode (400 × 64, on top unless switched off): cover, the LCD panel (title,
 //! artist, 7-segment elapsed time, a 3px progress line that seeks on
-//! click), the transport, volume and the two caption buttons (back to the
-//! full window, close). The ▾ at the end of the title opens the list of
-//! songs to choose from ([`super::songs`]). Right click opens the settings menu. While a song
-//! plays the jumping bars stand in the artist's place, and the tooltip
+//! click), the transport, the list button beside it (opens the songs to
+//! choose from, [`super::songs`]), volume and the two caption buttons (back
+//! to the full window, close). Right click opens the settings menu. While a
+//! song plays the jumping bars stand in the artist's place, and the tooltip
 //! names the artist.
 
 use std::any::Any;
@@ -16,7 +16,7 @@ use wp_ui::icons::{self, Icon, Transport};
 use wp_ui::keys::{VK_RETURN, VK_SPACE};
 use wp_ui::paint::Painter;
 use wp_ui::seg7;
-use wp_ui::skin::{self, CapKind};
+use wp_ui::skin::{self, CapKind, State};
 use wp_ui::theme::{Font, C, G};
 use wp_ui::widgets::*;
 use wp_ui::window::{
@@ -44,12 +44,12 @@ struct MiniLcd {
     bars: Option<Bars>,
 }
 
-/// What the ▾ takes from the title's line.
-const ARROW_W: f32 = 12.0;
+/// Width of the strip, and of the song list under it.
+pub(super) const W: f32 = 400.0;
 
-/// The ▾ at the end of the title: opens and closes the song list. Looks as
-/// NEXT ▾ does in the main window's LCD.
-struct ListArrow {
+/// The button beside Next that opens and closes the song list: as tall as
+/// Play, so that it is easy to hit.
+struct ListButton {
     base: WidgetBase,
     /// The list is open.
     open: bool,
@@ -60,7 +60,7 @@ struct ListArrow {
 
 const PRESSED: u32 = 1;
 
-impl Widget for ListArrow {
+impl Widget for ListButton {
     fn base(&self) -> &WidgetBase {
         &self.base
     }
@@ -76,20 +76,27 @@ impl Widget for ListArrow {
 
     fn paint(&self, p: &mut Painter) {
         let r = self.base.rect;
-        let down = self.open || (self.base.pressed && self.base.hovered);
-        if down || self.base.hovered {
-            skin::lcd_next_frame(p, r, down);
-        }
-        let y = (r.cy() - 2.0).round() + if down { 1.0 } else { 0.0 };
-        let color = p.theme.c(C::LcdLabel);
+        let st = state_of(&self.base);
+        let (_, dy) = skin::push_button(p, r, st, self.open, false, false);
+        let down = self.open || st == State::Pressed;
+        let color = p
+            .theme
+            .c(if down { C::BtnCheckedText } else { C::BtnGlyph });
+        let (x, y) = ((r.cx() - 12.5).round(), r.cy() + dy);
+        icons::draw(
+            p,
+            Icon::Playlist,
+            Rect::xywh(x, (y - 7.0).round(), 14.0, 14.0),
+            color,
+        );
         icons::draw(
             p,
             Icon::DropDown,
-            Rect::xywh(r.cx() - 3.5, y, 7.0, 4.0),
+            Rect::xywh(x + 18.0, (y - 2.0).round(), 7.0, 4.0),
             color,
         );
         if self.base.focused && self.base.show_focus {
-            skin::focus_ring(p, r, 1.0, false);
+            skin::focus_ring(p, r, 2.0, false);
         }
     }
 
@@ -191,7 +198,7 @@ impl Widget for MiniLcd {
         }
         p.text(
             &self.title,
-            Rect::new(l, top, r - ARROW_W, top + 16.0),
+            Rect::new(l, top, r, top + 16.0),
             &TextStyle::role(Font::MiniTitle),
             t.c(C::LcdText),
         );
@@ -294,7 +301,7 @@ impl MiniWin {
         };
         let ids = &mut self.ids;
         ids.caption = Some(ui.add(CaptionBar::new(
-            359.0 - 6.0,
+            W - 1.0 - 6.0,
             1.0,
             vec![
                 item(
@@ -313,14 +320,6 @@ impl MiniWin {
             progress: 0.0,
             bars: None,
         }));
-        // Over the display: the ▾ ends where the texts end (x 179).
-        let mut list = WidgetBase::new(c(167.0, 12.0, 17.0, 18.0));
-        list.tooltip = tr("Choose a song", "选择歌曲").into();
-        ids.list = Some(ui.add(ListArrow {
-            base: list,
-            open: false,
-            closed: false,
-        }));
         let mut prev = RoundButton::new(c(194.0, 18.0, 26.0, 26.0), Transport::Prev, false, 11.0);
         prev.base.tooltip = tr("Previous", "上一首").into();
         ids.prev = Some(ui.add(prev));
@@ -333,12 +332,19 @@ impl MiniWin {
         let mut next = RoundButton::new(c(262.0, 18.0, 26.0, 26.0), Transport::Next, false, 11.0);
         next.base.tooltip = tr("Next", "下一首").into();
         ids.next = Some(ui.add(next));
+        let mut list = WidgetBase::new(c(295.0, 14.0, 34.0, 34.0));
+        list.tooltip = tr("Choose a song", "选择歌曲").into();
+        ids.list = Some(ui.add(ListButton {
+            base: list,
+            open: false,
+            closed: false,
+        }));
         ids.speaker = Some(ui.add(IconButton::new(
-            c(292.0, 23.0, 16.0, 16.0),
+            c(335.0, 23.0, 16.0, 16.0),
             Icon::Speaker,
             C::Speaker,
         )));
-        ids.volume = Some(ui.add(Slider::new(c(311.0, 23.0, 40.0, 16.0), 0.7, 11.0)));
+        ids.volume = Some(ui.add(Slider::new(c(353.0, 23.0, 40.0, 16.0), 0.7, 11.0)));
         // Explorer drops play, as on the main window (the C++ app's mini
         // mode was the main window).
         ui.accept_files(true);
@@ -428,12 +434,12 @@ impl MiniWin {
         ui.invalidate();
     }
 
-    /// The ▾ stays pressed while its list is open.
+    /// The list button stays pressed while its list is open.
     pub fn set_openers(&mut self, ui: &mut Ui, open: Option<Kind>) {
         let open = open == Some(Kind::Songs);
         let Some(id) = self.ids.list else { return };
-        if ui.get::<ListArrow>(id).is_some_and(|l| l.open != open) {
-            ui.update::<ListArrow, _>(id, |l| l.open = open);
+        if ui.get::<ListButton>(id).is_some_and(|l| l.open != open) {
+            ui.update::<ListButton, _>(id, |l| l.open = open);
         }
     }
 
@@ -572,7 +578,7 @@ impl Handler for MiniWin {
             }
             EventKind::Custom(PRESSED) if is(ids.list) => {
                 let closed = self.sh.just_closed(Kind::Songs);
-                ui.update::<ListArrow, _>(e.id, |l| l.closed = closed);
+                ui.update::<ListButton, _>(e.id, |l| l.closed = closed);
             }
             // (The second press of a double click closes no menu by itself.)
             EventKind::Clicked if is(ids.list) => {

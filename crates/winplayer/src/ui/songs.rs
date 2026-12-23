@@ -26,7 +26,7 @@ use super::model::*;
 use super::text::{self, tr};
 
 /// As wide as the strip.
-const W: f32 = 360.0;
+const W: f32 = super::mini::W;
 const PAD: f32 = 3.0;
 const ROW: f32 = 22.0;
 /// Rows on screen, at most, and at least where there is little room.
@@ -532,7 +532,7 @@ mod tests {
         let strip = |top: i32, scale: f32| PxRect {
             left: 100,
             top,
-            right: 100 + (360.0 * scale) as i32,
+            right: 100 + (W * scale) as i32,
             bottom: top + (64.0 * scale) as i32,
         };
         assert_eq!(room(strip(10, 1.0), work, 1.0, 500), (ROWS, false));
@@ -562,12 +562,12 @@ mod tests {
         let strip = |left: i32| PxRect {
             left,
             top: 100,
-            right: left + 360,
+            right: left + W as i32,
             bottom: 164,
         };
         assert_eq!(left(strip(700), work(640)), 700);
         assert_eq!(left(strip(500), work(640)), 640);
-        assert_eq!(left(strip(400), work(0)), 280);
+        assert_eq!(left(strip(400), work(0)), 640 - W as i32);
         assert_eq!(left(strip(-90), work(0)), 0);
     }
 
@@ -578,7 +578,7 @@ mod tests {
         let mut l = open(&m);
         assert_eq!((l.top, l.rows.len()), (50_000 - 4, ROWS));
         assert_eq!(l.rows[4].title, "Song 50000");
-        assert_eq!(l.size(), (360.0, 204.0));
+        assert_eq!(l.size(), (W, 204.0));
         assert_eq!(press(&mut l, &m, VK_END), Did::Used);
         assert_eq!((l.top, at(&l)), (100_000 - ROWS, Some(99_999)));
         l.wheel(&m, 1.0);

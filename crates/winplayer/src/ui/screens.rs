@@ -751,7 +751,7 @@ impl Shared {
         });
         let opts = WindowOptions {
             title: "WinPlayer".into(),
-            size: (360.0, 64.0),
+            size: (super::mini::W, 64.0),
             pos,
             // Not over a full-screen window the user went to (`sync_on_top`
             // follows and knows the strip's own monitor).

@@ -41,7 +41,8 @@ macro_rules! widget_any {
     };
 }
 
-fn state_of(b: &WidgetBase) -> State {
+/// How a control of this state is drawn.
+pub fn state_of(b: &WidgetBase) -> State {
     State::of(b.enabled, b.hovered, b.pressed)
 }
 
