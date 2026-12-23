@@ -3,7 +3,7 @@
 //! meta, LCD, slim lyric line), play bar, tabs or the Lyrics view bar, list
 //! toolbar, the list / Lyrics view / empty state, and the bottom strip.
 //! When a newer version is known, a one-line banner ([`Banner`]: "Version
-//! 2.1.0 is available", a Download link and a × to dismiss it) sits
+//! 2.1.0 is available", an Update or Download link and a × to dismiss it) sits
 //! directly under the title bar: everything below moves down by its
 //! height ([`MainWin::top`]) and the list / Lyrics view give that height
 //! up, so the window keeps its size. Without a notice there is no banner
@@ -25,6 +25,7 @@
 
 use std::any::Any;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use wp_ui::keys::{
     VK_BACK, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
@@ -66,6 +67,12 @@ const TIMER_EDIT: usize = window::USER_TIMER_BASE + 1;
 /// [`Banner`]'s events (`EventKind::Custom`).
 const BANNER_OPEN: u32 = 0;
 const BANNER_DISMISS: u32 = 1;
+const BANNER_INSTALL: u32 = 2;
+const BANNER_CANCEL: u32 = 3;
+
+/// For so long after the banner changed under the pointer it takes no click:
+/// the second one of a double click was meant for what was there before.
+const BANNER_REST: Duration = Duration::from_millis(500);
 
 /// An invisible clickable area (the header cover). Emits `Clicked`.
 pub(super) struct Hotspot {
@@ -102,8 +109,12 @@ enum BannerPart {
 }
 
 /// The update banner: an info bar under the title bar with an icon, the
-/// text ("Version 2.1.0 is available"), a link-style "Download" and a ×.
-/// Emits `Custom(BANNER_OPEN)` and `Custom(BANNER_DISMISS)`. It is not a
+/// text ("Version 2.1.0 is available"), a link-style "Update" (or
+/// "Download", where the program cannot update itself) and a ×. During an
+/// update the text says how far it is and × cancels; if it did not work, the
+/// text says why and the link is "Download". Emits
+/// `Custom(BANNER_OPEN)`, `Custom(BANNER_INSTALL)`, `Custom(BANNER_CANCEL)`
+/// and `Custom(BANNER_DISMISS)`. It is not a
 /// Tab stop and a click on it leaves the keyboard focus where it is.
 /// Invisible (so neither drawn nor hit) while there is no notice.
 pub(super) struct Banner {
@@ -116,6 +127,8 @@ pub(super) struct Banner {
     link_w: f32,
     hover: Option<BannerPart>,
     down: Option<BannerPart>,
+    /// When another state came.
+    changed: Option<Instant>,
 }
 
 impl Banner {
@@ -135,6 +148,7 @@ impl Banner {
             link_w: 0.0,
             hover: None,
             down: None,
+            changed: None,
         }
     }
 
@@ -142,20 +156,42 @@ impl Banner {
         TextStyle::role(Font::StatusButton)
     }
 
-    fn link_label() -> &'static str {
-        tr("Download", "下载")
+    fn step(&self) -> UpdateStep {
+        self.info.as_ref().map(|u| u.step).unwrap_or_default()
+    }
+
+    /// What the link does (an event), if there is one now.
+    fn link(&self) -> Option<u32> {
+        let u = self.info.as_ref()?;
+        match u.step {
+            UpdateStep::Offer if u.install => Some(BANNER_INSTALL),
+            UpdateStep::Offer | UpdateStep::Failed(_) => u.has_link.then_some(BANNER_OPEN),
+            UpdateStep::Downloading(_) | UpdateStep::Restarting => None,
+        }
+    }
+
+    fn link_label(&self) -> &'static str {
+        match self.link() {
+            Some(BANNER_INSTALL) => tr("Update", "更新"),
+            _ => tr("Download", "下载"),
+        }
     }
 
     /// Shows `u` (measures its text once).
     fn set(&mut self, u: &UpdateInfo) {
-        self.text = banner_text(&u.version);
+        let kind = |s| std::mem::discriminant(&s);
+        if self.info.is_some() && kind(self.step()) != kind(u.step) {
+            self.changed = Some(Instant::now());
+            self.down = None;
+        }
+        self.text = banner_text(&u.version, u.step);
         self.text_w = draw::text_w(&self.text, &Self::font().no_ellipsis());
-        self.link_w = draw::text_w(Self::link_label(), &Self::font().no_ellipsis());
         self.info = Some(u.clone());
+        self.link_w = draw::text_w(self.link_label(), &Self::font().no_ellipsis());
     }
 
     fn parts(&self) -> metrics::BannerParts {
-        let link = self.info.as_ref().is_some_and(|u| u.has_link);
+        let link = self.link().is_some();
         // The bar spans the window inside its 1px border.
         metrics::banner_parts(self.base.rect.r + 1.0, link.then_some(self.link_w))
     }
@@ -166,7 +202,7 @@ impl Banner {
         }
         let p = self.parts();
         let within = |(l, r): (f32, f32)| x >= l && x < r;
-        if within(p.close) {
+        if within(p.close) && self.step() != UpdateStep::Restarting {
             Some(BannerPart::Close)
         } else if p.link.is_some_and(within) {
             Some(BannerPart::Link)
@@ -225,7 +261,7 @@ impl Widget for Banner {
             let dy = if held(BannerPart::Link) { 1.0 } else { 0.0 };
             let col = t.c(C::NoticeLink);
             p.text(
-                Self::link_label(),
+                self.link_label(),
                 Rect::new(l + 3.0, top + dy, right, bottom + dy),
                 &font.no_ellipsis(),
                 col,
@@ -233,6 +269,9 @@ impl Widget for Banner {
             if self.hover == Some(BannerPart::Link) {
                 p.hline(l + 3.0, right - 3.0, r.t + 18.0 + dy, col);
             }
+        }
+        if self.step() == UpdateStep::Restarting {
+            return; // too late to cancel
         }
         let cb = Rect::new(parts.close.0, r.t + 4.0, parts.close.1, r.t + 20.0);
         if self.hover == Some(BannerPart::Close) {
@@ -252,7 +291,8 @@ impl Widget for Banner {
     }
 
     fn mouse_down(&mut self, cx: &mut Cx, x: f32, y: f32) {
-        self.down = self.part_at(x, y);
+        let resting = self.changed.is_some_and(|t| t.elapsed() < BANNER_REST);
+        self.down = self.part_at(x, y).filter(|_| !resting);
         cx.invalidate();
     }
 
@@ -280,8 +320,18 @@ impl Widget for Banner {
         let down = self.down.take();
         if inside && down.is_some() && down == self.part_at(x, y) {
             match down {
-                Some(BannerPart::Link) => cx.emit(EventKind::Custom(BANNER_OPEN)),
-                Some(BannerPart::Close) => cx.emit(EventKind::Custom(BANNER_DISMISS)),
+                Some(BannerPart::Link) => {
+                    if let Some(e) = self.link() {
+                        cx.emit(EventKind::Custom(e));
+                    }
+                }
+                Some(BannerPart::Close) => {
+                    let e = match self.step() {
+                        UpdateStep::Downloading(_) => BANNER_CANCEL,
+                        _ => BANNER_DISMISS,
+                    };
+                    cx.emit(EventKind::Custom(e));
+                }
                 _ => {}
             }
         }
@@ -291,7 +341,17 @@ impl Widget for Banner {
     fn tooltip(&self) -> Option<String> {
         let u = self.info.as_ref()?;
         match self.hover? {
+            BannerPart::Link if self.link() == Some(BANNER_INSTALL) => Some(
+                tr(
+                    "Download it, put it in place and restart WinPlayer",
+                    "下载并安装新版本，然后重启 WinPlayer",
+                )
+                .to_owned(),
+            ),
             BannerPart::Link => Some(tr("Open the download page", "打开下载页面").to_owned()),
+            BannerPart::Close if matches!(u.step, UpdateStep::Downloading(_)) => {
+                Some(tr("Cancel", "取消").to_owned())
+            }
             BannerPart::Close => Some(
                 tr(
                     "Hide (do not mention this version again)",
@@ -299,6 +359,9 @@ impl Widget for Banner {
                 )
                 .to_owned(),
             ),
+            BannerPart::Text if matches!(u.step, UpdateStep::Failed(_)) => {
+                Some(text::update_failed_tip(&u.version))
+            }
             BannerPart::Text => banner_tooltip(
                 &self.text,
                 &u.notes,
@@ -533,11 +596,13 @@ fn summary_text(s: Summary) -> String {
 }
 
 /// The update banner's text.
-fn banner_text(version: &str) -> String {
-    if text::is_chinese() {
-        format!("有新版本 {version}")
-    } else {
-        format!("Version {version} is available")
+fn banner_text(version: &str, step: UpdateStep) -> String {
+    match step {
+        UpdateStep::Offer if text::is_chinese() => format!("有新版本 {version}"),
+        UpdateStep::Offer => format!("Version {version} is available"),
+        UpdateStep::Downloading(n) => format!("{} {n}%", tr("Downloading…", "正在下载…")),
+        UpdateStep::Restarting => tr("Restarting…", "正在重启…").to_owned(),
+        UpdateStep::Failed(f) => text::update_failed(f, version),
     }
 }
 
@@ -1915,6 +1980,12 @@ impl Handler for MainWin {
             EventKind::Custom(BANNER_OPEN) if is(ids.banner) => {
                 self.sh.cmd(Command::OpenUpdate);
             }
+            EventKind::Custom(BANNER_INSTALL) if is(ids.banner) => {
+                self.sh.cmd(Command::InstallUpdate);
+            }
+            EventKind::Custom(BANNER_CANCEL) if is(ids.banner) => {
+                self.sh.cmd(Command::CancelUpdate);
+            }
             EventKind::Custom(BANNER_DISMISS) if is(ids.banner) => {
                 self.sh.cmd(Command::DismissUpdate);
             }
@@ -2130,6 +2201,68 @@ impl Handler for MainWin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The banner in this state: its text, what its link does, what its ×
+    /// does (or that there is none).
+    fn banner(install: bool, step: UpdateStep) -> (Banner, String, Option<u32>) {
+        let mut b = Banner::new();
+        b.set(&UpdateInfo {
+            version: "2.2.0".into(),
+            has_link: true,
+            install,
+            step,
+            ..UpdateInfo::default()
+        });
+        let (text, link) = (b.text.clone(), b.link());
+        (b, text, link)
+    }
+
+    #[test]
+    fn what_the_banner_offers() {
+        use UpdateStep::*;
+        let (b, text, link) = banner(true, Offer);
+        assert_eq!(text, "Version 2.2.0 is available");
+        assert_eq!((link, b.link_label()), (Some(BANNER_INSTALL), "Update"));
+        let (b, _, link) = banner(false, Offer);
+        assert_eq!((link, b.link_label()), (Some(BANNER_OPEN), "Download"));
+        let (b, text, link) = banner(true, Downloading(60));
+        assert_eq!((text.as_str(), link), ("Downloading… 60%", None));
+        let parts = b.parts();
+        assert_eq!(parts.link, None);
+        let close = |b: &Banner| b.part_at(b.parts().close.0 + 2.0, b.base.rect.t + 9.0);
+        assert_eq!(close(&b), Some(BannerPart::Close));
+        let (b, text, link) = banner(true, Restarting);
+        assert_eq!((text.as_str(), link), ("Restarting…", None));
+        assert_eq!(close(&b), None, "too late to cancel");
+        for f in [
+            UpdateFailure::Connection,
+            UpdateFailure::NotReady,
+            UpdateFailure::Damaged,
+            UpdateFailure::DiskFull,
+            UpdateFailure::NoAccess,
+            UpdateFailure::WontStart,
+        ] {
+            let (b, text, link) = banner(true, Failed(f));
+            assert_eq!((link, b.link_label()), (Some(BANNER_OPEN), "Download"));
+            let room = b.parts().text;
+            assert!(b.text_w <= room.1 - room.0, "{text:?} is cut off at 340");
+        }
+    }
+
+    /// The second click of a double click is not for what came after the
+    /// first.
+    #[test]
+    fn a_banner_that_changed_rests() {
+        let (mut b, ..) = banner(true, UpdateStep::Offer);
+        assert!(b.changed.is_none());
+        let mut u = b.info.clone().unwrap();
+        u.step = UpdateStep::Downloading(0);
+        b.set(&u);
+        let since = b.changed.expect("another state");
+        u.step = UpdateStep::Downloading(1);
+        b.set(&u);
+        assert_eq!(b.changed, Some(since), "only more of the same");
+    }
 
     #[test]
     fn counts_and_empty_lists_in_words() {

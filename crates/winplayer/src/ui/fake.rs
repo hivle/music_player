@@ -507,7 +507,19 @@ impl FakeModel {
             version: version.to_owned(),
             notes: "Faster start-up and a quieter tray".into(),
             has_link: true,
+            install: true,
+            ..UpdateInfo::default()
         });
+        self
+    }
+
+    /// Its banner in one of its other states; without `install` it can only
+    /// be downloaded by hand.
+    pub fn with_update_step(mut self, install: bool, step: UpdateStep) -> FakeModel {
+        if let Some(u) = &mut self.settings.update {
+            u.install = install;
+            u.step = step;
+        }
         self
     }
 
@@ -1323,6 +1335,16 @@ impl ViewModel for FakeModel {
                 }
             }
             Command::DismissUpdate => self.settings.update = None,
+            Command::InstallUpdate => {
+                if let Some(u) = &mut self.settings.update {
+                    u.step = UpdateStep::Downloading(0);
+                }
+            }
+            Command::CancelUpdate => {
+                if let Some(u) = &mut self.settings.update {
+                    u.step = UpdateStep::Offer;
+                }
+            }
             Command::ThemeChanged(m) => self.settings.theme = m,
             // Dialogs, Explorer, files, theme saving and closing are the app's.
             Command::ImportPlaylist

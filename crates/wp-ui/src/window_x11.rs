@@ -71,7 +71,10 @@ x11rb::atom_manager! {
 }
 
 /// `WM_STATE`'s value for a minimised window (ICCCM 4.1.3.1).
+const NORMAL: u32 = 1;
 const ICONIC: u32 = 3;
+/// `WM_HINTS` says how the window starts.
+const STATE_HINT: u32 = 2;
 
 struct X {
     c: RustConnection,
@@ -241,6 +244,7 @@ pub(super) fn before_show(
     topmost: bool,
     skip_taskbar: bool,
     activate: bool,
+    minimized: bool,
 ) {
     let id = xid(w);
     x(|x| {
@@ -262,6 +266,15 @@ pub(super) fn before_show(
             &state,
         )
         .ok()?;
+        // How it starts (ICCCM 4.1.2.4): the third of the hints, which its
+        // bit in the first has to announce. winit has written the others.
+        let mut hints = x.prop32(id, AtomEnum::WM_HINTS.into());
+        hints.resize(9, 0);
+        hints[0] |= STATE_HINT;
+        hints[2] = if minimized { ICONIC } else { NORMAL };
+        let kind = AtomEnum::WM_HINTS;
+        x.c.change_property32(PropMode::REPLACE, id, kind, kind, &hints)
+            .ok()?;
         // Time 0 = the user did not ask for it: do not activate.
         let user_time = x.a._NET_WM_USER_TIME;
         if activate {

@@ -9,6 +9,8 @@
 //                  [--pos X,Y] [--width W] [--height H]
 //                  [--closing tray|minimise|dock|exit] [--no-sound]
 //                  [--no-bars] [--paused] [--live] [--zh] [--log FILE] [--update VERSION]
+//                  [--step download|restarting|connection|notready|damaged|
+//                          diskfull|noaccess|wontstart|0..100]
 //                  [--data DIR]
 //
 // --screen puts the window in the state the matching mockup screen shows
@@ -17,7 +19,8 @@
 // mockup's step 52 (--no-bars switches them off); --live lets the fake
 // clock run, and the bars move; --update
 // shows the update banner for that version under the title bar (and the
-// Options toggle); --data is the data folder the uninstall question names.
+// Options toggle), --step another state of it (`download`: it can only be
+// downloaded by hand; 60: so many percent have come); --data is the data folder the uninstall question names.
 // Commands the screens send are printed on stderr.
 //
 // (Plain comments, not doc comments: a development shim include!s this
@@ -240,6 +243,20 @@ mod demo {
         if let Some(v) = arg(&args, "--update") {
             fake = fake.with_update(&v);
         }
+        if let Some(s) = arg(&args, "--step") {
+            use UpdateFailure::*;
+            let step = match s.as_str() {
+                "restarting" => UpdateStep::Restarting,
+                "connection" => UpdateStep::Failed(Connection),
+                "notready" => UpdateStep::Failed(NotReady),
+                "damaged" => UpdateStep::Failed(Damaged),
+                "diskfull" => UpdateStep::Failed(DiskFull),
+                "noaccess" => UpdateStep::Failed(NoAccess),
+                "wontstart" => UpdateStep::Failed(WontStart),
+                n => n.parse().map_or(UpdateStep::Offer, UpdateStep::Downloading),
+            };
+            fake = fake.with_update_step(s != "download", step);
+        }
         match arg(&args, "--closing").as_deref() {
             Some("minimise") => fake = fake.with_background(Some(Background::Minimise)),
             Some("dock") => fake = fake.with_background(Some(Background::Dock)),
@@ -279,6 +296,7 @@ mod demo {
             width,
             height,
             show: true,
+            ..StartOptions::default()
         };
         let Some(screens) = Screens::new(model, opts) else {
             eprintln!("screens-demo: could not create the window");

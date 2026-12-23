@@ -314,11 +314,11 @@ const URL: &str = "https://updates.invalid/winplayer.txt";
 fn update_app(data: &str, f: &Arc<FakeFetcher>) -> Harness {
     let fetcher = Arc::clone(f) as Arc<dyn Fetcher>;
     let mut h = Harness::with_config(data, None, |c| {
-        c.update = Some(UpdateConfig {
-            url: URL.to_owned(),
-            current: "2.0.0".to_owned(),
+        c.update = Some(UpdateConfig::reminder(
+            URL.to_owned(),
+            "2.0.0".to_owned(),
             fetcher,
-        });
+        ));
     });
     h.app.start(&[]);
     wait_scan(&mut h); // its events are not what these tests look at
@@ -372,6 +372,8 @@ fn a_newer_version_is_announced_and_remembered() {
             version: "2.1.0".into(),
             url: Some("https://example.org/winplayer".into()),
             notes: Some("Faster start-up".into()),
+            install: false,
+            step: update::Step::Offer,
         })
     );
     // The window is on screen: no tray notification.
@@ -455,11 +457,11 @@ fn a_newer_version_is_announced_and_remembered() {
     h.app.quit();
     let fetcher = Arc::clone(&f) as Arc<dyn Fetcher>;
     let mut h = Harness::with_config(&data, None, |c| {
-        c.update = Some(UpdateConfig {
-            url: URL.to_owned(),
-            current: "2.2.0".to_owned(),
+        c.update = Some(UpdateConfig::reminder(
+            URL.to_owned(),
+            "2.2.0".to_owned(),
             fetcher,
-        });
+        ));
     });
     h.app.start(&[]);
     assert_eq!(h.app.update_notice(), None);

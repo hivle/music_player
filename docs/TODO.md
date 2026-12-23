@@ -21,9 +21,10 @@ several screens, VoiceOver, dragging them with Command; how wide the system
 makes the gaps between them), the first-open steps, Retina and mixed screens, input methods,
 always on top over a full-screen app.
 
-## Update reminder
+## Updates
 
-Built. The release builds get their address from the repository secret
+Built: the reminder, and "Update" in the banner (`docs/ARCHITECTURE.md`,
+"Updating in one click", which has the version file's format). The release builds get their address from the repository secret
 `WP_UPDATE_URL`; a build without one has no update check.
 
 - Requirement (kept): the app must not reveal the author's GitHub account.
@@ -44,21 +45,44 @@ Built. The release builds get their address from the repository secret
       url=https://…          (optional: the download page)
       notes=One line.        (optional)
 
+  and for the packages the app can install by itself (`KIND` is `windows`,
+  `linux`, `appimage`), as the release job writes them:
+
+      KIND.file=WinPlayer.exe
+      KIND.sha256=…          (64 hexadecimal digits)
+      KIND.size=…            (bytes)
+
+- **The site has to add `KIND.url=https://…`** for every `KIND.file`, on its own
+  host (a redirect from there to the release is fine). Without it the banner
+  offers "Download" as before. A kind that has no lines of its own because it
+  was not built is left out. The file must not be cached longer than the
+  packages: hash and package have to belong to the same release.
 - What a build with an address does: a few seconds after every
   start, and once a day while it stays open, off the UI thread, it fetches the file over HTTPS
   (5 s timeouts, user agent `WinPlayer/<version>`, no cookies, nothing
   else sent) and fails silently. A newer version shows a one-line banner
   at the top of the main window, under the title bar: "Version X is
-  available", a Download link (opens `url` in the browser; https only)
-  and a × that hides that version for good. The banner is all: no system
+  available", an Update link (downloads it, exchanges the program and
+  restarts; "Download", which opens `url` in the browser, where that cannot
+  work) and a × that hides that version for good. The banner is all: no system
   notification (the owner's choice). Mini mode shows no banner. Settings ▾ → Options →
-  "Check for updates" turns it off. No auto-download, no auto-install.
+  "Check for updates" turns it off. Nothing is downloaded without a click.
 - Settings keys: `update.check`, `update.last`, `update.seen`,
-  `update.url`, `update.notes`, `update.dismissed`.
-- Code: `crates/winplayer/src/update.rs` (file format, version compare,
-  WinHTTP) and `crates/winplayer/src/app/notices.rs` (when to check, what
-  to show).
+  `update.url`, `update.notes`, `update.packages`, `update.dismissed`.
+- Code: `crates/winplayer/src/update/`, `app/updating.rs` (the update itself)
+  and `app/notices.rs` (when to check, what to show).
 - This is the app's only network use; the README says so.
+- Still to check, on real Windows 10 and 11 (all of it was tested under Wine):
+  whether SmartScreen, Smart App Control or a virus scanner minds an unsigned
+  exe that the app itself downloaded (it has no "mark of the web"); that the
+  new window comes to the front; the tray icon and a taskbar pin afterwards;
+  Program Files and OneDrive folders; a proxy.
+- Still to check on real Linux desktops: AppImages managed by
+  AppImageLauncher, and the tray after the restart.
+- Known gaps: the packages are not signed (who controls the site controls the
+  update); a new version that crashes later than two seconds after its start
+  is not taken back; the scripts beside a program that was only unpacked stay
+  those of the old version.
 - The README may keep its GitHub links and info as they are (it lives on
   the GitHub repo anyway); only the app itself must stay neutral.
 

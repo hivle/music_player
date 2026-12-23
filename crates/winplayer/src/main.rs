@@ -17,6 +17,10 @@
 //! the windows are destroyed and the sink removes the tray icon and SMTC
 //! and ends the message loop. The App itself is dropped last.
 //!
+//! After an update (`winplayer::update::restart`) the old version then starts
+//! the new one, and waits until it runs. `WinPlayer --version` says the
+//! version and ends; the updater asks a new program that before it uses it.
+//!
 //! On Linux and macOS (`unix` below) the same steps with the same parts: the
 //! sink is `winplayer::app::unix`, D-Bus or AppKit stands in for the tray
 //! and SMTC, a socket for the instance window, and SIGTERM and its like quit.
@@ -30,12 +34,31 @@ fn main() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn main() {
-    std::process::exit(unix::run());
+    if !said_version() {
+        std::process::exit(unix::run());
+    }
 }
 
 #[cfg(windows)]
 fn main() {
-    std::process::exit(win::run());
+    if !said_version() {
+        std::process::exit(win::run());
+    }
+}
+
+/// `--version`, as the only argument.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn said_version() -> bool {
+    use std::io::Write;
+    use winplayer::update::install::{version_line, VERSION_ARG};
+    let mut args = std::env::args_os().skip(1);
+    let asked = args.next().is_some_and(|a| a == VERSION_ARG) && args.next().is_none();
+    if asked {
+        // (Not `println`, which panics when nobody listens.)
+        let line = version_line(env!("CARGO_PKG_VERSION"));
+        let _ = writeln!(std::io::stdout(), "{line}");
+    }
+    asked
 }
 
 #[cfg(windows)]
@@ -56,8 +79,10 @@ mod win {
     use winplayer::bridge::{Bridge, Dialog, Shell};
     use winplayer::shell;
     use winplayer::ui::model::ViewModel;
-    use winplayer::ui::{metrics, text, Screens, StartOptions};
+    use winplayer::ui::{metrics, text, Left, Screens, StartOptions};
     use winplayer::uninstall::system::{system, System};
+    use winplayer::update::install;
+    use winplayer::update::restart::Session;
     use wp_ui::window;
 
     /// Posted to a subclassed window to look for a new mini window.
@@ -79,6 +104,8 @@ mod win {
         screens: RefCell<Option<Screens>>,
         subclassed: RefCell<HashSet<isize>>,
         visibility_posted: Cell<bool>,
+        /// How the windows were when the app quit.
+        left: Cell<Left>,
     }
 
     thread_local! {
@@ -123,6 +150,12 @@ mod win {
                 unsafe {
                     let _ = PostMessageW(Some(h), WM_VISIBILITY, WPARAM(0), LPARAM(0));
                 }
+            }
+        }
+
+        fn note_windows(&self) {
+            if let Some(s) = self.screens() {
+                self.left.set(s.left());
             }
         }
 
@@ -252,7 +285,7 @@ mod win {
 
     /// The saved main window position (if its title bar lands on a monitor)
     /// and size.
-    fn start_options(a: &App) -> StartOptions {
+    fn start_options(a: &App, again: &Session) -> StartOptions {
         let st = a.settings();
         let pos = (st.has(KEY_X) && st.has(KEY_Y))
             .then(|| (st.get_int(KEY_X, 0), st.get_int(KEY_Y, 0)))
@@ -264,7 +297,8 @@ mod win {
             pos,
             width,
             height,
-            show: true,
+            show: again.away.is_none(),
+            mini_pos: again.mini_pos,
         }
     }
 
@@ -276,9 +310,22 @@ mod win {
             .filter_map(|a| a.into_string().ok())
             .filter(|a| !a.is_empty())
             .collect();
+        let after = Session::take();
+        // Started under one of the names an update gives, with nothing under
+        // the usual one: the power failed at the wrong moment.
+        let repaired = std::env::current_exe()
+            .ok()
+            .and_then(|p| install::repair(&p));
+        if let Some(program) = repaired {
+            let _ = std::process::Command::new(program).args(&args).spawn();
+            return 0;
+        }
         // Per-monitor DPI awareness and COM (STA) before any window.
         window::init();
         if shell::instance::forward_to_existing_instance(&args) {
+            if let Some(s) = after {
+                s.confirm();
+            }
             return 0;
         }
         if let Ok(f) = std::env::var("WP_LOG") {
@@ -306,6 +353,10 @@ mod win {
         };
         let app = Rc::new(RefCell::new(App::new(cfg, sink.host())));
         sink.attach(&app);
+        if let Some(s) = after {
+            app.borrow_mut().after_update(s);
+        }
+        let again = after.unwrap_or_default();
 
         let c = Rc::new(Ctx {
             sink: Rc::clone(&sink),
@@ -313,6 +364,7 @@ mod win {
             screens: RefCell::new(None),
             subclassed: RefCell::new(HashSet::new()),
             visibility_posted: Cell::new(false),
+            left: Cell::default(),
         });
         CTX.with(|x| *x.borrow_mut() = Some(Rc::clone(&c)));
 
@@ -322,7 +374,7 @@ mod win {
             let a = app.borrow();
             text::set_chinese(a.is_chinese());
             window::set_theme_mode(a.theme_mode());
-            start_options(&a)
+            start_options(&a, &again)
         };
 
         let bridge = Bridge::new(
@@ -365,6 +417,7 @@ mod win {
                             text::debug_log(&format!("audio device error: {m}"));
                         }
                         AppEvent::Quit => {
+                            c.note_windows();
                             c.save_placement();
                             if let Some(s) = c.screens.borrow_mut().take() {
                                 s.destroy();
@@ -395,6 +448,12 @@ mod win {
         }
         // Tray, SMTC (or media-key hotkeys), the second-instance window.
         sink.init_shell(main_hwnd, true);
+        if let Some(how) = again.away {
+            screens.to_background(how);
+            if how == Background::Tray {
+                sink.note_hidden_to_tray();
+            }
+        }
         // Session resume (paused), the library scan, command-line files.
         sink.with_app(|a| a.start(&args));
         c.update_visibility();
@@ -409,12 +468,19 @@ mod win {
         }
         sink.shutdown_shell();
         CTX.with(|x| x.borrow_mut().take());
+        let restart = app.borrow_mut().take_restart();
+        let left = c.left.get();
         // Worker threads are stopped (App::quit); drop the App before the
         // sink it posts to.
         drop(app);
         drop(c);
         drop(sink);
         wp_ui::gfx::shutdown();
+        shell::instance::release();
+        if let Some(mut r) = restart {
+            (r.session.away, r.session.mini_pos) = (left.away, left.mini_pos);
+            r.run();
+        }
         code
     }
 }
@@ -428,11 +494,13 @@ mod unix {
     use winplayer::app::unix::Sink;
     use winplayer::app::{App, AppConfig};
     use winplayer::shell::{diag, instance_unix};
+    use winplayer::update::restart::Session;
     use wp_ui::window;
 
     use screens::Windows;
 
     pub fn run() -> i32 {
+        let after = Session::take();
         diag::start();
         // Not `env::args`, which panics on an argument that is not valid
         // Unicode: skip such a path instead.
@@ -443,6 +511,9 @@ mod unix {
         let args = instance_unix::file_args(&args);
         if instance_unix::forward_to_existing_instance(&args) {
             diag::step("a running instance took over");
+            if let Some(s) = after {
+                s.confirm();
+            }
             return 0;
         }
         wp_ui::gfx::preload();
@@ -471,9 +542,14 @@ mod unix {
         let app = Rc::new(RefCell::new(App::new(cfg, sink.host())));
         sink.attach(&app);
         sink.save_on_exit();
+        if let Some(s) = after {
+            diag::step(format_args!("after an update: {s:?}"));
+            app.borrow_mut().after_update(s);
+        }
+        let again = after.unwrap_or_default();
 
         diag::step("data loaded; creating the main window");
-        let Some(windows) = Windows::create(&sink, &app) else {
+        let Some(windows) = Windows::create(&sink, &app, &again) else {
             eprintln!("WinPlayer: could not create the main window");
             return 1;
         };
@@ -481,6 +557,7 @@ mod unix {
         // Tray, media keys, notifications, files from later launches.
         sink.init_shell(windows.main_id(), true);
         diag::step("desktop integration started");
+        windows.go_away(&sink, again.away);
         // Session resume (paused), the library scan, command-line files.
         sink.with_app(|a| a.start(&args));
         diag::step(format_args!("app started with {args:?}"));
@@ -493,17 +570,23 @@ mod unix {
         sink.with_app(App::quit);
         windows.destroy();
         sink.shutdown_shell();
+        let restart = app.borrow_mut().take_restart();
+        let left = windows.left();
         // Worker threads are stopped (App::quit); drop the App before the
         // sink it posts to.
         drop(app);
         drop(sink);
         wp_ui::gfx::shutdown();
         diag::step("done");
+        if let Some(mut r) = restart {
+            (r.session.away, r.session.mini_pos) = (left.away, left.mini_pos);
+            r.run();
+        }
         code
     }
 
     mod screens {
-        use std::cell::RefCell;
+        use std::cell::{Cell, RefCell};
         use std::rc::{Rc, Weak};
 
         use winplayer::app::unix::{ColorScheme, Confirm, ConfirmKind, Sink, UiRequest};
@@ -511,8 +594,11 @@ mod unix {
         use winplayer::bridge::{Bridge, Dialog, Shell};
         use winplayer::shell::{self, diag};
         use winplayer::ui::model::ViewModel;
-        use winplayer::ui::{metrics, text, Message, MessageKind, Screens, StartOptions, TrayAct};
+        use winplayer::ui::{
+            metrics, text, Left, Message, MessageKind, Screens, StartOptions, TrayAct,
+        };
         use winplayer::uninstall::system::{system, System};
+        use winplayer::update::restart::Session;
         use wp_ui::window::{self, WinId};
 
         // The main window's placement: the keys of the Windows app.
@@ -529,6 +615,8 @@ mod unix {
             sink: Weak<Sink>,
             app: Weak<RefCell<App>>,
             screens: RefCell<Option<Screens>>,
+            /// How the windows were when the app quit.
+            left: Cell<Left>,
         }
 
         impl Ctx {
@@ -540,6 +628,12 @@ mod unix {
                 self.screens()
                     .and_then(|s| s.top_id())
                     .unwrap_or(WinId::from_raw(0))
+            }
+
+            fn note_windows(&self) {
+                if let Some(s) = self.screens() {
+                    self.left.set(s.left());
+                }
             }
 
             fn save_placement(&self) {
@@ -620,7 +714,7 @@ mod unix {
 
         /// The saved main window position (if its title bar lands on a
         /// monitor) and size.
-        fn start_options(a: &App) -> StartOptions {
+        fn start_options(a: &App, again: &Session) -> StartOptions {
             let st = a.settings();
             let pos = (st.has(KEY_X) && st.has(KEY_Y))
                 .then(|| (st.get_int(KEY_X, 0), st.get_int(KEY_Y, 0)))
@@ -630,7 +724,8 @@ mod unix {
                 pos,
                 width: Some(metrics::start_width(saved(KEY_W))),
                 height: metrics::start_height(saved(KEY_H)),
-                show: true,
+                show: again.away.is_none(),
+                mini_pos: again.mini_pos,
             }
         }
 
@@ -677,11 +772,16 @@ mod unix {
         }
 
         impl Windows {
-            pub fn create(sink: &Rc<Sink>, app: &Rc<RefCell<App>>) -> Option<Windows> {
+            pub fn create(
+                sink: &Rc<Sink>,
+                app: &Rc<RefCell<App>>,
+                again: &Session,
+            ) -> Option<Windows> {
                 let ctx = Rc::new(Ctx {
                     sink: Rc::downgrade(sink),
                     app: Rc::downgrade(app),
                     screens: RefCell::new(None),
+                    left: Cell::default(),
                 });
                 // Language (fixed for the session) and the theme.
                 let opts = {
@@ -689,7 +789,7 @@ mod unix {
                     text::set_chinese(a.is_chinese());
                     window::set_system_dark(a.settings().get_bool(KEY_DARK, false));
                     window::set_theme_mode(a.theme_mode());
-                    start_options(&a)
+                    start_options(&a, again)
                 };
                 let bridge = Bridge::new(
                     app,
@@ -722,6 +822,7 @@ mod unix {
                                 }
                             }
                             AppEvent::Quit => {
+                                c.note_windows();
                                 c.save_placement();
                                 if let Some(s) = c.screens.borrow_mut().take() {
                                     s.destroy();
@@ -769,6 +870,22 @@ mod unix {
 
             pub fn main_id(&self) -> WinId {
                 self.main
+            }
+
+            /// After an update: as the window was.
+            pub fn go_away(&self, sink: &Sink, how: Option<Background>) {
+                if let (Some(how), Some(s)) = (how, self.ctx.screens()) {
+                    s.to_background(how);
+                    if how == Background::Tray {
+                        sink.started_in_tray();
+                    }
+                }
+            }
+
+            /// How the windows were when the app quit, and where the strip
+            /// was.
+            pub fn left(&self) -> Left {
+                self.ctx.left.get()
             }
 
             pub fn destroy(&self) {

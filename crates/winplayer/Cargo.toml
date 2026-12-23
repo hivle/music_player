@@ -37,6 +37,9 @@ encoding_rs = { workspace = true }   # tests: legacy GBK playlists
 image = { workspace = true, features = ["jpeg", "png"] }
 libc = { workspace = true }          # localtime_r; the cover worker's priority
 
+[target.'cfg(target_os = "linux")'.dependencies]
+flate2 = { workspace = true }        # unpacks an update (`update/unpack.rs`)
+
 # macOS only (`shell/macos/`). MediaPlayer (media keys, Now Playing) and
 # UserNotifications are system frameworks with no other way in; the rest is
 # in the tree already, in these versions.

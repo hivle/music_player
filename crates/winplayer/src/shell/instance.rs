@@ -113,6 +113,19 @@ pub fn forward_to_existing_instance(args: &[String]) -> bool {
     false
 }
 
+/// Stops being the instance, for a process that goes on for a moment after
+/// everything is saved and its windows are gone (an update's restart). The
+/// next launch is the instance then.
+pub fn release() {
+    let h = MUTEX_HANDLE.swap(0, Ordering::SeqCst);
+    if h != 0 {
+        // SAFETY: our own handle, closed once.
+        unsafe {
+            let _ = CloseHandle(HANDLE(h as *mut _));
+        }
+    }
+}
+
 /// Whether another process has an instance window: one that runs beside
 /// this one because one of them hung when the other started.
 pub fn another() -> bool {

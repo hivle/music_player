@@ -17,6 +17,7 @@
 //! * When state changes for any other reason (engine events, scan results,
 //!   a decoded cover), call [`super::Screens::refresh`].
 
+pub use crate::update::{Failure as UpdateFailure, Step as UpdateStep};
 use std::rc::Rc;
 
 pub use wp_core::lrc::Lyrics;
@@ -456,6 +457,10 @@ pub struct UpdateInfo {
     pub notes: String,
     /// There is a download page to open ([`Command::OpenUpdate`]).
     pub has_link: bool,
+    /// The program can update itself ([`Command::InstallUpdate`]).
+    pub install: bool,
+    /// How far that is.
+    pub step: UpdateStep,
 }
 
 /// Rows of the list on screen (indices into [`ListData::rows`]).
@@ -619,6 +624,11 @@ pub enum Command {
     SetNotify(bool),
     /// Check for updates on / off.
     SetUpdateCheck(bool),
+    /// The update banner's Update link: download the new version, put it in
+    /// place and restart.
+    InstallUpdate,
+    /// The × while it downloads.
+    CancelUpdate,
     /// The update banner's Download link: open the download page in the
     /// browser.
     OpenUpdate,

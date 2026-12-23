@@ -23,9 +23,10 @@ Every edge sits on x=8 and x=330. That now includes the lyric line, which has a 
 - **Mini mode**: Silver's LCD panel with a 3px progress line, the same 7-segment elapsed time as the main LCD, and Silver's two caption glyphs.
 
 ## Update banner (only when a newer version is known)
-- A 24px info bar directly under the title bar, above the header: info icon · "Version 2.1.0 is available" (有新版本 2.1.0) · a link-style **Download** (下载) · × on the right gutter.
+- A 24px info bar directly under the title bar, above the header: info icon · "Version 2.1.0 is available" (有新版本 2.1.0) · a link-style **Update** (更新), or **Download** (下载) where the program cannot replace itself · × on the right gutter.
   It is the classic 2010 info bar: pale cream #fffce6→#f7ecba with a #c3b26a line above and below in light, a muted amber-brown #4b4429→#3b351e in dark, so it reads as a notice and not as part of the navy header. Tokens: `gradients.notice`, `colors.notice*`, `metrics.updateBanner`.
 - While it shows, the header, play bar, tabs and toolbar sit 24px lower and the list (or the Lyrics view) is 24px shorter. The window keeps its size and its 340×480 minimum; the bottom strip and its status text do not change.
+- Update turns the bar into its own progress: "Downloading… 60%" (正在下载… 60%) with only the ×, which cancels, then "Restarting…" (正在重启…) with nothing to click. If it does not work, one plain line says why ("The download did not finish") and Download is there instead. Each line has to fit beside Download at 340. For half a second after such a change the bar takes no click, so a double click does not hit what came after the first one.
 - Download opens the release's https page (it is absent when the version file names none). × hides that version for good and the layout goes back. The text's tooltip is the release's one-line note. The text ellipsizes first; the link and × keep their place on the right at any width.
 - It is not a Tab stop and a click on it leaves the list's keyboard focus alone. Mini mode has no banner. A build without an update address never shows it, and then nothing of it is laid out or drawn.
 

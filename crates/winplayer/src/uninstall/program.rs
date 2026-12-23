@@ -101,6 +101,16 @@ impl Facts {
         self.exe.clone()
     }
 
+    /// `install.sh` put `program` where it is: the folder of the menu entry
+    /// and the icons.
+    pub(crate) fn installed(&self, program: &Path) -> Option<&Path> {
+        let (home, share) = self.install.as_ref()?;
+        let bin = home.join(".local/bin/winplayer");
+        // (A link there is the user's own way of installing.)
+        let plain = std::fs::symlink_metadata(&bin).is_ok_and(|m| m.is_file());
+        (plain && super::real(&bin) == super::real(program)).then_some(share)
+    }
+
     /// The decision. `may_delete`: the user has the right to delete this
     /// path; `has_trash`: the trash takes it.
     pub fn decide(
@@ -121,14 +131,9 @@ impl Facts {
         if !may_delete(&target) {
             return Program::Keep(target, Keep::Permission);
         }
-        if let Some((home, share)) = &self.install {
-            let bin = home.join(".local/bin/winplayer");
-            // (A link there is the user's own way of installing.)
-            let plain = std::fs::symlink_metadata(&bin).is_ok_and(|m| m.is_file());
-            if plain && super::real(&bin) == super::real(&target) {
-                let files = installed_files(&bin, share);
-                return Program::Installed { bin, files };
-            }
+        if let Some(share) = self.installed(&target) {
+            let files = installed_files(&target, share);
+            return Program::Installed { bin: target, files };
         }
         if has_trash(&target) {
             Program::Trash(target)
@@ -140,7 +145,7 @@ impl Facts {
 
 /// Built by cargo: in a folder called `target`, or in one that cargo marked
 /// as its own.
-fn is_development(path: &Path) -> bool {
+pub(crate) fn is_development(path: &Path) -> bool {
     path.ancestors().skip(1).any(|d| {
         d.file_name().is_some_and(|n| n == "target") || d.join(".rustc_info.json").exists()
     })

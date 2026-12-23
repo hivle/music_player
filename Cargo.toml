@@ -21,6 +21,7 @@ rtrb = "0.4"                 # real-time-safe SPSC ring buffer
 cpal = "0.18"                # audio output off Windows (ALSA, CoreAudio)
 windows = "0.101"            # Win32 / WinRT bindings (features chosen per crate)
 image = { version = "0.25", default-features = false }   # cover decoding off Windows (features chosen in winplayer)
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }   # Linux: unpacks an update (in the tree already, through lofty and image)
 libc = "0.2"                 # off Windows: local time (localtime_r), worker priority
 fontdb = "0.24"              # off Windows: system font lookup (wp-ui)
 harfrust = "0.16"            # off Windows: text shaping (wp-ui)

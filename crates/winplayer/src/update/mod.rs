@@ -1,4 +1,4 @@
-//! The update reminder: is a newer WinPlayer out?
+//! Updates: is a newer WinPlayer out, and, on a click, putting it in place.
 //!
 //! The address of a small text file is given at **build time** in the
 //! `WP_UPDATE_URL` environment variable (an `https://` URL). A build without
@@ -13,14 +13,35 @@
 //! version=2.1.0
 //! url=https://example.org/winplayer        (optional: the download page)
 //! notes=Faster start-up                    (optional: one line)
+//! windows.url=https://example.org/WinPlayer.exe    (optional, as the next
+//! windows.sha256=64 hexadecimal digits              two: a package)
+//! windows.size=4500000
 //! ```
 //!
-//! Everything here is portable and pure except [`winhttp`] (Windows): the
+//! with the same three lines for `linux` (the `.tar.gz`) and `appimage`.
+//! Unknown keys are ignored, so older versions read it too.
+//!
+//! [`package`] decides whether this copy of the program can be replaced and
+//! by what, `install` does it on a worker thread, and `restart` hands over to
+//! the new version and takes back what does not start. See
+//! `docs/ARCHITECTURE.md`, "Updating in one click".
+//!
+//! What is in this file is portable and pure except [`winhttp`] (Windows): the
 //! controller ([`crate::app::App`]) decides when to ask (at each start,
 //! then once per [`CHECK_INTERVAL`] seconds, on a worker thread, through a [`Fetcher`])
-//! and what to show. Any error means "no update": nothing is reported.
+//! and what to show. Any error of the check means "no update": nothing is
+//! reported.
 
 use std::cmp::Ordering;
+
+pub mod install;
+pub mod package;
+pub mod restart;
+pub mod sha256;
+#[cfg(target_os = "linux")]
+mod unpack;
+
+pub use package::{Kind, Package, Place};
 
 /// The address compiled in (`WP_UPDATE_URL` at build time), unchecked.
 const BUILD_URL: Option<&str> = option_env!("WP_UPDATE_URL");
@@ -133,6 +154,19 @@ pub struct Manifest {
     pub url: Option<String>,
     /// One line about the release.
     pub notes: Option<String>,
+    /// The packages it describes completely.
+    packages: Vec<(Kind, Package)>,
+}
+
+impl Manifest {
+    /// The package of this kind, if it is on the host the file itself is
+    /// asked from (`site`).
+    pub fn package(&self, kind: Kind, site: &str) -> Option<&Package> {
+        self.packages
+            .iter()
+            .find(|(k, p)| *k == kind && package::same_host(&p.url, site))
+            .map(|(_, p)| p)
+    }
 }
 
 /// Reads the version file. `None` when it is too large, not UTF-8 or has
@@ -145,6 +179,7 @@ pub fn parse_manifest(bytes: &[u8]) -> Option<Manifest> {
     let text = std::str::from_utf8(bytes).ok()?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let (mut version, mut url, mut notes) = (None, None, None);
+    let mut packages = Kind::ALL.map(|k| (k, package::Lines::default()));
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -169,13 +204,24 @@ pub fn parse_manifest(bytes: &[u8]) -> Option<Manifest> {
                     .collect();
                 notes = Some(n).filter(|n| !n.is_empty());
             }
-            _ => {}
+            key => {
+                if let Some((kind, key)) = key.split_once('.') {
+                    let of = packages.iter_mut().find(|(k, _)| k.name() == kind);
+                    if let Some((_, lines)) = of {
+                        lines.add(key, value);
+                    }
+                }
+            }
         }
     }
     Some(Manifest {
         version: version?,
         url: url.map(str::to_owned),
         notes,
+        packages: packages
+            .into_iter()
+            .filter_map(|(k, lines)| Some((k, lines.package()?)))
+            .collect(),
     })
 }
 
@@ -201,6 +247,46 @@ pub fn seconds_until_due(last: Option<i64>, now: i64) -> i64 {
 pub trait Fetcher: Send + Sync {
     /// The body of `url` (an `https://` URL), at most [`MAX_BYTES`] long.
     fn fetch(&self, url: &str) -> Option<Vec<u8>>;
+
+    /// Gives the body of `url` to `take` piece by piece, for a package. Only
+    /// `https`, also after a redirect. False if it did not come to its end,
+    /// or `take` answered false (which ends it).
+    fn download(&self, url: &str, take: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        let _ = (url, take);
+        false
+    }
+}
+
+/// Why an update did not happen. Whatever it was, the version that runs is
+/// still there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// No connection, or it was lost.
+    Connection,
+    /// The version file has no package for this program (any more).
+    NotReady,
+    /// Another size, hash or format than announced.
+    Damaged,
+    /// The disk is full.
+    DiskFull,
+    /// The files could not be written or exchanged.
+    NoAccess,
+    /// The new version does not run here.
+    WontStart,
+}
+
+/// How far an update is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Step {
+    /// Not begun.
+    #[default]
+    Offer,
+    /// Being downloaded and checked: so many percent.
+    Downloading(u8),
+    /// It is in place; the program restarts.
+    Restarting,
+    /// It did not work.
+    Failed(Failure),
 }
 
 /// The download through WinHTTP (ships with Windows; no extra dependency).
@@ -223,6 +309,9 @@ pub mod winhttp {
 
     /// Every step (resolve, connect, send, receive) gives up after this.
     const TIMEOUT_MS: i32 = 5000;
+    /// The same for a package, which nobody waits for in vain: it can be
+    /// cancelled.
+    const DOWNLOAD_TIMEOUT_MS: i32 = 20_000;
 
     /// Closes a WinHTTP handle when dropped.
     struct Handle(*mut c_void);
@@ -259,6 +348,33 @@ pub mod winhttp {
 
     impl Fetcher for WinHttpFetcher {
         fn fetch(&self, url: &str) -> Option<Vec<u8>> {
+            let mut body = Vec::new();
+            // One byte more than allowed is read, to notice a file that is
+            // too large without reading it all.
+            self.get(url, TIMEOUT_MS, &mut [0; MAX_BYTES + 1], &mut |piece| {
+                body.extend_from_slice(piece);
+                body.len() <= MAX_BYTES
+            })?;
+            Some(body)
+        }
+
+        fn download(&self, url: &str, take: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+            let mut buffer = vec![0; 64 << 10];
+            self.get(url, DOWNLOAD_TIMEOUT_MS, &mut buffer, take)
+                .is_some()
+        }
+    }
+
+    impl WinHttpFetcher {
+        /// The body, given to `take` as it comes. `None` if it did not come
+        /// to its end.
+        fn get(
+            &self,
+            url: &str,
+            timeout: i32,
+            buffer: &mut [u8],
+            take: &mut dyn FnMut(&[u8]) -> bool,
+        ) -> Option<()> {
             let (host, port, path) = split_https_url(url)?;
             let agent = HSTRING::from(self.user_agent.as_str());
             let host = HSTRING::from(host);
@@ -283,8 +399,7 @@ pub mod winhttp {
                         0,
                     ))
                 })?;
-                WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS)
-                    .ok()?;
+                WinHttpSetTimeouts(session.0, timeout, timeout, timeout, timeout).ok()?;
                 let connect = Handle::new(WinHttpConnect(session.0, &host, port, 0))?;
                 let request = Handle::new(WinHttpOpenRequest(
                     connect.0,
@@ -325,29 +440,22 @@ pub mod winhttp {
                 if status != 200 {
                     return None;
                 }
-                // One byte more than allowed, to notice a file that is too
-                // large without reading it all.
-                let mut body = vec![0u8; MAX_BYTES + 1];
-                let mut total = 0usize;
-                while total < body.len() {
+                loop {
                     let mut got = 0u32;
                     WinHttpReadData(
                         request.0,
-                        body[total..].as_mut_ptr().cast(),
-                        (body.len() - total) as u32,
+                        buffer.as_mut_ptr().cast(),
+                        buffer.len() as u32,
                         &mut got,
                     )
                     .ok()?;
                     if got == 0 {
-                        break;
+                        return Some(());
                     }
-                    total += got as usize;
+                    if !take(&buffer[..got as usize]) {
+                        return None;
+                    }
                 }
-                if total > MAX_BYTES {
-                    return None;
-                }
-                body.truncate(total);
-                Some(body)
             }
         }
     }
@@ -438,6 +546,34 @@ mod tests {
         let m = parse_manifest(long.as_bytes()).unwrap();
         let n = m.notes.unwrap();
         assert!(n.starts_with("abx") && n.chars().count() == 200, "{n}");
+    }
+
+    #[test]
+    fn packages_in_the_version_file() {
+        let site = "https://example.org/version.txt";
+        let hash = "0123456789abcdef".repeat(4);
+        let text = format!(
+            "version=2.2.0\nurl=https://example.org/get\n\
+             windows.url=https://example.org/dl/WinPlayer.exe\n\
+             windows.sha256={hash}\nwindows.size=4500000\n\
+             linux.file=WinPlayer-linux-x86_64.tar.gz\n\
+             linux.sha256={hash}\nlinux.size=5000000\n\
+             appimage.url=https://elsewhere.example.net/WinPlayer.AppImage\n\
+             appimage.sha256={hash}\nappimage.size=1\n\
+             macos.url=https://example.org/x\nwindows.new.key=1\n"
+        );
+        let m = parse_manifest(text.as_bytes()).unwrap();
+        assert_eq!(m.version, "2.2.0");
+        assert_eq!(m.url.as_deref(), Some("https://example.org/get"));
+        let p = m.package(Kind::Windows, site).unwrap();
+        assert_eq!(p.url, "https://example.org/dl/WinPlayer.exe");
+        assert_eq!((p.size, p.sha256[1]), (4_500_000, 0x23));
+        // Not (yet) given an address; on another host.
+        assert_eq!(m.package(Kind::Linux, site), None);
+        assert_eq!(m.package(Kind::AppImage, site), None);
+        // A file without packages is as good as ever.
+        let m = parse_manifest(b"version=2.2\n").unwrap();
+        assert_eq!(m.package(Kind::Windows, site), None);
     }
 
     #[test]
