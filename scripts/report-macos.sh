@@ -379,6 +379,7 @@ bar_press() {
     said="$(limit 20 osascript -e "tell application \"System Events\" to tell (first process whose unix id is $PID) to perform action \"AXPress\" of (first menu bar item of menu bar 2 whose description is \"$1\")" 2>&1)"
     sleep 1
     n="$(($(grep -c "from the desktop: Command($2)" "$LOG") - n))"
+    case "$(in_front)" in *WinPlayer*) wrong "$1 brought the app to the front" ;; esac
     if [ $n -eq 1 ]; then good "pressed by accessibility: $1"
     else
         wrong "pressed by accessibility, $1 should be $2 once, was $n times: $said"
@@ -386,25 +387,6 @@ bar_press() {
     fi
 }
 in_front() { limit 10 lsappinfo info -only name "$(lsappinfo front)" 2>/dev/null; }
-# bar_click N COMMAND: clicks our item N with another app in front.
-bar_click() {
-    local at n
-    at="$(bar_items | sed -n "$1p")"
-    [ -n "$at" ] || { wrong "there is no item $1 to click ($2)"; return; }
-    limit 10 open -a Finder; sleep 1
-    n="$(grep -c "from the desktop: Command($2)" "$LOG")"
-    # shellcheck disable=SC2086 # (four numbers)
-    set -- "$2" "$n" $at
-    limit 10 "$TOOL" click $(($3 + $5 / 2)) $(($4 + $6 / 2))
-    sleep 1
-    n="$(($(grep -c "from the desktop: Command($1)" "$LOG") - $2))"
-    if [ $n -eq 1 ]; then good "a click in the menu bar: $1"
-    else wrong "a click in the menu bar should be $1 once, was $n times"; fi
-    case "$(in_front)" in
-        *WinPlayer*) wrong "the click on $1 brought the app to the front" ;;
-        *) good "the click on $1 left the other app in front" ;;
-    esac
-}
 key() { limit 10 "$TOOL" key "$1"; sleep 0.2; }
 # Settings > Options > "Play buttons in the menu bar", by keys. How far down
 # it is, the source knows.
@@ -430,26 +412,12 @@ do_menubar() {
     run on "$BIN" "$FIRST"
     wait_window on || { ended on "nothing"; return; }
     bar playing 4
-    bar_click 3 PlayPause; bar paused 4
-    bar_click 3 PlayPause; bar_click 4 Next; bar next 4
-    bar_click 2 Prev
-    bar_press Pause PlayPause; bar pressed 4; bar_press Play PlayPause; bar_press Next Next
-    # Does the tool's click reach the menu bar at all? Of the item right of
-    # ours, which is the system's.
-    local own
-    own="$(bar_items | tail -n 1 | awk '{ print $1 + $3 + 16 }')"
-    limit 10 "$TOOL" click "${own:-800}" 12
-    sleep 2; limit 15 screencapture -x -C "$OUT/system-item-screen.png"; key 53
-    # The note still opens the menu.
-    local at
-    at="$(bar_items | head -n 1)"
-    if [ -n "$at" ]; then
-        # shellcheck disable=SC2086
-        set -- $at
-        limit 10 "$TOOL" click $(($1 + $3 / 2)) $(($2 + $4 / 2))
-        sleep 1; limit 15 screencapture -x "$OUT/menu-screen.png"
-        key 53
-    fi
+    # (A click by the tool reaches no item of the menu bar on the CI's Mac,
+    # not the system's own either: pressed as VoiceOver does.)
+    limit 10 open -a Finder; sleep 1
+    bar_press Pause PlayPause; bar paused 4
+    bar_press Play PlayPause; bar_press Next Next; bar next 4
+    bar_press Previous Prev
     if limit 20 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' >/dev/null 2>&1; then
         sleep 2; bar dark 4
         limit 20 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to false' >/dev/null 2>&1
@@ -466,6 +434,18 @@ do_menubar() {
     run long "$BIN" "$long"
     wait_window long && bar long 4
     kill -TERM "$PID" 2>/dev/null; ended long SIGTERM
+
+    # Only in the menu bar: no Dock icon, and the window is there.
+    fresh theme=light window.tray_only=1
+    run tray-only "$BIN" "$FIRST"
+    if wait_window tray-only; then
+        bar tray-only 4; look tray-only
+        case "$(limit 10 lsappinfo info -only ApplicationType "$PID" 2>&1)" in
+            *UIElement*) good "no Dock icon with \"Show only in the menu bar\"" ;;
+            *) wrong "the Dock icon is there: $(limit 10 lsappinfo info -only ApplicationType "$PID" 2>&1)" ;;
+        esac
+    fi
+    kill -TERM "$PID" 2>/dev/null; ended tray-only SIGTERM
 
     fresh theme=light desktop.menu_bar_buttons=0 desktop.menu_bar_title=0
     run off "$BIN" "$FIRST"
