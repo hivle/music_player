@@ -201,7 +201,8 @@ place and the keyboard.
   not last: Explorer adds the button again when the window is shown, and after
   a restart. It is called in addition (and `AddTab` for the way back), because
   Explorer does not notice a change of owner by itself. Each window has an
-  owner of its own, since Alt+Tab shows one window per root owner. The owner
+  owner of its own (`GWLP_HWNDPARENT`: "sets a new owner for a top-level
+  window"), since Alt+Tab shows one window per root owner. The owner
   ignores `WM_CLOSE`: destroyed, it would take our window along.
 - **X11**: `_NET_WM_STATE_SKIP_TASKBAR`, in the property before the window is
   mapped, by message while it is. Not `SKIP_PAGER`: a pager shows where
@@ -215,7 +216,9 @@ place and the keyboard.
   or "Show desktop" (`PlaceEvent::Minimize`, `Minimized`): a minimised window
   without a button would leave its title at the bottom of the screen. Whether
   there is a tray is asked again at that moment. A window hidden this way
-  counts as closed to the tray, so it comes back if the tray goes.
+  counts as closed to the tray, so it comes back if the tray goes. While a
+  file dialog of Windows is open, a window can only be minimised, and the
+  dialog with it: it hides afterwards, if it is still minimised then.
 - **Closing** is not touched: it asks the first time, then keeps playing or
   exits, as chosen.
 - **At the start** Windows and macOS know whether there will be an icon before

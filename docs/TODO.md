@@ -121,8 +121,11 @@ that came and went, and under Wine 9. Still to check:
   after a theme change, on a second monitor's taskbar and after Explorer was
   restarted; that the window stays in Alt+Tab and Task View (Windows
   may list it only once it was activated: right after switching the option on,
-  and for a strip that came because the user clicked away); what "Show desktop" (Win+D) and Win+M do with it, and whether the
-  second press brings it back or leaves it in the tray;
+  and for a strip that came because the user clicked away); what "Show
+  desktop" (Win+D) and Win+M do with it, and whether the second press brings
+  it back or leaves it in the tray. If the button does not go at once: for a
+  change of style Microsoft's documentation has the window hidden and shown
+  again, which would blink; `ITaskbarList` stands in for that here;
 - a Mac: only the type check has seen it. The Dock icon going and coming
   while the app runs, whether the window keeps the keyboard then, the
   shortcuts without the menus, and full-screen Spaces;
