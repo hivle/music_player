@@ -399,7 +399,8 @@ switch_buttons() {
     sleep 1; press 60 11
     sleep 0.5
     press 224 11; sleep 1
-    key 126; key 126; key 124; sleep 0.5 # Up: Exit, Options; Right
+    for _ in 1 2 3 4 5; do key 125; done # Down: three themes, Music folders, Options
+    key 124; sleep 0.5 # Right
     while [ "$n" -gt 0 ]; do key 125; n=$((n - 1)); done
     key 36; sleep 0.5 # Return
     limit 15 screencapture -x "$OUT/options-$1-screen.png"
