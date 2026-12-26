@@ -1140,12 +1140,76 @@ fn scan_digits<'a>(it: &mut std::str::Chars<'a>) -> (std::str::Chars<'a>, usize)
     }
 }
 
+/// Appends bytes whose plain comparison orders like [`natural_compare`].
+///
+/// A run of digits becomes `'0'`, its count of significant digits (one byte),
+/// then those digits: `'0'` keeps the run's order relative to non-digits,
+/// equally long numbers compare digit by digit, and leading zeros vanish
+/// (`"01"` == `"1"`). A Chinese character becomes its syllable, `1` (so that
+/// 西安 "xi an" is before 先 "xian"), then its rank, which knows the tone.
+pub fn push_natural_key(out: &mut Vec<u8>, s: &str) {
+    if s.is_ascii() {
+        push_folded_key(out, s); // (lower-cased there)
+    } else {
+        push_folded_key(out, &fold_case(s));
+    }
+}
+
+fn push_folded_key(out: &mut Vec<u8>, folded: &str) {
+    let b = folded.as_bytes();
+    out.reserve(b.len() + 4);
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'0'..=b'9' => {
+                let mut j = i;
+                while j < b.len() && b[j] == b'0' {
+                    j += 1;
+                }
+                let mut k = j;
+                while k < b.len() && b[k].is_ascii_digit() {
+                    k += 1;
+                }
+                out.push(b'0');
+                out.push(u8::try_from(k - j).unwrap_or(u8::MAX));
+                out.extend_from_slice(&b[j..k]);
+                i = k;
+            }
+            // Three bytes: U+4000 to U+9FFF.
+            0xE4..=0xE9 => {
+                let c = folded[i..].chars().next();
+                match c.and_then(crate::pinyin::reading) {
+                    Some((syllable, rank)) => {
+                        out.extend_from_slice(syllable.as_bytes());
+                        out.push(1);
+                        out.extend_from_slice(&rank.to_be_bytes());
+                    }
+                    None => out.extend_from_slice(&b[i..i + 3]),
+                }
+                i += 3;
+            }
+            c => {
+                out.push(c.to_ascii_lowercase());
+                i += 1;
+            }
+        }
+    }
+}
+
+/// The key of [`push_natural_key`].
+pub fn natural_key(s: &str) -> Vec<u8> {
+    let mut k = Vec::new();
+    push_natural_key(&mut k, s);
+    k
+}
+
 /// Case-insensitive, digit-aware comparison: `"Track 2" < "Track 10"`.
 ///
 /// Characters are compared after the per-character folding of [`fold_case`]
 /// (so fullwidth digits count as digits), runs of digits compare as numbers of
-/// any length with leading zeros ignored (`"01" == "1"`), and everything else
-/// compares by code point. `Equal` therefore means "same when folded", not
+/// any length with leading zeros ignored (`"01" == "1"`), Chinese characters
+/// compare as their pinyin (林 is between "Lily" and "Lion"), and everything
+/// else compares by code point. `Equal` therefore means "same when folded", not
 /// "identical": add a byte-order tie-break where a total order is needed.
 pub fn natural_compare(a: &str, b: &str) -> Ordering {
     let (mut ia, mut ib) = (a.chars(), b.chars());
@@ -1171,6 +1235,11 @@ pub fn natural_compare(a: &str, b: &str) -> Ordering {
             }
         }
         if ca != cb {
+            let han = |c| ('\u{4E00}'..='\u{9FFF}').contains(&c);
+            if han(ca) || han(cb) {
+                // (Both are at the same place of the text: the rest decides.)
+                return natural_key(ia.as_str()).cmp(&natural_key(ib.as_str()));
+            }
             return ca.cmp(&cb);
         }
         ia = ja;

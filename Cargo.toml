@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/wp-core", "crates/wp-audio", "crates/wp-ui", "crates/winplayer"]
 
 [workspace.package]
-version = "2.1.5"
+version = "2.1.6"
 edition = "2021"
 publish = false
 

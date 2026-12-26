@@ -2445,7 +2445,7 @@ fn music_folders_added_removed_and_vanished() {
     let all = h.app.library().tracks().to_vec();
     let id = h.app.new_playlist_with("Everything", &all);
     let rows = h.app.song_rows();
-    h.app.play_library_tracks(&rows, 3);
+    h.app.play_library_tracks(&rows, 0); // ("deng")
     assert_eq!(track_title(h.app.now_playing().unwrap()), "灯塔");
     assert!(!h.app.remove_music_folder(2));
     // Removing a folder takes its songs out of the library, not out of

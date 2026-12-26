@@ -450,39 +450,6 @@ fn dedupe_key(t: &TrackInfo) -> String {
     k
 }
 
-/// Appends bytes whose plain comparison orders exactly like
-/// [`text::natural_compare`] on folded input (ASCII letters are lower-cased
-/// here, so plain ASCII needs no [`text::fold_case`]): every run of digits
-/// becomes `'0'`, its count of significant digits (one byte), then those
-/// digits. `'0'` keeps the run's order relative to non-digits; equal-length
-/// numbers then compare digit by digit, and leading zeros vanish
-/// (`"01"` == `"1"`).
-fn append_natural_key(out: &mut Vec<u8>, folded: &[u8]) {
-    out.reserve(folded.len() + 4);
-    let n = folded.len();
-    let mut i = 0;
-    while i < n {
-        let c = folded[i];
-        if !c.is_ascii_digit() {
-            out.push(c.to_ascii_lowercase());
-            i += 1;
-            continue;
-        }
-        let mut j = i;
-        while j < n && folded[j] == b'0' {
-            j += 1;
-        }
-        let mut k = j;
-        while k < n && folded[k].is_ascii_digit() {
-            k += 1;
-        }
-        out.push(b'0');
-        out.push((k - j).min(255) as u8);
-        out.extend_from_slice(&folded[j..k]);
-        i = k;
-    }
-}
-
 /// Natural sort keys for every row, in one buffer.
 struct SortKeys {
     buf: Vec<u8>,
@@ -497,11 +464,7 @@ impl SortKeys {
         };
         for t in items {
             let s = field(t);
-            if s.is_ascii() {
-                append_natural_key(&mut keys.buf, s.as_bytes());
-            } else {
-                append_natural_key(&mut keys.buf, text::fold_case(s).as_bytes());
-            }
+            text::push_natural_key(&mut keys.buf, s);
             keys.ends.push(keys.buf.len());
         }
         keys

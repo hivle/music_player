@@ -1237,9 +1237,9 @@ fn natural_key_ascii_matches_folded() {
     // The ASCII fast path (no fold_case) must give the same key bytes.
     for s in ["Track 10", "ABC007xyz", "a-B_c.D", "9999999999", "Z0"] {
         let mut fast = Vec::new();
-        append_natural_key(&mut fast, s.as_bytes());
+        text::push_natural_key(&mut fast, s);
         let mut slow = Vec::new();
-        append_natural_key(&mut slow, text::fold_case(s).as_bytes());
+        text::push_natural_key(&mut slow, &text::fold_case(s));
         assert_eq!(fast, slow, "{s}");
     }
 }

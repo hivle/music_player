@@ -84,6 +84,8 @@ pub struct Facts<'a> {
     pub rect: Option<PxRect>,
     /// The whole rectangle of the monitor it is on (with the taskbar).
     pub monitor: Option<PxRect>,
+    /// What the taskbar leaves of that monitor.
+    pub work: Option<PxRect>,
     /// Its window style (`GWL_STYLE`).
     pub style: Option<u32>,
     /// `SHQueryUserNotificationState`, if it was asked.
@@ -103,13 +105,17 @@ pub enum Cover {
     Exclusive,
 }
 
+/// A full-screen window may be this much short of the monitor (px): some
+/// games are, to stay out of the system's own full-screen mode.
+const SHORT: i32 = 2;
+
 fn covers(rect: PxRect, monitor: PxRect) -> bool {
     monitor.width() > 0
         && monitor.height() > 0
-        && rect.left <= monitor.left
-        && rect.top <= monitor.top
-        && rect.right >= monitor.right
-        && rect.bottom >= monitor.bottom
+        && rect.left <= monitor.left + SHORT
+        && rect.top <= monitor.top + SHORT
+        && rect.right >= monitor.right - SHORT
+        && rect.bottom >= monitor.bottom - SHORT
 }
 
 /// Whether the foreground window covers the screen, and how.
@@ -136,10 +142,13 @@ pub fn classify(f: &Facts) -> Cover {
     }
     // A maximised window hangs over the monitor's edges by its frame, and
     // with the taskbar set to hide it covers the monitor: still an ordinary
-    // window. Full-screen windows drop the caption and the frame.
-    let maximised = f.style.is_some_and(|s| {
-        s & WS_MAXIMIZE != 0 && (s & WS_CAPTION == WS_CAPTION || s & WS_THICKFRAME != 0)
-    });
+    // window. Full-screen windows drop the caption and the frame. (One that
+    // covers a taskbar that is there is full screen whatever its style says.)
+    let no_bar = f.work.is_none_or(|w| w == monitor);
+    let maximised = no_bar
+        && f.style.is_some_and(|s| {
+            s & WS_MAXIMIZE != 0 && (s & WS_CAPTION == WS_CAPTION || s & WS_THICKFRAME != 0)
+        });
     if maximised {
         Cover::None
     } else {
@@ -456,18 +465,19 @@ mod win {
         IsWindowVisible, KillTimer, RegisterClassExW, SetTimer, SetWindowPos, SetWindowsHookExW,
         UnhookWindowsHookEx, WindowFromPoint, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND,
         GA_ROOT, GUITHREADINFO, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE,
-        GUI_SYSTEMMENUMODE, GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT, HC_ACTION, HHOOK, HWND_MESSAGE,
-        OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WH_MOUSE_LL, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE,
-        WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOPMOST,
+        GUI_SYSTEMMENUMODE, GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT, HC_ACTION, HHOOK, HWND_BOTTOM,
+        HWND_MESSAGE, OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WH_MOUSE_LL,
+        WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_LBUTTONUP, WM_MBUTTONUP,
+        WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOPMOST,
     };
 
     use super::*;
 
-    /// A window that starts to cover its screen is looked at once more this
-    /// much later: Direct3D reports exclusive mode only after the window
-    /// has its new size. One shot, not a poll.
-    const SETTLE_MS: u32 = 700;
+    /// A window that came to the front or starts to cover its screen is
+    /// looked at again after these times, and then no more: Direct3D reports
+    /// exclusive mode only after the window has its new size, and a game that
+    /// fills the screen once it has loaded may keep its events to itself.
+    const SETTLE_MS: [u32; 6] = [700, 1300, 3000, 5000, 10_000, 20_000];
     const SETTLE_TIMER: usize = 1;
 
     /// The mouse hook that waits for a button to be released (0 = none).
@@ -491,6 +501,10 @@ mod win {
         seen: Cell<isize>,
         covering: Cell<isize>,
         timer_window: Cell<HWND>,
+        /// The next of [`SETTLE_MS`].
+        looks: Cell<usize>,
+        /// The look that is due is one of those.
+        timed: Cell<bool>,
     }
 
     thread_local! {
@@ -531,6 +545,8 @@ mod win {
                 seen: Cell::new(0),
                 covering: Cell::new(0),
                 timer_window: Cell::new(HWND::default()),
+                looks: Cell::new(SETTLE_MS.len()),
+                timed: Cell::new(false),
             });
             CURRENT.with(|c| *c.borrow_mut() = Some(Rc::clone(&inner)));
             Watch { inner }
@@ -625,6 +641,7 @@ mod win {
             self.settle(false);
             self.seen.set(0);
             self.covering.set(0);
+            self.timed.set(false);
             self.held.set(false);
             self.released.set(false);
             self.clicks.set(false);
@@ -707,25 +724,30 @@ mod win {
 
         /// How another application's foreground window covers its screen.
         fn measure(&self, h: HWND, class: Option<&str>) -> Cover {
+            let (monitor, work) = monitor_of(h).unzip();
             let mut f = Facts {
                 class,
                 rect: rect_of(h),
-                monitor: monitor_of(h),
+                monitor,
+                work,
                 style: style_of(h),
                 ..Facts::default()
             };
             let first = self.seen.replace(h.0 as isize) != h.0 as isize;
+            let timed = self.timed.replace(false);
             let new = self.covering.get() != h.0 as isize;
             let shape = classify(&f);
             // Asking the shell is a call into another process: not for each
             // step of a window being dragged about.
-            if first || shape != Cover::None || f.rect.is_none() {
+            if first || timed || shape != Cover::None || f.rect.is_none() {
                 f.quns = notification_state();
             }
             let cover = classify(&f);
             if cover == Cover::None {
                 self.covering.set(0);
-                self.settle(false);
+                if first {
+                    self.settle(true);
+                }
             } else {
                 self.covering.set(h.0 as isize);
                 if cover == Cover::Exclusive {
@@ -767,8 +789,15 @@ mod win {
             self.place_hook.set((h, tid));
         }
 
-        /// Starts or stops the one-shot second look.
+        /// Starts the looks of [`SETTLE_MS`] from the first, or stops them.
         fn settle(&self, on: bool) {
+            self.settle_at(if on { 0 } else { SETTLE_MS.len() });
+        }
+
+        /// The next look is this one, if there is one.
+        fn settle_at(&self, n: usize) {
+            self.looks.set(n);
+            let on = n < SETTLE_MS.len();
             let mut w = self.timer_window.get();
             if on && w.is_invalid() {
                 w = timer_window().unwrap_or_default();
@@ -780,7 +809,7 @@ mod win {
             // SAFETY: a timer on our own window.
             unsafe {
                 if on {
-                    SetTimer(Some(w), SETTLE_TIMER, SETTLE_MS, None);
+                    SetTimer(Some(w), SETTLE_TIMER, SETTLE_MS[n], None);
                 } else {
                     let _ = KillTimer(Some(w), SETTLE_TIMER);
                 }
@@ -821,11 +850,9 @@ mod win {
 
     extern "system" fn timer_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         if msg == WM_TIMER && wp.0 == SETTLE_TIMER {
-            // SAFETY: our own timer.
-            unsafe {
-                let _ = KillTimer(Some(h), SETTLE_TIMER);
-            }
             if let Some(s) = current() {
+                s.settle_at(s.looks.get().saturating_add(1));
+                s.timed.set(true);
                 s.look_soon();
             }
             return LRESULT(0);
@@ -942,7 +969,8 @@ mod win {
         (s != 0).then_some(s)
     }
 
-    fn monitor_of(h: HWND) -> Option<PxRect> {
+    /// The monitor the window is on, and its work area.
+    fn monitor_of(h: HWND) -> Option<(PxRect, PxRect)> {
         let mut mi = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -951,7 +979,7 @@ mod win {
         unsafe {
             GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi)
                 .as_bool()
-                .then(|| mi.rcMonitor.into())
+                .then(|| (mi.rcMonitor.into(), mi.rcWork.into()))
         }
     }
 
@@ -1026,17 +1054,17 @@ mod win {
         if is_topmost(above) || !is_above(w, above) {
             return;
         }
-        // SAFETY: restacks our own window.
-        unsafe {
-            let _ = SetWindowPos(
-                w.hwnd(),
-                Some(above.hwnd()),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
+        let put = |after: HWND| {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            // SAFETY: restacks our own window.
+            unsafe {
+                let _ = SetWindowPos(w.hwnd(), Some(after), 0, 0, 0, 0, flags);
+            }
+        };
+        put(above.hwnd());
+        // (Refused, or the other window would not have it: under all.)
+        if is_above(w, above) {
+            put(HWND_BOTTOM);
         }
     }
 
@@ -1047,7 +1075,11 @@ mod win {
             MonitorFromWindow(w.hwnd(), MONITOR_DEFAULTTONEAREST)
                 == MonitorFromWindow(full_screen.hwnd(), MONITOR_DEFAULTTONEAREST)
         };
-        shares_monitor(same, monitor_of(w.hwnd()), rect_of(full_screen.hwnd()))
+        shares_monitor(
+            same,
+            monitor_of(w.hwnd()).map(|m| m.0),
+            rect_of(full_screen.hwnd()),
+        )
     }
 
     /// Whether the window takes input (no modal dialog is open over it).

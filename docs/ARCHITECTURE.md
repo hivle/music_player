@@ -44,6 +44,10 @@ being written: `cargo test -p wp-core --no-default-features --features lrc`.
 
 All C++ paths are relative to the removed `winplayer/` folder.
 
+Sorting (`wp_core::text::natural_key`, `natural_compare`) knows numbers and
+pinyin: `wp_core::pinyin` has a reading for each Chinese character (42 KB in
+`pinyin.bin`), one per character, whatever word it is in.
+
 New with the Rust app (no C++ counterpart), all in `crates/winplayer`:
 
 | Rust module | what it does | tests |

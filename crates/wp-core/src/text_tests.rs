@@ -735,8 +735,29 @@ fn natural_compare_basics() {
     assert_eq!(natural_compare("第１０首", "第9首"), Greater); // fullwidth digits
     assert_eq!(natural_compare("Ärger", "ärger"), Equal);
     assert_eq!(natural_compare("é", "f"), Greater); // beyond ASCII: by code point
-    assert_eq!(natural_compare("周", "王"), Less); // U+5468 < U+738B
+    assert_eq!(natural_compare("周", "王"), Greater); // zhou, wang
     assert_eq!(natural_compare("a.mp3", "a1.mp3"), Less);
+}
+
+#[test]
+fn chinese_sorts_by_pinyin() {
+    use std::cmp::Ordering::{Greater, Less};
+    let sorted = [
+        "Abc", "爱", "安静", "长城", "陈", "Hello", "李", "李白", "Lily", "林", "Lion", "绿",
+        "女孩", "晴天", "王", "西安", "先生", "夜曲", "Yes", "重庆2", "重庆10", "周", "Zz",
+    ];
+    // (重 alone is read "zhong", also in 重庆.)
+    for (i, a) in sorted.iter().enumerate() {
+        for (j, b) in sorted.iter().enumerate() {
+            assert_eq!(natural_compare(a, b), i.cmp(&j), "{a} {b}");
+            assert_eq!(natural_key(a).cmp(&natural_key(b)), i.cmp(&j), "{a} {b}");
+        }
+    }
+    // Traditional characters are read alike; tones count within a syllable.
+    assert_eq!(natural_compare("愛", "安"), Less);
+    assert_eq!(natural_compare("妈", "马"), Less);
+    // Kana and what has no reading come after the letters, as before.
+    assert_eq!(natural_compare("さくら", "周"), Greater);
 }
 
 #[test]
@@ -769,12 +790,12 @@ fn natural_sort_order() {
         "10 - x.mp3",
         "a.mp3",
         "B.mp3",
+        "李小明.mp3",
         "track 1.mp3",
         "Track 1a.mp3",
         "Track 2.mp3",
         "Track 02b.mp3",
         "Track 10.mp3",
-        "李小明.mp3",
     ];
     assert_eq!(v, want);
     // Antisymmetry over all pairs.

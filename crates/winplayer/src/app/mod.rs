@@ -1232,14 +1232,12 @@ impl App {
         let mut c = self.songs_order.borrow_mut();
         if c.0 != self.library.version() {
             let tracks = self.library.tracks();
-            let keys: Vec<&str> = tracks.iter().map(track_title).collect();
+            let keys: Vec<[Vec<u8>; 3]> = tracks
+                .iter()
+                .map(|t| [track_title(t), &t.artist, &t.album].map(text::natural_key))
+                .collect();
             let mut order: Vec<usize> = (0..tracks.len()).collect();
-            order.sort_by(|&a, &b| {
-                text::natural_compare(keys[a], keys[b])
-                    .then_with(|| text::natural_compare(&tracks[a].artist, &tracks[b].artist))
-                    .then_with(|| text::natural_compare(&tracks[a].album, &tracks[b].album))
-                    .then(a.cmp(&b))
-            });
+            order.sort_by(|&a, &b| keys[a].cmp(&keys[b]).then(a.cmp(&b)));
             *c = (self.library.version(), Rc::new(order));
         }
         Rc::clone(&c.1)

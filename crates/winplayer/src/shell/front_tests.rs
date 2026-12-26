@@ -30,6 +30,7 @@ fn win(rect: PxRect, style: u32) -> Facts<'static> {
         class: Some("InventedGame"),
         rect: Some(rect),
         monitor: Some(FIRST),
+        work: Some(FIRST),
         style: Some(style),
         quns: Some(QUNS_NORMAL),
     }
@@ -38,10 +39,10 @@ fn win(rect: PxRect, style: u32) -> Facts<'static> {
 #[test]
 fn ordinary_windows_do_not_cover_the_screen() {
     assert_eq!(classify(&win(rc(100, 100, 900, 700), PLAIN)), Cover::None);
-    // A borderless window a pixel short, or beside the taskbar.
+    // A borderless window that is short of an edge, or beside the taskbar.
     let popup = WS_POPUP | WS_VISIBLE;
-    assert_eq!(classify(&win(rc(0, 0, 1920, 1079), popup)), Cover::None);
-    assert_eq!(classify(&win(rc(1, 0, 1920, 1080), popup)), Cover::None);
+    assert_eq!(classify(&win(rc(0, 0, 1920, 1070), popup)), Cover::None);
+    assert_eq!(classify(&win(rc(10, 0, 1920, 1080), popup)), Cover::None);
     assert_eq!(classify(&win(rc(0, 0, 1920, 1040), popup)), Cover::None);
 }
 
@@ -59,6 +60,27 @@ fn a_maximised_window_is_ordinary_even_with_the_taskbar_hidden() {
     // WS_BORDER or WS_DLGFRAME alone is not a caption.
     let border = WS_VISIBLE | WS_POPUP | 0x0080_0000 | WS_MAXIMIZE;
     assert_eq!(classify(&win(FIRST, border)), Cover::Borderless);
+}
+
+#[test]
+fn a_game_a_pixel_short_or_maximised_over_the_taskbar_is_full_screen() {
+    let popup = WS_POPUP | WS_VISIBLE;
+    for r in [rc(0, 0, 1920, 1079), rc(1, 1, 1919, 1079)] {
+        assert_eq!(classify(&win(r, popup)), Cover::Borderless);
+    }
+    // It covers a taskbar that is there: no maximised window does.
+    let work = Some(rc(0, 0, 1920, 1040));
+    let max = PLAIN | WS_MAXIMIZE;
+    let f = Facts {
+        work,
+        ..win(FIRST, max)
+    };
+    assert_eq!(classify(&f), Cover::Borderless);
+    let f = Facts {
+        work,
+        ..win(rc(-8, -8, 1928, 1048), max)
+    };
+    assert_eq!(classify(&f), Cover::None);
 }
 
 #[test]

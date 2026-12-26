@@ -618,7 +618,7 @@ fn list_files_order_and_filters() {
         extension_lower(p) == ".mp3"
     };
     let got = list_files(&format!("{root}{SEPARATOR}"), true, &mut mp3);
-    let mut names = vec!["a.MP3"];
+    let mut names = vec!["a.MP3", "林雨 - 晴天.mp3"]; // (lin)
     if cfg!(unix) {
         names.push("link.mp3");
     }
@@ -626,7 +626,6 @@ fn list_files_order_and_filters() {
         "track1.mp3",
         "Track2.mp3",
         "track10.mp3",
-        "林雨 - 晴天.mp3",
         "sub1/w.mp3",
         "sub1/deep/z.mp3",
         "sub2/x.mp3",
@@ -661,7 +660,7 @@ fn list_files_ties_break_by_bytes() {
         .iter()
         .map(|p| filename(p).to_owned())
         .collect();
-    assert_eq!(got, ["x01.mp3", "x1.mp3", "第9首.mp3", "第１０首.mp3"]);
+    assert_eq!(got, ["第9首.mp3", "第１０首.mp3", "x01.mp3", "x1.mp3"]);
 }
 
 #[cfg(unix)]

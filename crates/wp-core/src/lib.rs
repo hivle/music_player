@@ -11,6 +11,7 @@
 
 pub mod formats;
 pub mod paths;
+mod pinyin;
 pub mod settings;
 pub mod text;
 pub mod track;

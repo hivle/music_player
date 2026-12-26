@@ -449,40 +449,6 @@ fn is_cue_file(p: &str) -> bool {
     name.len() > 4 && name[name.len() - 4..].eq_ignore_ascii_case(b".cue")
 }
 
-/// Appends bytes whose plain comparison orders like [`text::natural_compare`]
-/// on the already-folded input: each ASCII digit run becomes `'0'`, its count
-/// of significant digits, then those digits.
-fn push_natural_key(out: &mut Vec<u8>, folded: &str) {
-    let b = folded.as_bytes();
-    out.reserve(b.len() + 4);
-    let mut i = 0;
-    while i < b.len() {
-        if !b[i].is_ascii_digit() {
-            out.push(b[i]);
-            i += 1;
-            continue;
-        }
-        let mut j = i;
-        while j < b.len() && b[j] == b'0' {
-            j += 1;
-        }
-        let mut k = j;
-        while k < b.len() && b[k].is_ascii_digit() {
-            k += 1;
-        }
-        out.push(b'0');
-        out.push(u8::try_from(k - j).unwrap_or(u8::MAX));
-        out.extend_from_slice(&b[j..k]);
-        i = k;
-    }
-}
-
-fn natural_key(s: &str) -> Vec<u8> {
-    let mut k = Vec::new();
-    push_natural_key(&mut k, &text::fold_case(s));
-    k
-}
-
 // ---------------------------------------------------------------------------
 // Track construction
 // ---------------------------------------------------------------------------
@@ -1477,7 +1443,7 @@ impl Library {
         // Album order: artist → title → key, on precomputed natural keys.
         let sort_keys: Vec<(Vec<u8>, Vec<u8>)> = albums
             .iter()
-            .map(|a| (natural_key(&a.artist), natural_key(&a.title)))
+            .map(|a| (text::natural_key(&a.artist), text::natural_key(&a.title)))
             .collect();
         let mut order: Vec<usize> = (0..albums.len()).collect();
         order.sort_unstable_by(|&x, &y| {

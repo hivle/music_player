@@ -573,6 +573,14 @@ fn natural_keys_order_like_natural_compare() {
         "Ｔrack 3",
         "あ",
         "ア",
+        "林晓雨",
+        "Lily",
+        "Lion",
+        "Lin",
+        "西安",
+        "先生",
+        "李2",
+        "李10",
         "1",
         "01",
         "001a",
@@ -581,7 +589,7 @@ fn natural_keys_order_like_natural_compare() {
     ];
     v.sort_by(|a, b| text::natural_compare(a, b));
     for w in v.windows(2) {
-        let (ka, kb) = (natural_key(w[0]), natural_key(w[1]));
+        let (ka, kb) = (text::natural_key(w[0]), text::natural_key(w[1]));
         let nat = text::natural_compare(w[0], w[1]);
         assert!(
             ka.cmp(&kb) == nat || (nat.is_eq() && ka <= kb) || nat.is_lt() && ka < kb,
@@ -778,7 +786,7 @@ fn sorts_and_search() {
     assert_eq!(
         titles(AlbumSort::Artist),
         "Loose Songs | Now Hits 2010/Artist A | Live 2005 | Lantern Box | \
-         Now Hits 2010/Various Artists | 桜道 | 星河集 | 雨后集 | 봄"
+         星河集 | 雨后集 | Now Hits 2010/Various Artists | 桜道 | 봄"
     );
     assert_eq!(
         titles(AlbumSort::Year),

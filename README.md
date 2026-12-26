@@ -20,7 +20,7 @@ Mini mode:
 
 ## Features
 
-- **Library:** scans your music folders and shows albums with cover art, plus a Songs list grouped by album. Search filters as you type.
+- **Library:** scans your music folders and shows albums with cover art, plus a Songs list from A to Z. Chinese titles, artists and albums are sorted by pinyin, among the others (林 with L). Search filters as you type.
 - **History:** the last 200 songs you played, most recent first, in the sidebar.
 - **Playlists:** create, rename, reorder by dragging, and import or export `.m3u` / `.m3u8`.
 - **Now Playing:** large cover and synced `.lrc` lyrics with a karaoke-style highlight. Bilingual lyrics show the translation under each line. Click a line to seek.
