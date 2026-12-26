@@ -287,6 +287,12 @@ pub enum Step {
     Restarting,
     /// It did not work.
     Failed(Failure),
+    /// The user asked whether there is one; no answer yet.
+    Checking,
+    /// There is none: this is the newest version.
+    Latest,
+    /// Nobody answered that question.
+    NoAnswer,
 }
 
 /// The download through WinHTTP (ships with Windows; no extra dependency).

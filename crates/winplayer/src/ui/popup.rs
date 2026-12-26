@@ -621,7 +621,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
             } else {
                 tr("now Light", "当前：浅色")
             };
-            let items = vec![
+            let mut items = vec![
                 Item::Header(tr("Theme", "主题").into()),
                 with(entry(tr("Light", "浅色"), Act::Theme(Mode::Light)), |e| {
                     e.mark = radio(Mode::Light)
@@ -654,8 +654,15 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     |e| e.mark = Mark::Icon(Icon::Folder),
                 ),
                 entry(tr("Options", "选项"), Act::Sub(PopupReq::Options)),
-                entry(tr("Exit", "退出"), Act::Cmd(Command::Exit)),
             ];
+            // Only in a build that has an update address.
+            if s.settings.update_check.is_some() {
+                items.push(entry(
+                    tr("Check for updates", "检查更新"),
+                    Act::Cmd(Command::CheckForUpdates),
+                ));
+            }
+            items.push(entry(tr("Exit", "退出"), Act::Cmd(Command::Exit)));
             menu(items, 214.0, false)
         }
         PopupReq::Picker => {
@@ -899,7 +906,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
             if let Some(on) = st.update_check {
                 items.push(with(
                     entry(
-                        tr("Check for updates", "检查更新"),
+                        tr("Check for updates automatically", "自动检查更新"),
                         Act::Cmd(Command::SetUpdateCheck(!on)),
                     ),
                     |e| e.mark = check(on),

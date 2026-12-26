@@ -1436,6 +1436,10 @@ impl ViewModel for Bridge {
                     self.shell.open_url(&u);
                 }
             }
+            Command::CheckForUpdates => self.call(|a| {
+                a.set_mini(false); // the banner is in the main window
+                a.check_for_updates();
+            }),
             Command::InstallUpdate => self.call(App::install_update),
             Command::CancelUpdate => self.call(App::cancel_update),
             Command::DismissUpdate => self.call(App::dismiss_update),
@@ -3320,6 +3324,7 @@ mod tests {
         f.b.command(Command::SetUpdateCheck(true));
         for c in [
             Command::OpenUpdate,
+            Command::CheckForUpdates,
             Command::InstallUpdate,
             Command::CancelUpdate,
             Command::DismissUpdate,

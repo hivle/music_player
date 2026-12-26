@@ -25,7 +25,9 @@
 //! restart without another request, until the user dismisses that version
 //! (`update.dismissed`) or installs it. The main window shows it as a banner
 //! under its title bar (`ui::main_window`) and nowhere else: there is no
-//! system notification for it. What its "Update" does is in `updating.rs`.
+//! system notification for it. "Check for updates" in the settings menu asks
+//! at once ([`App::check_for_updates`]), whatever `update.check` says, and its
+//! answer is in the banner too, also when there is nothing new. What its "Update" does is in `updating.rs`.
 
 use std::sync::Arc;
 
@@ -40,6 +42,8 @@ use crate::update::{self, Fetcher, Kind, Manifest, Place, Step};
 pub const TRACK_NOTICE_DELAY_MS: u32 = 1000;
 /// Delay of the first update check after start-up.
 pub const UPDATE_START_DELAY_MS: u32 = 8000;
+/// How long "You have the newest version" stays.
+pub const UPDATE_NOTE_MS: u32 = 8000;
 
 /// Turns the update reminder on (see the module docs).
 #[derive(Clone)]
@@ -235,13 +239,13 @@ impl App {
         self.update.is_some()
     }
 
-    /// "Check for updates" (`update.check`, default on). Meaningless when
+    /// "Check for updates automatically" (`update.check`, default on). Meaningless when
     /// [`update_supported`](Self::update_supported) is false.
     pub fn update_check_enabled(&self) -> bool {
         self.settings.get_bool(keys::UPDATE_CHECK, true)
     }
 
-    /// Sets "Check for updates". Turning it on checks soon if a check is
+    /// Sets "Check for updates automatically". Turning it on checks soon if a check is
     /// due; turning it off also hides the notice.
     pub fn set_update_check(&mut self, on: bool) {
         if self.update_check_enabled() == on && self.settings.has(keys::UPDATE_CHECK) {
@@ -251,6 +255,7 @@ impl App {
         let _ = self.settings.save();
         self.schedule_update_check();
         if !on {
+            self.update_wanted = false;
             self.cancel_update();
         }
         self.emit(AppEvent::SettingsChanged);
@@ -261,7 +266,16 @@ impl App {
     /// (now or in an earlier run), newer than this one, not dismissed.
     pub fn update_notice(&self) -> Option<UpdateNotice> {
         let cfg = self.update.as_ref()?;
-        if !self.update_check_enabled() {
+        if let Some(step) = self.update_answer {
+            return Some(UpdateNotice {
+                version: cfg.current.clone(),
+                url: None,
+                notes: None,
+                install: false,
+                step,
+            });
+        }
+        if !self.update_check_enabled() && !self.update_wanted {
             return None;
         }
         let seen = self.settings.get(keys::UPDATE_SEEN)?;
@@ -286,14 +300,45 @@ impl App {
     }
 
     /// The × on the notice: do not mention this version again
-    /// (`update.dismissed`).
+    /// (`update.dismissed`). On the answer to a question, only that goes.
     pub fn dismiss_update(&mut self) {
+        if self.update_answer.is_some() {
+            return self.hide_check_answer();
+        }
         let Some(n) = self.update_notice() else {
             return;
         };
         self.settings.set(keys::UPDATE_DISMISSED, &n.version);
         let _ = self.settings.save();
         self.emit(AppEvent::UpdateChanged);
+    }
+
+    /// "Check for updates" in the settings menu: asks now. The banner says
+    /// so, and what came of it. (Nothing while an update is under way.)
+    pub fn check_for_updates(&mut self) {
+        let busy = matches!(
+            self.updating.step(),
+            Step::Downloading(_) | Step::Restarting
+        );
+        if self.quitting || self.update.is_none() || busy {
+            return;
+        }
+        self.update_wanted = true;
+        self.host.set_timer(Timer::UpdateNote, None);
+        self.update_answer = Some(Step::Checking);
+        // (One that runs already will do.)
+        if !self.update_running && !self.ask_for_update() {
+            self.update_answer = Some(Step::NoAnswer);
+        }
+        self.schedule_update_check();
+        self.emit(AppEvent::UpdateChanged);
+    }
+
+    pub(super) fn hide_check_answer(&mut self) {
+        self.host.set_timer(Timer::UpdateNote, None);
+        if self.update_answer.take().is_some() {
+            self.emit(AppEvent::UpdateChanged);
+        }
     }
 
     fn update_last(&self) -> Option<i64> {
@@ -326,38 +371,45 @@ impl App {
     pub(super) fn on_update_timer(&mut self) {
         self.host.set_timer(Timer::UpdateCheck, None);
         self.update_timer = false;
-        let Some(cfg) = self.update.clone() else {
-            return;
-        };
-        if self.quitting || !self.update_check_enabled() {
+        if self.quitting || self.update.is_none() || !self.update_check_enabled() {
             return;
         }
-        let now = unix_now();
-        let due = !self.update_asked || update::due(self.update_last(), now);
+        let due = !self.update_asked || update::due(self.update_last(), unix_now());
         if due && !self.update_running {
-            self.update_asked = true;
-            // Recorded before the request: a failing check is not repeated
-            // until tomorrow or the next start either.
-            self.settings.set(keys::UPDATE_LAST, &now.to_string());
-            let _ = self.settings.save();
-            let ib = Arc::clone(&self.inbox);
-            let spawned = std::thread::Builder::new()
-                .name("wp-update".into())
-                .spawn(move || {
-                    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        cfg.fetcher
-                            .fetch(&cfg.url)
-                            .and_then(|body| update::parse_manifest(&body))
-                    }))
-                    .ok()
-                    .flatten();
-                    *lock(&ib.update) = Some(found);
-                    ib.wake(Wake::Update);
-                });
-            self.update_running = spawned.is_ok();
+            self.ask_for_update();
         }
         // The app may stay open for days: one timer for the next day.
         self.schedule_update_check();
+    }
+
+    /// Fetches the version file on a worker thread
+    /// ([`on_update_result`](Self::on_update_result) hears of it).
+    fn ask_for_update(&mut self) -> bool {
+        let Some(cfg) = self.update.clone() else {
+            return false;
+        };
+        self.update_asked = true;
+        // Recorded before the request: a failing check is not repeated
+        // until tomorrow or the next start either.
+        self.settings
+            .set(keys::UPDATE_LAST, &unix_now().to_string());
+        let _ = self.settings.save();
+        let ib = Arc::clone(&self.inbox);
+        let spawned = std::thread::Builder::new()
+            .name("wp-update".into())
+            .spawn(move || {
+                let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    cfg.fetcher
+                        .fetch(&cfg.url)
+                        .and_then(|body| update::parse_manifest(&body))
+                }))
+                .ok()
+                .flatten();
+                *lock(&ib.update) = Some(found);
+                ib.wake(Wake::Update);
+            });
+        self.update_running = spawned.is_ok();
+        self.update_running
     }
 
     pub(super) fn on_update_result(&mut self) {
@@ -368,8 +420,14 @@ impl App {
         let Some(cfg) = self.update.clone() else {
             return;
         };
-        // No answer or an unreadable one: say nothing, keep what is known.
+        let asked = self.update_answer == Some(Step::Checking);
+        // No answer or an unreadable one: say nothing (unless the user
+        // asked), keep what is known.
         let Some(found) = found else {
+            if asked {
+                self.update_answer = Some(Step::NoAnswer);
+                self.emit(AppEvent::UpdateChanged);
+            }
             return;
         };
         let packages: Vec<&str> = Kind::ALL
@@ -385,7 +443,15 @@ impl App {
         } = found;
         let had = self.update_notice();
         self.forget_update_failure(&version);
+        if asked {
+            self.update_answer = None;
+        }
         if update::is_newer(&version, &cfg.current) {
+            if asked {
+                // Dismissed or failed before: the user wants to know now.
+                self.settings.remove(keys::UPDATE_DISMISSED);
+                self.updating.failure = None;
+            }
             self.settings
                 .set(keys::UPDATE_PACKAGES, &packages.join(" "));
             self.settings.set(keys::UPDATE_SEEN, &version);
@@ -404,6 +470,10 @@ impl App {
                 self.settings.remove(k);
             }
             self.cancel_update();
+            if asked {
+                self.update_answer = Some(Step::Latest);
+                self.host.set_timer(Timer::UpdateNote, Some(UPDATE_NOTE_MS));
+            }
         }
         let _ = self.settings.save();
         // Shown inside the window only: an update is never a notification.

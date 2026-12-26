@@ -128,6 +128,8 @@ pub enum Timer {
     /// One-shot, a moment after a start that has to do with an update: this
     /// version runs, so the one before can go.
     Settled,
+    /// One-shot: "You have the newest version" has been read.
+    UpdateNote,
 }
 
 impl Timer {
@@ -140,6 +142,7 @@ impl Timer {
             Timer::TrackNotice => 0x5704,
             Timer::UpdateCheck => 0x5705,
             Timer::Settled => 0x5706,
+            Timer::UpdateNote => 0x5707,
         }
     }
 
@@ -151,6 +154,7 @@ impl Timer {
             Timer::TrackNotice,
             Timer::UpdateCheck,
             Timer::Settled,
+            Timer::UpdateNote,
         ]
         .into_iter()
         .find(|t| t.id() == id)

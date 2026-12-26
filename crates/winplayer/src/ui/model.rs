@@ -431,7 +431,7 @@ pub struct SettingsState {
     pub theme: wp_ui::theme::Mode,
     /// Tray notification when a track starts while no window is on screen.
     pub notify: bool,
-    /// "Check for updates": `None` when this build has no update check
+    /// "Check for updates automatically": `None` when this build has no update check
     /// (the menu item is hidden), else whether it is on.
     pub update_check: Option<bool>,
     /// A newer version to mention (not dismissed): the main window shows
@@ -622,8 +622,11 @@ pub enum Command {
     SetResume(bool),
     /// Tray notification on track change on / off.
     SetNotify(bool),
-    /// Check for updates on / off.
+    /// Check for updates automatically on / off.
     SetUpdateCheck(bool),
+    /// Settings ▾ → "Check for updates": ask now, and say in the banner what
+    /// came of it.
+    CheckForUpdates,
     /// The update banner's Update link: download the new version, put it in
     /// place and restart.
     InstallUpdate,

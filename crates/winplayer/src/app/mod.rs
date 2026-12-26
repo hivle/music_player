@@ -470,6 +470,16 @@ pub struct App {
     update_running: bool,
     /// This run of the app has asked already.
     update_asked: bool,
+    /// How "Check for updates" of the menu stands ([`Step::Checking`],
+    /// [`Step::Latest`] or [`Step::NoAnswer`]), while the banner says so.
+    ///
+    /// [`Step::Checking`]: crate::update::Step::Checking
+    /// [`Step::Latest`]: crate::update::Step::Latest
+    /// [`Step::NoAnswer`]: crate::update::Step::NoAnswer
+    update_answer: Option<crate::update::Step>,
+    /// The user asked in this run: what was found is shown even if the
+    /// automatic check is off.
+    update_wanted: bool,
     updating: updating::Updating,
     scan_saved: bool,
     index_saved_version: u64,
@@ -632,6 +642,8 @@ impl App {
             update_timer: false,
             update_running: false,
             update_asked: false,
+            update_answer: None,
+            update_wanted: false,
             updating: Default::default(),
             scan_saved: false,
             index_saved_version,
@@ -721,6 +733,7 @@ impl App {
         self.host.set_timer(Timer::Position, None);
         self.host.set_timer(Timer::SavePlaylists, None);
         self.host.set_timer(Timer::Settled, None);
+        self.host.set_timer(Timer::UpdateNote, None);
         self.position_timer = false;
         self.save_timer = false;
         self.cancel_track_notice();
@@ -839,6 +852,7 @@ impl App {
             Timer::TrackNotice => self.on_track_notice_timer(),
             Timer::UpdateCheck => self.on_update_timer(),
             Timer::Settled => self.on_settled_timer(),
+            Timer::UpdateNote => self.hide_check_answer(),
         }
     }
 

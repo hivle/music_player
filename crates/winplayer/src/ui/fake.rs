@@ -1335,6 +1335,11 @@ impl ViewModel for FakeModel {
                 }
             }
             Command::DismissUpdate => self.settings.update = None,
+            Command::CheckForUpdates => {
+                if let Some(u) = &mut self.settings.update {
+                    u.step = UpdateStep::Checking;
+                }
+            }
             Command::InstallUpdate => {
                 if let Some(u) = &mut self.settings.update {
                     u.step = UpdateStep::Downloading(0);

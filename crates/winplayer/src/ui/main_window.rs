@@ -166,7 +166,7 @@ impl Banner {
         match u.step {
             UpdateStep::Offer if u.install => Some(BANNER_INSTALL),
             UpdateStep::Offer | UpdateStep::Failed(_) => u.has_link.then_some(BANNER_OPEN),
-            UpdateStep::Downloading(_) | UpdateStep::Restarting => None,
+            _ => None,
         }
     }
 
@@ -351,6 +351,14 @@ impl Widget for Banner {
             BannerPart::Link => Some(tr("Open the download page", "打开下载页面").to_owned()),
             BannerPart::Close if matches!(u.step, UpdateStep::Downloading(_)) => {
                 Some(tr("Cancel", "取消").to_owned())
+            }
+            BannerPart::Close
+                if matches!(
+                    u.step,
+                    UpdateStep::Checking | UpdateStep::Latest | UpdateStep::NoAnswer
+                ) =>
+            {
+                Some(tr("Hide", "隐藏").to_owned())
             }
             BannerPart::Close => Some(
                 tr(
@@ -603,6 +611,14 @@ fn banner_text(version: &str, step: UpdateStep) -> String {
         UpdateStep::Downloading(n) => format!("{} {n}%", tr("Downloading…", "正在下载…")),
         UpdateStep::Restarting => tr("Restarting…", "正在重启…").to_owned(),
         UpdateStep::Failed(f) => text::update_failed(f, version),
+        UpdateStep::Checking => tr("Checking for updates…", "正在检查更新…").to_owned(),
+        UpdateStep::Latest if text::is_chinese() => format!("已是最新版本（{version}）"),
+        UpdateStep::Latest => format!("You have the newest version ({version})"),
+        UpdateStep::NoAnswer => tr(
+            "Could not check for updates. Are you online?",
+            "无法检查更新，请检查网络连接",
+        )
+        .to_owned(),
     }
 }
 

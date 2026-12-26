@@ -247,6 +247,9 @@ mod demo {
             use UpdateFailure::*;
             let step = match s.as_str() {
                 "restarting" => UpdateStep::Restarting,
+                "checking" => UpdateStep::Checking,
+                "latest" => UpdateStep::Latest,
+                "noanswer" => UpdateStep::NoAnswer,
                 "connection" => UpdateStep::Failed(Connection),
                 "notready" => UpdateStep::Failed(NotReady),
                 "damaged" => UpdateStep::Failed(Damaged),

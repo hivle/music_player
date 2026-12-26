@@ -26,7 +26,7 @@ pub(super) struct Updating {
     /// The one under way.
     job: Option<Arc<Job>>,
     /// Why the last one did not work.
-    failure: Option<Failure>,
+    pub(super) failure: Option<Failure>,
     /// The program has been exchanged.
     restart: Option<Restart>,
     /// This run was started by an update.

@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::notices::UPDATE_NOTE_MS;
 use super::testutil::{write_wav_tagged, Harness, TempDir};
 use super::*;
 use crate::update::{self, Fetcher};
@@ -642,4 +643,58 @@ fn every_start_asks_once_and_then_it_waits_a_day() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn asked_for_a_check_the_banner_answers() {
+    let tmp = TempDir::new("update_manual");
+    let f = FakeFetcher::new(Some("version=2.0.0\n"));
+    let mut h = update_app(&tmp.path("data"), &f);
+    let ask = |h: &mut Harness, f: &FakeFetcher| {
+        let before = f.calls();
+        h.app.check_for_updates();
+        let n = h.app.update_notice().unwrap();
+        assert_eq!(
+            (n.step, n.install, n.url),
+            (update::Step::Checking, false, None)
+        );
+        h.app.check_for_updates(); // twice is once
+        h.pump_until("the answer", |a, _| !a.update_running);
+        assert_eq!(f.calls(), before + 1);
+        assert!(h.take().contains(&AppEvent::UpdateChanged));
+    };
+    let step = |h: &Harness| h.app.update_notice().map(|n| (n.version, n.step));
+    // Nothing new: said, and gone by itself or with the ×.
+    ask(&mut h, &f);
+    assert_eq!(step(&h), Some(("2.0.0".into(), update::Step::Latest)));
+    assert_eq!(armed(&h, Timer::UpdateNote), Some(UPDATE_NOTE_MS));
+    h.app.on_timer(Timer::UpdateNote);
+    assert_eq!(step(&h), None);
+    ask(&mut h, &f);
+    h.app.dismiss_update();
+    assert_eq!(
+        (step(&h), setting(&h, keys::UPDATE_DISMISSED)),
+        (None, None)
+    );
+    // Offline: said too.
+    f.set(None);
+    ask(&mut h, &f);
+    assert_eq!(step(&h).unwrap().1, update::Step::NoAnswer);
+    // A newer one, dismissed before, and with the automatic check off.
+    f.set(Some("version=2.1.0\nurl=https://example.org/w\n"));
+    ask(&mut h, &f);
+    assert_eq!(step(&h), Some(("2.1.0".into(), update::Step::Offer)));
+    h.app.dismiss_update();
+    h.app.set_update_check(false);
+    h.take();
+    assert_eq!(step(&h), None);
+    ask(&mut h, &f);
+    assert_eq!(step(&h), Some(("2.1.0".into(), update::Step::Offer)));
+    assert_eq!(armed(&h, Timer::UpdateCheck), None, "still not by itself");
+    // Closed with the × while it asks: only what is new is shown.
+    f.set(Some("version=2.0.0\n"));
+    h.app.check_for_updates();
+    h.app.dismiss_update();
+    h.pump_until("the answer", |a, _| !a.update_running);
+    assert_eq!(step(&h), None);
 }
