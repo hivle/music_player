@@ -1027,6 +1027,13 @@ fn playlist_names(a: &App) -> Vec<String> {
     a.playlists().iter().map(|l| l.list.name.clone()).collect()
 }
 
+fn sort_by_title(app: &mut App, id: PlaylistId) -> bool {
+    let titles = list_titles(app, id);
+    let mut order: Vec<usize> = (0..titles.len()).collect();
+    order.sort_by(|&a, &b| titles[a].cmp(&titles[b]));
+    app.set_playlist_order(id, &order)
+}
+
 fn list_titles(a: &App, id: PlaylistId) -> Vec<String> {
     a.playlist(id)
         .unwrap()
@@ -1117,7 +1124,7 @@ fn playlist_calls_on_unknown_lists_and_rows_change_nothing() {
     assert!(!h.app.move_rows(id, &[0], 0)); // already there
     assert!(!h.app.move_rows(id, &[7], 0));
     assert!(!h.app.move_rows(id, &[], 2));
-    assert!(!h.app.sort_playlist(ghost, SortKey::Title));
+    assert!(!h.app.set_playlist_order(ghost, &[1, 0]));
     assert!(!h.app.move_playlist(id, 0));
     assert!(!h.app.move_playlist(id, 99)); // the only list: stays first
     assert!(h.app.export_playlist(ghost, &tmp.path("out.m3u8")).is_err());
@@ -1203,7 +1210,7 @@ fn playlist_edits_are_saved_after_the_delay_and_on_quit() {
         .ends_with("# kept\n"));
 
     // An edit that is still waiting when the app quits is written by quit.
-    assert!(h.app.sort_playlist(id, SortKey::Title));
+    assert!(sort_by_title(&mut h.app, id));
     assert!(h.app.move_rows(id, &[0], 3));
     assert!(h.host.timers.borrow().contains_key(&Timer::SavePlaylists));
     h.app.quit();

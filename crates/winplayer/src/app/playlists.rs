@@ -3,8 +3,8 @@
 //! * `<data>/playlists/<id>.m3u8`: UTF-8 M3U8 with relative paths;
 //! * settings `playlists.order` = the ids in display order, joined by `|`;
 //! * settings `playlists.name.<id>` = the display name;
-//! * settings `playlists.view.<id>` = `albums` or `order`: how it is shown
-//!   ([`PlaylistView`]), if not as a list of songs (new with the Rust app).
+//! * settings `playlists.view.<id>` = how it is shown ([`PlaylistView`]), if
+//!   not as a list of songs in its own order (new with the Rust app).
 //!
 //! Ids are file stems; new lists get the next free number. Files in the
 //! folder that are missing from the order (settings lost) are appended.
@@ -26,33 +26,78 @@ pub const KEY_VIEW_PREFIX: &str = "playlists.view.";
 /// 2.1.9 had only "without headings" here. Not read any more.
 const KEY_PLAIN_PREFIX: &str = "playlists.plain.";
 
+/// The order a playlist is shown in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaylistSort {
+    /// The user's own.
+    #[default]
+    Own,
+    /// By title.
+    Title,
+    /// By artist, then album.
+    Artist,
+    /// By album; the songs of one by disc and track number.
+    Album,
+    /// What was added last comes first: the own order backwards.
+    Newest,
+}
+
+impl PlaylistSort {
+    /// Every one, in the order of the menu.
+    pub const ALL: [PlaylistSort; 5] = [
+        PlaylistSort::Own,
+        PlaylistSort::Title,
+        PlaylistSort::Artist,
+        PlaylistSort::Album,
+        PlaylistSort::Newest,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            PlaylistSort::Own => "order",
+            PlaylistSort::Title => "title",
+            PlaylistSort::Artist => "artist",
+            PlaylistSort::Album => "album",
+            PlaylistSort::Newest => "newest",
+        }
+    }
+}
+
 /// How a playlist is shown. The order of its file is never changed by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PlaylistView {
-    /// One list of songs, in the playlist's order.
-    #[default]
-    Songs,
-    /// Under album headings: the albums A to Z, all songs of one together.
-    Albums,
-    /// In the playlist's order, with a heading wherever the album changes:
-    /// an album whose songs are apart has several.
-    AlbumsInOrder,
+pub struct PlaylistView {
+    /// The order.
+    pub sort: PlaylistSort,
+    /// With a heading wherever the album changes.
+    pub albums: bool,
 }
 
 impl PlaylistView {
-    /// Every one, in the order of the menu.
-    pub const ALL: [PlaylistView; 3] = [
-        PlaylistView::Songs,
-        PlaylistView::Albums,
-        PlaylistView::AlbumsInOrder,
-    ];
+    /// Whether there are album headings. (By title every song would get
+    /// one.)
+    pub fn headings(self) -> bool {
+        self.albums && self.sort != PlaylistSort::Title
+    }
 
-    fn setting(self) -> Option<&'static str> {
-        match self {
-            PlaylistView::Songs => None,
-            PlaylistView::Albums => Some("albums"),
-            PlaylistView::AlbumsInOrder => Some("order"),
-        }
+    /// `artist`, `artist+albums`; `None` for the default.
+    fn setting(self) -> Option<String> {
+        let plus = if self.albums { "+albums" } else { "" };
+        (self != PlaylistView::default()).then(|| format!("{}{plus}", self.sort.name()))
+    }
+
+    fn from_setting(v: &str) -> Option<PlaylistView> {
+        // (As 2.1.10 wrote them.)
+        let v = match v {
+            "albums" => "album+albums",
+            "order" => "order+albums",
+            v => v,
+        };
+        let (name, albums) = match v.strip_suffix("+albums") {
+            Some(name) => (name, true),
+            None => (v, false),
+        };
+        let sort = PlaylistSort::ALL.into_iter().find(|s| s.name() == name)?;
+        Some(PlaylistView { sort, albums })
     }
 }
 
@@ -60,7 +105,7 @@ impl PlaylistView {
 thread_local! {
     /// For the tests of the album headings: the view of new lists.
     pub(crate) static FIRST_VIEW: std::cell::Cell<PlaylistView> =
-        const { std::cell::Cell::new(PlaylistView::Songs) };
+        const { std::cell::Cell::new(PlaylistView { sort: PlaylistSort::Own, albums: false }) };
 }
 
 /// How a list is shown until the user says otherwise.
@@ -185,10 +230,9 @@ impl Playlists {
             if let Ok(n) = key.parse::<u64>() {
                 p.next_file_id = p.next_file_id.max(n.saturating_add(1));
             }
-            let view = settings.get(&format!("{KEY_VIEW_PREFIX}{key}"));
-            let view = PlaylistView::ALL
-                .into_iter()
-                .find(|v| view.is_some() && v.setting() == view)
+            let view = settings
+                .get(&format!("{KEY_VIEW_PREFIX}{key}"))
+                .and_then(PlaylistView::from_setting)
                 .unwrap_or_else(first_view);
             p.push(key, list, view);
         }
@@ -317,7 +361,7 @@ impl Playlists {
         l.view = view;
         let key = format!("{KEY_VIEW_PREFIX}{}", l.key);
         match view.setting() {
-            Some(v) => settings.set(&key, v),
+            Some(v) => settings.set(&key, &v),
             None => {
                 settings.remove(&key);
             }
@@ -371,5 +415,35 @@ impl Playlists {
     /// Every list, mutable (tag results).
     pub(crate) fn lists_mut(&mut self) -> impl Iterator<Item = &mut UserList> {
         self.lists.iter_mut()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn views_are_kept_as_text() {
+        for sort in PlaylistSort::ALL {
+            for albums in [false, true] {
+                let v = PlaylistView { sort, albums };
+                let text = v.setting();
+                assert_eq!(text.is_none(), v == PlaylistView::default());
+                if let Some(t) = text {
+                    assert_eq!(PlaylistView::from_setting(&t), Some(v), "{t}");
+                }
+            }
+        }
+        let old = |v| PlaylistView::from_setting(v).unwrap();
+        assert_eq!(
+            (old("albums").sort, old("albums").albums),
+            (PlaylistSort::Album, true)
+        );
+        assert_eq!(
+            (old("order").sort, old("order").albums),
+            (PlaylistSort::Own, true)
+        );
+        assert_eq!(PlaylistView::from_setting("sideways"), None);
+        assert_eq!(PlaylistView::from_setting(""), None);
     }
 }

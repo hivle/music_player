@@ -631,7 +631,11 @@ impl FakeModel {
 
     fn view_of(&self, id: u64) -> PlaylistView {
         let set = self.views.iter().find(|v| v.0 == id);
-        set.map_or(PlaylistView::AlbumsInOrder, |v| v.1)
+        let design = PlaylistView {
+            albums: true,
+            ..PlaylistView::default()
+        };
+        set.map_or(design, |v| v.1)
     }
 
     fn shown_playlist(&self) -> Option<&Playlist> {
@@ -687,7 +691,7 @@ impl FakeModel {
         match (self.view.tab, &self.view.album) {
             (Tab::Playlist, _) => {
                 d.kind = ListKind::Playlist;
-                d.plain = self.view_of(self.view.playlist) == PlaylistView::Songs;
+                d.plain = !self.view_of(self.view.playlist).headings();
                 if let Some(p) = self.shown_playlist() {
                     let songs = p.songs.clone();
                     self.grouped(&songs, &mut d, &mut map);
@@ -1263,21 +1267,8 @@ impl ViewModel for FakeModel {
                     self.invalidate_list();
                 }
             }
-            Command::SortPlaylist(id, key) => {
-                if let Some(p) = self.playlist_mut(id) {
-                    p.songs.sort_by_key(|&s| {
-                        let a = &ALBUMS[s.0];
-                        match key {
-                            SortKey::Title => (a.tracks[s.1].0.to_lowercase(), String::new(), 0),
-                            SortKey::Artist => {
-                                (artist_of(s).to_lowercase(), a.title.to_lowercase(), s.1)
-                            }
-                            SortKey::Album => (a.title.to_lowercase(), String::new(), s.1),
-                        }
-                    });
-                }
-                self.invalidate_list();
-            }
+            Command::KeepPlaylistOrder(_) => {}
+            Command::Locate => self.view.located += 1,
             Command::UpNextPlay(n) => {
                 if let Some(i) = self
                     .playing

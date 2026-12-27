@@ -175,15 +175,15 @@ impl List {
     }
 
     /// New rows. Keeps the scroll position and the selection when the list
-    /// is the same kind and length (a refresh), else resets them. (In the
-    /// history the selected lines must also be where they were.)
+    /// is the same kind and length and the selected lines are where they were
+    /// (a refresh), else resets them.
     pub fn set_data(&mut self, d: Rc<ListData>) {
         if Rc::ptr_eq(&d, &self.data) {
             return;
         }
         let same = d.kind == self.data.kind
             && d.rows.len() == self.data.rows.len()
-            && (d.kind != ListKind::History || self.selected_stay(&d));
+            && self.selected_stay(&d);
         let kind_changed = d.kind != self.data.kind;
         self.data = d;
         self.relayout();
@@ -202,10 +202,10 @@ impl List {
         self.update_sb();
     }
 
-    /// Whether the selected lines of the history are at the same places in
-    /// `d`. A song that starts moves lines without a change of the length
-    /// (played again the same day, or a full history); Delete would then
-    /// remove lines the user did not select.
+    /// Whether the selected lines, and the one the keys are at, are at the
+    /// same places in `d`. Lines may move without a change of the length (a
+    /// song played again in the history, a playlist sorted, another playlist
+    /// as long); Delete would then remove what the user did not select.
     fn selected_stay(&self, d: &ListData) -> bool {
         let line = |r: &Row| match r {
             Row::Track {
@@ -217,7 +217,7 @@ impl List {
             _ => None,
         };
         (0..self.sel.len())
-            .filter(|&i| self.sel[i])
+            .filter(|&i| self.sel[i] || self.focus_row == Some(i))
             .all(|i| self.data.rows.get(i).map(line) == d.rows.get(i).map(line))
     }
 
@@ -326,6 +326,24 @@ impl List {
     /// Restores a scroll offset.
     pub fn set_scroll_pos(&mut self, y: f32) {
         self.set_scroll(y);
+    }
+
+    /// The row of the song playing now.
+    pub fn playing(&self) -> Option<usize> {
+        self.data.playing
+    }
+
+    /// Shows row `i` in the middle and selects it (the song playing now).
+    pub fn reveal(&mut self, i: usize) {
+        if i + 1 >= self.tops.len() {
+            return;
+        }
+        let mid = (self.tops[i] + self.tops[i + 1]) / 2.0;
+        self.set_scroll((mid - self.base.rect.h() / 2.0).round());
+        if self.selectable(i) {
+            self.select_only(i);
+            self.focus_row = Some(i);
+        }
     }
 
     /// Makes row `i` fully visible.
@@ -1165,5 +1183,10 @@ mod tests {
         );
         // B starts again: A is now where B was.
         assert!(set(&mut l, [line("B", "now", 2), line("A", "12:00", 2), c()]).is_empty());
+        assert!(l.focus_or_selection().rows.is_empty());
+        // Nor is the line the keys are at, with nothing selected.
+        l.focus_row = Some(2);
+        set(&mut l, [line("A", "now", 3), line("B", "12:01", 2), c()]);
+        assert!(l.focus_or_selection().rows.is_empty());
     }
 }

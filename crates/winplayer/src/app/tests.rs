@@ -286,7 +286,7 @@ fn user_playlists_in_cpp_format() {
     assert_eq!(paths::filename(&saved[0].path), "2.mp3");
 
     // Sort, delete.
-    assert!(h.app.sort_playlist(n, SortKey::Title));
+    assert!(h.app.set_playlist_order(n, &[1, 0]));
     assert_eq!(h.app.playlist(n).unwrap().list[0].title, "T1");
     assert!(h.app.delete_playlist(chill));
     assert!(!paths::exists(&paths::join(&pdir, "1.m3u8")));

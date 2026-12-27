@@ -1833,3 +1833,24 @@ fn modified_follows_the_whole_second_written() {
     }
     assert!(!pl.is_modified());
 }
+
+#[test]
+fn reorder_takes_only_an_order_of_all_rows() {
+    let mut p = Playlist::new("x");
+    let row = |n: &str| TrackInfo {
+        path: format!("/m/{n}.mp3"),
+        ..TrackInfo::default()
+    };
+    p.add_tracks(&["a", "b", "c"].map(row), None);
+    let ids: Vec<u64> = p.items().iter().map(|t| t.id).collect();
+    let before = p.version();
+    for bad in [&[0, 1][..], &[0, 1, 1], &[0, 1, 3], &[0, 1, 2], &[]] {
+        assert!(!p.reorder(bad), "{bad:?}");
+    }
+    assert_eq!(p.version(), before);
+    assert!(p.reorder(&[2, 0, 1]));
+    let now: Vec<u64> = p.items().iter().map(|t| t.id).collect();
+    assert_eq!(now, [ids[2], ids[0], ids[1]]);
+    assert_eq!(p.index_of(ids[2]), Some(0));
+    assert_ne!(p.version(), before);
+}

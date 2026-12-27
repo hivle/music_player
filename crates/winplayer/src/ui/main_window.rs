@@ -404,6 +404,7 @@ struct Ids {
     open_folder: Option<WidgetId>,
     empty_add: Option<WidgetId>,
     add: Option<WidgetId>,
+    locate: Option<WidgetId>,
     /// The update banner under the title bar.
     banner: Option<WidgetId>,
 }
@@ -813,12 +814,39 @@ impl MainWin {
         add.base.rect = c(5.0, 616.0, aw, 20.0);
         ids.add = Some(ui.add(add));
 
+        let mut locate = IconButton::new(c(0.0, 617.0, 18.0, 18.0), Icon::Locate, C::StatusText);
+        locate.base.tooltip = tr(
+            "Show the song playing now in the list (Ctrl+L)",
+            "在列表中显示正在播放的歌曲 (Ctrl+L)",
+        )
+        .into();
+        ids.locate = Some(ui.add(locate));
+
         // The update banner: hidden until a newer version is known.
         ids.banner = Some(ui.add(Banner::new()));
 
         // Explorer drops play.
         ui.accept_files(true);
         self.built = true;
+    }
+
+    /// The strip's button that goes to the song playing now: left of the
+    /// counts, whatever their length.
+    fn place_locate(&self, ui: &mut Ui) {
+        let Some(id) = self.ids.locate else { return };
+        let s = self.snap();
+        let v = &s.view;
+        ui.set_visible(id, s.now.is_some() && !v.lyrics && !v.empty_library);
+        let add_r =
+            (self.ids.add.and_then(|id| ui.get::<Button>(id))).map_or(0.0, |b| b.base.rect.r);
+        let counts = draw::text_w(
+            &summary_text(s.list.summary),
+            &TextStyle::role(Font::Status),
+        );
+        let l = (self.w - 19.0 - counts - 5.0 - 18.0)
+            .max(add_r + 2.0)
+            .round();
+        ui.set_rect(id, Rect::xywh(l, self.h - 22.0, 18.0, 18.0));
     }
 
     fn list_mut<R>(&self, ui: &mut Ui, f: impl FnOnce(&mut List) -> R) -> Option<R> {
@@ -1082,6 +1110,7 @@ impl MainWin {
                 .as_ref()
                 .is_some_and(|o| o.view.tab != v.tab || o.view.album != v.album);
             let empty_text = empty_list_text(v);
+            let located = old.as_ref().is_some_and(|o| o.view.located != v.located);
             let playlist_changed = old.as_ref().is_some_and(|o| o.view.playlist != v.playlist);
             let scale = ui.scale();
             ui.update::<List, _>(id, |l| {
@@ -1090,6 +1119,9 @@ impl MainWin {
                 l.set_data(list);
                 if tab_changed || playlist_changed {
                     l.set_scroll_pos(0.0);
+                }
+                if let Some(i) = l.playing().filter(|_| located) {
+                    l.reveal(i);
                 }
             });
             if covers_arrived {
@@ -1131,6 +1163,7 @@ impl MainWin {
         }
 
         self.place(ui);
+        self.place_locate(ui);
         self.update_animation(ui);
         ui.invalidate();
     }
@@ -1802,6 +1835,7 @@ impl Handler for MainWin {
             self.sync(ui, &s, false);
         }
         self.place(ui);
+        self.place_locate(ui);
     }
 
     fn paint(&mut self, ui: &Ui, p: &mut Painter) {
@@ -1992,6 +2026,7 @@ impl Handler for MainWin {
             EventKind::Clicked if is(ids.add) || is(ids.empty_add) => {
                 self.sh.cmd(Command::AddMusicFolder);
             }
+            EventKind::Clicked if is(ids.locate) => self.sh.cmd(Command::Locate),
             EventKind::Clicked if is(ids.open_folder) => self.sh.cmd(Command::OpenSongFolder),
             EventKind::Custom(BANNER_OPEN) if is(ids.banner) => {
                 self.sh.cmd(Command::OpenUpdate);
@@ -2120,6 +2155,10 @@ impl Handler for MainWin {
         let v = &s.view;
         if k.ctrl && k.vk == u16::from(b'F') {
             self.focus_search(ui);
+            return true;
+        }
+        if k.ctrl && k.vk == u16::from(b'L') {
+            self.sh.cmd(Command::Locate);
             return true;
         }
         if k.ctrl && k.vk == u16::from(b'T') {

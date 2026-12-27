@@ -36,8 +36,8 @@ use crate::covers::Cover;
 use crate::shell;
 use crate::ui::model::{
     Command, CoverId, CoverImage, Language, ListData, ListKind, Lyrics, NowPlaying, PlayState,
-    Player, PlaylistEntry, PlaylistView, Repeat, Row, Rows, SettingsState, SongKey, SongRow,
-    SongSource, Songs, SortKey, Summary, Tab, Target, UpNext, UpNextRow, UpdateInfo, ViewModel,
+    Player, PlaylistEntry, PlaylistSort, PlaylistView, Repeat, Row, Rows, SettingsState, SongKey,
+    SongRow, SongSource, Songs, Summary, Tab, Target, UpNext, UpNextRow, UpdateInfo, ViewModel,
     ViewState,
 };
 use crate::ui::text::{title_starts, tr};
@@ -168,6 +168,10 @@ pub struct Bridge {
     shell: Box<dyn Shell>,
     gen: Rc<Cell<u64>>,
     cache: RefCell<ListCache>,
+    /// See [`Bridge::sorted`].
+    sorted: RefCell<SortCache>,
+    /// How often [`Command::Locate`] was carried out.
+    located: Cell<u32>,
     covers: RefCell<CoverIds>,
     songs: RefCell<SongCache>,
     /// The jumping bars, once a window has shown them.
@@ -352,33 +356,43 @@ fn group_of(lib: &Library, t: &TrackInfo) -> GroupInfo {
 /// Sorts albums: title, artist, then what tells two alike apart.
 type AlbumKey = (Vec<u8>, Vec<u8>, String);
 
-/// Puts rows of a playlist in the order of their albums, A to Z; those of one
-/// album together, by disc, track number and file name.
-fn by_album(lib: &Library, list: &Playlist, rows: &mut [usize]) {
-    // An album's title is made a sort key once, not for each song.
-    let mut albums: HashMap<String, Rc<AlbumKey>> = HashMap::new();
-    let mut known: HashMap<usize, Rc<AlbumKey>> = HashMap::new();
-    let keyed = |g: GroupInfo| {
-        let k = (text::natural_key(&g.title), text::natural_key(&g.artist));
-        Rc::new((k.0, k.1, g.key))
-    };
-    let keys: HashMap<usize, _> = rows
-        .iter()
-        .map(|&r| {
+/// The rows of a playlist in this order.
+fn sorted_rows(lib: &Library, list: &Playlist, sort: PlaylistSort) -> Vec<usize> {
+    let mut rows: Vec<usize> = (0..list.len()).collect();
+    // (Stable sorts: the playlist's own order decides the rest.)
+    let key = |s: &str| text::natural_key(s);
+    match sort {
+        PlaylistSort::Own => {}
+        PlaylistSort::Newest => rows.reverse(),
+        PlaylistSort::Title => rows.sort_by_cached_key(|&r| {
             let t = &list[r];
-            let album = match lib_index(lib, t).and_then(|i| lib.album_of_track(i)) {
-                Some(a) => known.entry(a).or_insert_with(|| keyed(group_of(lib, t))),
-                None => albums
-                    .entry(Library::album_key(t))
-                    .or_insert_with(|| keyed(group_of(lib, t))),
-            };
-            let name = text::natural_key(paths::filename(&t.path));
-            (r, (Rc::clone(album), t.disc_no, t.track_no, name))
-        })
-        .collect();
-    // (Stable: the playlist's order decides the rest.)
-    rows.sort_by(|a, b| keys[a].cmp(&keys[b]));
+            (key(track_title(t)), key(&t.artist))
+        }),
+        PlaylistSort::Artist | PlaylistSort::Album => {
+            // An album's title is made a sort key once, not for each song.
+            let mut known: HashMap<usize, Rc<AlbumKey>> = HashMap::new();
+            let mut others: HashMap<String, Rc<AlbumKey>> = HashMap::new();
+            let keyed = |g: GroupInfo| Rc::new((key(&g.title), key(&g.artist), g.key));
+            rows.sort_by_cached_key(|&r| {
+                let t = &list[r];
+                let album = match lib_index(lib, t).and_then(|i| lib.album_of_track(i)) {
+                    Some(a) => known.entry(a).or_insert_with(|| keyed(group_of(lib, t))),
+                    None => others
+                        .entry(Library::album_key(t))
+                        .or_insert_with(|| keyed(group_of(lib, t))),
+                };
+                let artist = (sort == PlaylistSort::Artist).then(|| key(&t.artist));
+                let name = key(paths::filename(&t.path));
+                (artist, Rc::clone(album), t.disc_no, t.track_no, name)
+            });
+        }
+    }
+    rows
 }
+
+/// What [`sorted_rows`] made last, and of what: playlist, its version, the
+/// library's version, the order.
+type SortCache = Option<((PlaylistId, u64, u64, PlaylistSort), Rc<Vec<usize>>)>;
 
 impl Bridge {
     /// A bridge for `app`; `shell` does the platform's part.
@@ -391,6 +405,8 @@ impl Bridge {
                 gen: u64::MAX,
                 ..ListCache::default()
             }),
+            sorted: RefCell::default(),
+            located: Cell::new(0),
             covers: RefCell::new(CoverIds::default()),
             songs: RefCell::new(SongCache {
                 songs: Songs {
@@ -552,11 +568,17 @@ impl Bridge {
                 let r = ListRef::User(*id);
                 let mut rows = a.list_rows(r);
                 let view = a.playlist(*id).map(|l| l.view).unwrap_or_default();
-                d.plain = view == PlaylistView::Songs;
-                d.sorted = view == PlaylistView::Albums;
+                d.plain = !view.headings();
+                d.sorted = view.sort != PlaylistSort::Own;
                 if let Some(list) = a.list(r) {
                     if d.sorted {
-                        by_album(lib, list, &mut rows);
+                        let all = self.sorted(a, *id);
+                        if rows.len() == all.len() {
+                            rows = all.to_vec();
+                        } else {
+                            let found: HashSet<usize> = rows.into_iter().collect();
+                            rows = all.iter().copied().filter(|r| found.contains(r)).collect();
+                        }
                     }
                     self.grouped(a, rows.iter().map(|&i| (i, &list[i])), &mut d, &mut map);
                     d.summary = Summary::Songs {
@@ -666,6 +688,22 @@ impl Bridge {
             }
         }
         (d, ctx, map)
+    }
+
+    /// The rows of a playlist in the order it is shown in (sorted again only
+    /// after a change).
+    fn sorted(&self, a: &App, id: PlaylistId) -> Rc<Vec<usize>> {
+        let Some(l) = a.playlist(id) else {
+            return Rc::default();
+        };
+        let of = (id, l.list.version(), a.library().version(), l.view.sort);
+        let mut c = self.sorted.borrow_mut();
+        if let Some((_, rows)) = c.as_ref().filter(|c| c.0 == of) {
+            return Rc::clone(rows);
+        }
+        let rows = Rc::new(sorted_rows(a.library(), &l.list, l.view.sort));
+        *c = Some((of, Rc::clone(&rows)));
+        rows
     }
 
     /// Consecutive tracks of the same album under one header (without the
@@ -1192,6 +1230,7 @@ impl ViewModel for Bridge {
                 playlist: Self::shown_playlist(a).map_or(0, ui_pid),
                 search: a.search(n.tab).to_owned(),
                 mini: n.mini,
+                located: self.located.get(),
                 empty_library: a.library().tracks().is_empty() && a.queue().is_empty() && !scanning,
             }
         })
@@ -1477,17 +1516,26 @@ impl ViewModel for Bridge {
                     self.shell.dialog(Dialog::DeletePlaylist(id));
                 }
             }
-            Command::SortPlaylist(id, key) => {
-                let key = match key {
-                    SortKey::Title => wp_core::playlist::SortKey::Title,
-                    SortKey::Artist => wp_core::playlist::SortKey::Artist,
-                    SortKey::Album => wp_core::playlist::SortKey::Album,
-                };
+            Command::KeepPlaylistOrder(id) => {
                 if let Some(id) = app_pid(id) {
+                    let rows = self.read(|a| self.sorted(a, id));
                     self.call(|a| {
-                        a.sort_playlist(id, key);
+                        let Some(view) = a.playlist(id).map(|l| l.view) else {
+                            return;
+                        };
+                        a.set_playlist_order(id, &rows);
+                        let sort = PlaylistSort::Own;
+                        a.set_playlist_view(id, PlaylistView { sort, ..view });
                     });
                 }
+            }
+            Command::Locate => {
+                let v = self.view();
+                if v.lyrics || v.mini || self.list().playing.is_none() {
+                    self.call(App::go_to_now_playing);
+                }
+                self.located.set(self.located.get().wrapping_add(1));
+                self.gen.set(self.gen.get() + 1);
             }
             Command::ImportPlaylist => self.shell.dialog(Dialog::ImportPlaylist),
             Command::ExportPlaylist(id) => {
@@ -1709,7 +1757,10 @@ mod tests {
         tweak: impl FnOnce(&mut crate::app::AppConfig),
     ) -> Fx {
         // Most of these tests are about playlists with album headings.
-        app::FIRST_VIEW.set(PlaylistView::AlbumsInOrder);
+        app::FIRST_VIEW.set(PlaylistView {
+            albums: true,
+            ..PlaylistView::default()
+        });
         let m = tmp.path("Music");
         paths::create_dirs(&m).unwrap();
         for f in files {
@@ -3408,7 +3459,7 @@ mod tests {
             Command::ShowPlaylist(0),
             Command::ShowPlaylist(77),
             Command::RenamePlaylist(77, "x".into()),
-            Command::SortPlaylist(77, SortKey::Title),
+            Command::KeepPlaylistOrder(77),
             Command::DeletePlaylist(0),
             Command::ExportPlaylist(0),
             Command::RemoveMusicFolder(9),
@@ -3837,10 +3888,18 @@ mod tests {
 
     #[test]
     fn each_playlist_has_its_own_view() {
+        const AZ: PlaylistView = PlaylistView {
+            sort: PlaylistSort::Album,
+            albums: true,
+        };
+        const IN_ORDER: PlaylistView = PlaylistView {
+            sort: PlaylistSort::Own,
+            albums: true,
+        };
         let tmp = TempDir::new("bridge_views");
         let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
         // (The other tests here are about the headings.)
-        app::FIRST_VIEW.set(PlaylistView::Songs);
+        app::FIRST_VIEW.set(PlaylistView::default());
         let t = f.app.borrow().library().tracks().to_vec();
         let mixed = [&t[3], &t[1], &t[2], &t[0]].map(TrackInfo::clone);
         let id = f.app.borrow_mut().new_playlist_with("Mix", &mixed);
@@ -3865,7 +3924,7 @@ mod tests {
         assert_eq!(titles(&l), ["01 Dawn", "02 Night", "02 Noon", "01 Dusk"]);
 
         // A to Z: each album once, its songs by track number.
-        let l = show(&mut f, id, Some(PlaylistView::Albums));
+        let l = show(&mut f, id, Some(AZ));
         assert_eq!((l.plain, l.sorted), (false, true));
         let az = [
             "[Alpha]", "01 Dawn", "02 Noon", "[Beta]", "01 Dusk", "02 Night",
@@ -3888,24 +3947,129 @@ mod tests {
 
         // The other one is as it was, and the own order comes back.
         assert!(show(&mut f, other, None).plain);
-        let l = show(&mut f, id, Some(PlaylistView::AlbumsInOrder));
+        let l = show(&mut f, id, Some(IN_ORDER));
         assert_eq!(
             titles(&l),
             ["[Alpha]", "01 Dawn", "02 Noon", "[Beta]", "01 Dusk"]
         );
-        let l = show(&mut f, other, Some(PlaylistView::Albums));
+        let l = show(&mut f, other, Some(AZ));
         assert!(l.sorted);
         let saved = |f: &Fx| {
             let a = f.app.borrow();
             std::fs::read_to_string(paths::join(a.data_dir(), "settings.ini")).unwrap()
         };
         let ini = saved(&f);
-        assert!(ini.contains("playlists.view.1=order") && ini.contains("playlists.view.2=albums"));
+        assert!(
+            ini.contains("playlists.view.1=order+albums")
+                && ini.contains("playlists.view.2=album+albums")
+        );
         let views: Vec<PlaylistView> = f.b.playlists().iter().map(|p| p.view).collect();
-        assert_eq!(views, [PlaylistView::AlbumsInOrder, PlaylistView::Albums]);
-        let l = show(&mut f, id, Some(PlaylistView::Songs));
+        assert_eq!(views, [IN_ORDER, AZ]);
+        let l = show(&mut f, id, Some(PlaylistView::default()));
         assert_eq!(titles(&l), ["01 Dawn", "02 Noon", "01 Dusk"]);
         assert!(!saved(&f).contains("playlists.view.1"));
+    }
+
+    #[test]
+    fn a_playlist_is_shown_in_every_order() {
+        let tmp = TempDir::new("bridge_orders");
+        let mut f = fixture(&tmp, &[], |_, _| {}, |_| {});
+        let song = |title: &str, artist: &str, album: &str, no| TrackInfo {
+            path: tmp.path(&format!("far/{title}.mp3")),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            track_no: no,
+            state: wp_core::track::TrackState::Loaded,
+            ..TrackInfo::default()
+        };
+        let t = [
+            song("Zebra", "林晓雨", "Two", 2),
+            song("apple 10", "Mira", "One", 1),
+            song("Apple 2", "Lily", "Two", 1),
+            song("晴天", "Mira", "Another", 1),
+        ];
+        let id = f.app.borrow_mut().new_playlist_with("Mix", &t);
+        f.app.borrow_mut().show_playlist(id);
+        let mut by = |sort| {
+            let v = PlaylistView {
+                sort,
+                albums: false,
+            };
+            f.b.command(Command::SetPlaylistView(ui_pid(id), v));
+            f.b.gen.set(f.b.gen.get() + 1);
+            let l = f.b.list();
+            assert_eq!(l.sorted, sort != PlaylistSort::Own);
+            titles(&l)
+        };
+        let own = ["Zebra", "apple 10", "Apple 2", "晴天"];
+        assert_eq!(by(PlaylistSort::Own), own);
+        // Numbers count as numbers, Chinese as pinyin (qing, lin).
+        assert_eq!(
+            by(PlaylistSort::Title),
+            ["Apple 2", "apple 10", "晴天", "Zebra"]
+        );
+        assert_eq!(
+            by(PlaylistSort::Artist),
+            ["Apple 2", "Zebra", "晴天", "apple 10"]
+        );
+        assert_eq!(
+            by(PlaylistSort::Album),
+            ["晴天", "apple 10", "Apple 2", "Zebra"]
+        );
+        assert_eq!(
+            by(PlaylistSort::Newest),
+            ["晴天", "Apple 2", "apple 10", "Zebra"]
+        );
+        assert_eq!(by(PlaylistSort::Own), own, "nothing was changed");
+        // Searched, it stays in its order.
+        by(PlaylistSort::Newest);
+        f.b.command(Command::Search("apple".into()));
+        assert_eq!(titles(&f.b.list()), ["Apple 2", "apple 10"]);
+        f.b.command(Command::Search(String::new()));
+        // A song added later is sorted in.
+        f.app
+            .borrow_mut()
+            .add_to_playlist(id, &[song("New", "A", "B", 1)]);
+        f.b.gen.set(f.b.gen.get() + 1);
+        assert_eq!(titles(&f.b.list())[0], "New");
+        // Kept: now it is the own order.
+        f.b.command(Command::KeepPlaylistOrder(ui_pid(id)));
+        let l = f.b.list();
+        assert!(!l.sorted);
+        assert_eq!(titles(&l), ["New", "晴天", "Apple 2", "apple 10", "Zebra"]);
+    }
+
+    #[test]
+    fn locate_goes_to_the_song_playing_now() {
+        let tmp = TempDir::new("bridge_locate");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        // Nothing plays: nothing happens.
+        f.b.command(Command::Locate);
+        assert_eq!(f.b.view().tab, Tab::Albums);
+        let t = f.app.borrow().library().tracks().to_vec();
+        let id = f.app.borrow_mut().new_playlist_with("Mix", &t);
+        f.b.command(Command::ShowPlaylist(ui_pid(id)));
+        let l = f.b.list();
+        f.b.command(Command::Play(rows(&l, &[1])));
+        // From another tab and from the lyrics, past a search that hides it.
+        f.b.command(Command::Search("night".into()));
+        f.b.command(Command::SetTab(Tab::History));
+        f.b.command(Command::SetLyrics(true));
+        let before = f.b.view().located;
+        f.b.command(Command::Locate);
+        let v = f.b.view();
+        assert_eq!(
+            (v.tab, v.playlist, v.lyrics),
+            (Tab::Playlist, ui_pid(id), false)
+        );
+        assert_eq!((v.search.as_str(), v.located), ("", before + 1));
+        assert_eq!(f.b.list().playing, Some(1));
+        // On a list that has it, it stays there.
+        f.b.command(Command::SetTab(Tab::Songs));
+        f.b.command(Command::Locate);
+        assert_eq!(f.b.view().tab, Tab::Songs);
+        assert!(f.b.list().playing.is_some());
     }
 
     #[test]
@@ -4153,12 +4317,15 @@ mod tests {
             titles(&f.b.list()),
             ["[Alpha]", "02 Noon", "[Beta]", "02 Night", "01 Dusk", "[Alpha]", "01 Dawn"]
         );
-        f.b.command(Command::SortPlaylist(pls[0].id, SortKey::Title));
+        let by = |sort| PlaylistView { sort, albums: true };
+        f.b.command(Command::SetPlaylistView(pls[0].id, by(PlaylistSort::Title)));
+        f.b.command(Command::KeepPlaylistOrder(pls[0].id));
+        assert_eq!(f.b.playlists()[0].view, by(PlaylistSort::Own));
         assert_eq!(
             titles(&f.b.list()),
             ["[Alpha]", "01 Dawn", "[Beta]", "01 Dusk", "02 Night", "[Alpha]", "02 Noon"]
         );
-        f.b.command(Command::SortPlaylist(pls[0].id, SortKey::Album));
+        f.b.command(Command::SetPlaylistView(pls[0].id, by(PlaylistSort::Album)));
         assert_eq!(
             titles(&f.b.list()),
             ["[Alpha]", "01 Dawn", "02 Noon", "[Beta]", "01 Dusk", "02 Night"]

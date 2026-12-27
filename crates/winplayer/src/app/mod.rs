@@ -91,7 +91,7 @@ pub use notices::{
 };
 #[cfg(test)]
 pub(crate) use playlists::FIRST_VIEW;
-pub use playlists::{PlaylistView, Playlists, UserList};
+pub use playlists::{PlaylistSort, PlaylistView, Playlists, UserList};
 pub use queue::Queue;
 pub use session::QUEUE_FILE_NAME;
 pub use types::*;
@@ -2518,12 +2518,15 @@ impl App {
         true
     }
 
-    /// Sorts a playlist.
-    pub fn sort_playlist(&mut self, id: PlaylistId, key: SortKey) -> bool {
+    /// Makes this the playlist's own order: `order` names each of its rows
+    /// once. False if it is that already.
+    pub fn set_playlist_order(&mut self, id: PlaylistId, order: &[usize]) -> bool {
         let Some(l) = self.playlists.get_mut(id) else {
             return false;
         };
-        l.list.sort(key, false);
+        if !l.list.reorder(order) {
+            return false;
+        }
         self.list_changed(ListRef::User(id));
         true
     }
@@ -2636,6 +2639,31 @@ impl App {
         self.nav.lyrics = false;
         self.nav.album = None;
         self.emit(AppEvent::NavChanged);
+    }
+
+    /// Goes to the list the song playing now came from, or to one that has it.
+    /// (The search there is cleared: it may hide the song.)
+    pub fn go_to_now_playing(&mut self) {
+        let Some(t) = self.now_playing() else {
+            return;
+        };
+        let known = self
+            .library
+            .find_track(&t.path, if t.cue { t.start } else { 0.0 })
+            .is_some();
+        self.set_mini(false);
+        match self.queue.source().clone() {
+            QueueSource::List(ListRef::User(id)) if self.playlist(id).is_some() => {
+                self.show_playlist(id);
+            }
+            QueueSource::List(ListRef::History) => self.set_tab(Tab::History),
+            QueueSource::Album(key) if self.library.find_album(&key).is_some() => {
+                self.open_album(&key);
+            }
+            _ if known => self.set_tab(Tab::Songs),
+            _ => self.set_tab(Tab::History),
+        }
+        self.set_search(self.nav.tab, "");
     }
 
     /// Opens / closes the Lyrics view.

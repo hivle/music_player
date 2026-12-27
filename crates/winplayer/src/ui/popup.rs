@@ -558,22 +558,30 @@ pub(super) fn context_len(kind: ListKind) -> Vec<Item> {
 }
 
 /// How a playlist is shown: each has its own choice.
-fn view_items(p: &PlaylistEntry) -> impl Iterator<Item = Item> + '_ {
-    let head = Item::Header(tr("Show as", "显示方式").into());
-    let views = PlaylistView::ALL.into_iter().map(|v| {
-        let label = match v {
-            PlaylistView::Songs => tr("Song list", "歌曲列表"),
-            PlaylistView::Albums => tr("Albums A–Z", "按专辑分组"),
-            PlaylistView::AlbumsInOrder => tr("Albums, playlist order", "专辑（歌单顺序）"),
-        };
+fn view_items(p: &PlaylistEntry) -> [Item; 2] {
+    let v = p.view;
+    let headings = PlaylistView {
+        albums: !v.albums,
+        ..v
+    };
+    [
+        entry(tr("Sort by", "排序方式"), Act::Sub(PopupReq::SortBy(p.id))),
         with(
-            entry(label, Act::Cmd(Command::SetPlaylistView(p.id, v))),
+            entry(
+                tr("Album headings", "显示专辑标题"),
+                Act::Cmd(Command::SetPlaylistView(p.id, headings)),
+            ),
             |e| {
-                e.mark = if p.view == v { Mark::Radio } else { Mark::None };
+                e.mark = if v.headings() {
+                    Mark::Check
+                } else {
+                    Mark::None
+                };
+                // (By title every song would get one.)
+                e.enabled = v.sort != PlaylistSort::Title;
             },
-        )
-    });
-    std::iter::once(head).chain(views)
+        ),
+    ]
 }
 
 fn context_items(rows: &Rows, kind: ListKind) -> Vec<Item> {
@@ -986,21 +994,38 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
             menu(items, 150.0, true)
         }
         PopupReq::SortBy(id) => {
-            let items = vec![
+            let Some(p) = s.playlists.iter().find(|p| p.id == *id) else {
+                return menu(Vec::new(), 176.0, true);
+            };
+            let mut items: Vec<Item> = PlaylistSort::ALL
+                .into_iter()
+                .map(|sort| {
+                    let label = match sort {
+                        PlaylistSort::Own => tr("My order", "我的顺序"),
+                        PlaylistSort::Title => tr("Title", "标题"),
+                        PlaylistSort::Artist => tr("Artist", "歌手"),
+                        PlaylistSort::Album => tr("Album", "专辑"),
+                        PlaylistSort::Newest => tr("Last added first", "最近添加在前"),
+                    };
+                    let view = PlaylistView { sort, ..p.view };
+                    with(
+                        entry(label, Act::Cmd(Command::SetPlaylistView(p.id, view))),
+                        |e| {
+                            let now = p.view.sort == sort;
+                            e.mark = if now { Mark::Radio } else { Mark::None };
+                        },
+                    )
+                })
+                .collect();
+            items.push(Item::Sep);
+            items.push(with(
                 entry(
-                    tr("Title", "标题"),
-                    Act::Cmd(Command::SortPlaylist(*id, SortKey::Title)),
+                    tr("Keep as my order", "设为我的顺序"),
+                    Act::Cmd(Command::KeepPlaylistOrder(p.id)),
                 ),
-                entry(
-                    tr("Artist", "歌手"),
-                    Act::Cmd(Command::SortPlaylist(*id, SortKey::Artist)),
-                ),
-                entry(
-                    tr("Album", "专辑"),
-                    Act::Cmd(Command::SortPlaylist(*id, SortKey::Album)),
-                ),
-            ];
-            menu(items, 140.0, true)
+                |e| e.enabled = p.view.sort != PlaylistSort::Own,
+            ));
+            menu(items, 176.0, true)
         }
         PopupReq::AskClose => Body::Ask(AskBody {
             to: s.settings.background.unwrap_or(Background::Tray),

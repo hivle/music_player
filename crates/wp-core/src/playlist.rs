@@ -755,15 +755,31 @@ impl Playlist {
             SortKey::Random => shuffle_slice(&mut self.items, &mut self.rng),
             _ => {
                 let order = self.sorted_order(key, descending);
-                if order.iter().enumerate().all(|(i, &o)| i == o) {
-                    return;
-                }
-                let mut old = std::mem::take(&mut self.items);
-                self.items = order.iter().map(|&i| std::mem::take(&mut old[i])).collect();
+                self.reorder(&order);
+                return;
             }
         }
         self.rebuild_index();
         self.touch();
+    }
+
+    /// Puts the rows in this order (each of them once). False if it is no
+    /// such order, or the one they are in.
+    pub fn reorder(&mut self, order: &[usize]) -> bool {
+        let n = self.items.len();
+        let mut seen = vec![false; n];
+        let each_once = order.len() == n
+            && order
+                .iter()
+                .all(|&i| i < n && !std::mem::replace(&mut seen[i], true));
+        if !each_once || order.iter().enumerate().all(|(i, &o)| i == o) {
+            return false;
+        }
+        let mut old = std::mem::take(&mut self.items);
+        self.items = order.iter().map(|&i| std::mem::take(&mut old[i])).collect();
+        self.rebuild_index();
+        self.touch();
+        true
     }
 
     /// Row order for a key sort. Each text key is folded and turned into a

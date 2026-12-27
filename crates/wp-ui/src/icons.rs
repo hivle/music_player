@@ -35,6 +35,8 @@ pub enum Icon {
     CapClose,
     /// Magnifier, 14 (uses the colour).
     Search,
+    /// Cross hairs: where is the song playing now, 14 (uses the colour).
+    Locate,
     /// Playlist tab / picker, 14.
     Playlist,
     /// Albums tab (disc), 14.
@@ -105,6 +107,7 @@ impl Icon {
             | Icon::Pin
             | Icon::Pinned
             | Icon::Search
+            | Icon::Locate
             | Icon::Playlist
             | Icon::Albums
             | Icon::Songs => (14.0, 14.0),
@@ -330,6 +333,18 @@ pub fn draw(p: &mut Painter, icon: Icon, dest: Rect, color: Rgba) {
         Icon::Search => {
             stroke_ellipse_w(p, circle(5.8, 5.8, 4.0), color, 1.5);
             p.line((9.0, 9.0), (12.6, 12.6), color, 2.2, Stroke::Round);
+        }
+        Icon::Locate => {
+            stroke_ellipse_w(p, circle(7.0, 7.0, 4.2), color, 1.3);
+            p.fill_ellipse(circle(7.0, 7.0, 1.5), color);
+            for (a, b) in [
+                ((7.0, 0.8), (7.0, 3.2)),
+                ((7.0, 10.8), (7.0, 13.2)),
+                ((0.8, 7.0), (3.2, 7.0)),
+                ((10.8, 7.0), (13.2, 7.0)),
+            ] {
+                p.line(a, b, color, 1.3, Stroke::Round);
+            }
         }
         Icon::Playlist => {
             let bars = t.pick(Rgba::hex(0x4d5660), Rgba::hex(0xc9d3dd));

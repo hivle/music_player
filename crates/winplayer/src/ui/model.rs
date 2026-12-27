@@ -17,7 +17,7 @@
 //! * When state changes for any other reason (engine events, scan results,
 //!   a decoded cover), call [`super::Screens::refresh`].
 
-pub use crate::app::PlaylistView;
+pub use crate::app::{PlaylistSort, PlaylistView};
 pub use crate::update::{Failure as UpdateFailure, Step as UpdateStep};
 use std::rc::Rc;
 
@@ -132,6 +132,8 @@ pub struct ViewState {
     pub search: String,
     /// Mini mode is on.
     pub mini: bool,
+    /// Goes up with each [`Command::Locate`]: scroll to the playing row.
+    pub located: u32,
     /// No music in the library and nothing playing: the empty state.
     pub empty_library: bool,
 }
@@ -494,17 +496,6 @@ pub enum Target {
     New(String),
 }
 
-/// Sort order for a playlist (picker right-click → Sort by).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SortKey {
-    /// By title.
-    Title,
-    /// By artist, then album.
-    Artist,
-    /// By album, then track number.
-    Album,
-}
-
 /// What the screens ask the app to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -572,8 +563,8 @@ pub enum Command {
     RenamePlaylist(u64, String),
     /// Delete a playlist (the app asks first if it is not empty).
     DeletePlaylist(u64),
-    /// Sort a playlist.
-    SortPlaylist(u64, SortKey),
+    /// Make the order a playlist is shown in its own.
+    KeepPlaylistOrder(u64),
     /// Import a .m3u / .m3u8 as a new playlist (file dialog).
     ImportPlaylist,
     /// Export a playlist as .m3u8 (file dialog).
@@ -633,6 +624,8 @@ pub enum Command {
     SetBars(bool),
     /// "Same loudness for every song" on / off.
     SetSameLoudness(bool),
+    /// Show the song playing now in the list it plays from.
+    Locate,
     /// How a playlist is shown.
     SetPlaylistView(u64, PlaylistView),
     /// Resume the last song on start.
