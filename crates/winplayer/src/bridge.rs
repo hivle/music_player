@@ -311,16 +311,6 @@ fn lib_index(lib: &Library, t: &TrackInfo) -> Option<usize> {
     lib.find_track(&t.path, if t.cue { t.start } else { 0.0 })
 }
 
-/// The file whose cover a track is shown with: its album's (one picture for
-/// all of them), or its own if no album is known: what is grouped then is
-/// only what lies in one folder.
-pub(crate) fn cover_path_of(lib: &Library, t: &TrackInfo) -> String {
-    if t.album.trim().is_empty() {
-        return t.path.clone();
-    }
-    group_of(lib, t).cover_path
-}
-
 fn group_of(lib: &Library, t: &TrackInfo) -> GroupInfo {
     if let Some(a) = lib_index(lib, t)
         .and_then(|i| lib.album_of_track(i))
@@ -352,6 +342,10 @@ fn group_of(lib: &Library, t: &TrackInfo) -> GroupInfo {
         cover_path: t.path.clone(),
     }
 }
+
+/// A cover from this size on (device pixels) is the one of the song playing
+/// now.
+const BIG_COVER: u32 = 56;
 
 /// Sorts albums: title, artist, then what tells two alike apart.
 type AlbumKey = (Vec<u8>, Vec<u8>, String);
@@ -519,13 +513,13 @@ impl Bridge {
         }
     }
 
-    fn track_row(&self, lib: &Library, t: &TrackInfo, number: u32) -> Row {
+    fn track_row(&self, t: &TrackInfo, number: u32) -> Row {
         Row::Track {
             number,
             title: track_title(t).to_owned(),
             artist: t.artist.clone(),
             seconds: track_seconds(t).round() as u32,
-            cover: self.cover_id(&cover_path_of(lib, t)),
+            cover: self.cover_id(&t.path),
             played_at: String::new(),
             plays: 0,
         }
@@ -646,7 +640,7 @@ impl Bridge {
                             d.playing = Some(d.rows.len());
                         }
                         secs += track_seconds(t).round() as u64;
-                        d.rows.push(self.track_row(lib, t, n as u32 + 1));
+                        d.rows.push(self.track_row(t, n as u32 + 1));
                         map.push(RowRef::Lib(ti));
                     }
                     d.summary = Summary::Songs {
@@ -668,17 +662,12 @@ impl Bridge {
                     if playing == Some(ti) {
                         d.playing = Some(d.rows.len());
                     }
-                    let cover = lib
-                        .album_of_track(ti)
-                        .filter(|_| !t.album.trim().is_empty())
-                        .and_then(|al| lib.albums().get(al))
-                        .map_or(t.path.as_str(), |al| al.cover_path.as_str());
                     d.rows.push(Row::Track {
                         number: 0,
                         title: track_title(t).to_owned(),
                         artist: t.artist.clone(),
                         seconds: track_seconds(t).round() as u32,
-                        cover: self.cover_id(cover),
+                        cover: self.cover_id(&t.path),
                         played_at: String::new(),
                         plays: 0,
                     });
@@ -721,50 +710,44 @@ impl Bridge {
         // path comparison.
         let playing_lib = a.now_playing().and_then(|t| lib_index(lib, t));
         let mut last: Option<String> = None;
-        let mut last_cover = CoverId::NONE;
         let mut n = 0u32;
         for (row, t) in rows {
             let ti = lib_index(lib, t);
-            // A library album: its strings are copied only for a header,
-            // and its cover is looked up once per group.
-            let cover = match ti
+            // A library album: its strings are copied only for a header.
+            match ti
                 .and_then(|i| lib.album_of_track(i))
                 .and_then(|ai| lib.albums().get(ai))
             {
                 Some(al) => {
                     if last.as_deref() != Some(al.key.as_str()) {
-                        last_cover = self.cover_id(&al.cover_path);
                         if !d.plain {
                             d.rows.push(Row::Group {
                                 title: al.title.clone(),
                                 artist: al.artist.clone(),
                                 year: al.year,
-                                cover: last_cover,
+                                cover: self.cover_id(&al.cover_path),
                             });
                             map.push(RowRef::Header);
                         }
                         last = Some(al.key.clone());
                         n = 0;
                     }
-                    last_cover
                 }
                 None => {
                     let g = group_of(lib, t);
-                    let cover = self.cover_id(&g.cover_path);
                     if !d.plain && last.as_deref() != Some(g.key.as_str()) {
                         d.rows.push(Row::Group {
                             title: g.title,
                             artist: g.artist,
                             year: g.year,
-                            cover,
+                            cover: self.cover_id(&g.cover_path),
                         });
                         map.push(RowRef::Header);
                         last = Some(g.key);
                         n = 0;
                     }
-                    cover
                 }
-            };
+            }
             n += 1;
             if d.playing.is_none()
                 && !matches!((ti, playing_lib), (Some(x), Some(y)) if x != y)
@@ -777,7 +760,8 @@ impl Bridge {
                 title: track_title(t).to_owned(),
                 artist: t.artist.clone(),
                 seconds: track_seconds(t).round() as u32,
-                cover,
+                // Its own: songs of one album may have different ones.
+                cover: self.cover_id(&t.path),
                 played_at: String::new(),
                 plays: 0,
             });
@@ -787,7 +771,6 @@ impl Bridge {
 
     /// History: newest first under day headers, with clock times.
     fn history_rows(&self, a: &App, d: &mut ListData, map: &mut Vec<RowRef>) {
-        let lib = a.library();
         let h = a.history();
         let list = h.list();
         let rows = a.list_rows(ListRef::History);
@@ -828,7 +811,7 @@ impl Bridge {
                 if now {
                     d.playing = Some(d.rows.len());
                 }
-                let mut row = self.track_row(lib, t, 0);
+                let mut row = self.track_row(t, 0);
                 if let Row::Track {
                     played_at, plays, ..
                 } = &mut row
@@ -1267,7 +1250,7 @@ impl ViewModel for Bridge {
                 artist: t.artist.clone(),
                 album,
                 year: if t.year > 0 { t.year } else { g.year },
-                cover: self.cover_id(&cover_path_of(a.library(), t)),
+                cover: self.cover_id(&t.path),
                 lrc_name: a.lyrics_file_hint().unwrap_or_default(),
                 from: Self::source_name(a),
                 index: a.now_playing_row().map_or(0, |r| r + 1),
@@ -1292,7 +1275,6 @@ impl ViewModel for Bridge {
                 return UpNext::default();
             }
             let un = a.up_next(8);
-            let lib = a.library();
             let q = a.queue();
             UpNext {
                 source: Self::source_name(a),
@@ -1304,7 +1286,7 @@ impl ViewModel for Bridge {
                         title: track_title(t).to_owned(),
                         artist: t.artist.clone(),
                         seconds: track_seconds(t).round() as u32,
-                        cover: self.cover_id(&cover_path_of(lib, t)),
+                        cover: self.cover_id(&t.path),
                     })
                     .collect(),
                 total: un.rows.len() + un.more,
@@ -1366,6 +1348,15 @@ impl ViewModel for Bridge {
 
     fn cover(&self, id: CoverId, px: u32) -> Option<Rc<CoverImage>> {
         let path = self.cover_path(id)?;
+        if px >= BIG_COVER {
+            // The next song's too, so that it is there when the song starts.
+            self.read_opt(|a| {
+                let next = a.up_next(1).rows.first().and_then(|&r| a.queue().get(r));
+                if let Some(t) = next.filter(|_| a.now_playing().is_some()) {
+                    a.covers().get(&a.cover_source(&t.path), px);
+                }
+            });
+        }
         self.read_opt(|a| match a.covers().get(&a.cover_source(&path), px) {
             // A nearer size is still decoding: wait for it (the screens keep
             // what they got, so an inexact image would stick).
@@ -1923,10 +1914,7 @@ mod tests {
                 title: "02 Noon".into(),
                 artist: String::new(),
                 seconds: 0,
-                cover: match &l.rows[1] {
-                    Row::Track { cover, .. } => *cover,
-                    _ => CoverId::NONE,
-                },
+                cover: cover_of(&s.rows[3]),
                 played_at: String::new(),
                 plays: 0,
             }
@@ -2408,8 +2396,7 @@ mod tests {
         assert_eq!(f.b.list().rows, l.rows);
     }
 
-    /// Gives [`FOUR_SONGS`] their folders as albums. (Without an album each
-    /// song has its own cover.)
+    /// Gives [`FOUR_SONGS`] their folders as albums.
     fn tag_albums(music: &str) {
         for f in FOUR_SONGS {
             let (path, album) = (paths::join(music, f), f.split('/').next().unwrap());
@@ -2418,7 +2405,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_of_one_album_share_one_cover() {
+    fn a_song_has_its_own_cover_in_every_view() {
         let tmp = TempDir::new("bridge_cover_ids");
         let mut f = fixture(&tmp, &FOUR_SONGS, |music, _| tag_albums(music), |_| {});
         let far = tmp.path("far");
@@ -2436,35 +2423,34 @@ mod tests {
         // [Alpha] Dawn Noon [Beta] Dusk [Far Album] One Two [Alpha] Noon
         assert_eq!(c.len(), 10);
         assert!(c.iter().all(|id| *id != CoverId::NONE));
-        assert_eq!((c[0], c[1]), (c[2], c[2]), "a group and its rows");
+        // A heading shows its album's first song, and each song itself.
+        assert_eq!(c[0], c[1]);
+        assert_ne!(c[1], c[2], "songs of one album may have different covers");
         assert_eq!(c[3], c[4]);
         assert_ne!(c[0], c[3], "another album, another cover");
-        assert_eq!(
-            (c[8], c[9]),
-            (c[0], c[0]),
-            "the same album again further down"
-        );
-        // Files outside the library have their own covers (their own
-        // embedded pictures); the group shows its first song's.
+        assert_eq!((c[8], c[9]), (c[0], c[2]), "the same again further down");
         assert_eq!(c[5], c[6]);
         assert_ne!(c[6], c[7]);
         assert!(c[6] != c[0] && c[6] != c[3] && c[7] != c[0] && c[7] != c[3]);
 
-        // Every other view gives the album the same id, so the screens
-        // decode and keep one image for it.
+        // Every other view gives a song the same id, so the screens decode
+        // and keep one image for it.
+        let noon = c[2];
         let alpha = c[0];
         let beta = c[3];
         f.b.command(Command::Play(rows(&l, &[1])));
         assert_eq!(f.b.now_playing().unwrap().cover, alpha);
         let up = f.b.up_next();
         let up_covers: Vec<CoverId> = up.rows.iter().map(|r| r.cover).collect();
-        assert_eq!(up_covers, [alpha, beta, c[6], c[7], alpha]);
+        assert_eq!(up_covers, [noon, beta, c[6], c[7], noon]);
         f.b.command(Command::SetTab(Tab::Songs));
         let s = f.b.list();
         assert_eq!(titles(&s), ["01 Dawn", "01 Dusk", "02 Night", "02 Noon"]);
+        let night = cover_of(&s.rows[2]);
+        assert!(!c.contains(&night));
         assert_eq!(
             s.rows.iter().map(cover_of).collect::<Vec<_>>(),
-            [alpha, beta, beta, alpha]
+            [alpha, beta, night, noon]
         );
         f.b.command(Command::SetTab(Tab::Albums));
         let a = f.b.list();
@@ -2474,10 +2460,11 @@ mod tests {
         );
         f.b.command(Command::OpenAlbum(rows(&a, &[1])));
         let page = f.b.list();
-        assert!(page.rows.iter().all(|r| cover_of(r) == beta));
+        let covers = |l: &ListData| l.rows.iter().map(cover_of).collect::<Vec<_>>();
+        assert_eq!(covers(&page), [beta, beta, night]);
         // The ids do not change when the list is built again.
         f.b.gen.set(f.b.gen.get() + 1);
-        assert!(f.b.list().rows.iter().all(|r| cover_of(r) == beta));
+        assert_eq!(covers(&f.b.list()), [beta, beta, night]);
         f.b.command(Command::SetTab(Tab::Playlist));
         assert_eq!(f.b.list().rows.iter().map(cover_of).collect::<Vec<_>>(), c);
     }
@@ -3063,12 +3050,12 @@ mod tests {
             assert_eq!(h.summary, Summary::History { plays: 7, days: 41 });
             // Nothing is playing: no row is "now".
             assert_eq!(h.playing, None);
-            // History rows are plain rows: no numbers, covers per album.
+            // History rows are plain rows: no numbers, their own covers.
             assert!(h
                 .rows
                 .iter()
                 .all(|r| !matches!(r, Row::Track { number, .. } if *number != 0)));
-            assert_eq!(cover_of(&h.rows[3]), cover_of(&h.rows[1]));
+            assert_ne!(cover_of(&h.rows[3]), cover_of(&h.rows[1]));
             assert_ne!(cover_of(&h.rows[4]), cover_of(&h.rows[1]));
 
             // A day header stands for that day's rows.

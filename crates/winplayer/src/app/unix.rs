@@ -68,7 +68,6 @@ use super::{
     lock, App, AppEvent, Background, Command, DialogKind, Host, Notice, PlaylistId, Timer, Wake,
     Waker,
 };
-use crate::bridge::cover_path_of;
 use crate::covers;
 use crate::shell::desktop::{DialogRequest, DialogResult, NowPlaying, TrackMeta};
 use crate::shell::instance_unix::{self, Instance, Request, Server};
@@ -849,15 +848,14 @@ impl Inner {
     }
 
     /// The largest thumbnail file of the track's cover that exists (the
-    /// cover cache writes them when the UI asks for a cover, which it does
-    /// for the album's).
+    /// cover cache writes them when the UI asks for a cover).
     fn cover_file(&self, a: &App, t: &TrackInfo) -> Option<String> {
         let path = t.path.as_str();
         let mut known = self.art.borrow_mut();
         if let Some((_, art)) = known.as_ref().filter(|(p, _)| p == path) {
             return art.clone();
         }
-        let source = a.cover_source(&cover_path_of(a.library(), t));
+        let source = a.cover_source(&t.path);
         let art = paths::file_stat(&source).and_then(|st| {
             let dir = paths::join(&a.data_dir, "covers");
             covers::BUCKETS
