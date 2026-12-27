@@ -17,6 +17,7 @@
 //! * When state changes for any other reason (engine events, scan results,
 //!   a decoded cover), call [`super::Screens::refresh`].
 
+pub use crate::app::PlaylistView;
 pub use crate::update::{Failure as UpdateFailure, Step as UpdateStep};
 use std::rc::Rc;
 
@@ -307,6 +308,8 @@ pub struct ListData {
     /// A playlist without album headings: its rows look like those of the
     /// Songs tab.
     pub plain: bool,
+    /// A playlist in another order than its own: songs cannot be dragged.
+    pub sorted: bool,
     /// The rows.
     pub rows: Vec<Row>,
     /// The row of the song playing now (a `Track`, or the `Album` holding it).
@@ -324,8 +327,8 @@ pub struct PlaylistEntry {
     pub name: String,
     /// Number of songs.
     pub songs: usize,
-    /// Shown without album headings.
-    pub plain: bool,
+    /// How it is shown.
+    pub view: PlaylistView,
     /// The queue was started from this playlist.
     pub playing: bool,
 }
@@ -630,8 +633,8 @@ pub enum Command {
     SetBars(bool),
     /// "Same loudness for every song" on / off.
     SetSameLoudness(bool),
-    /// A playlist's "Group by album": `true` = off, one plain list of songs.
-    SetPlaylistPlain(u64, bool),
+    /// How a playlist is shown.
+    SetPlaylistView(u64, PlaylistView),
     /// Resume the last song on start.
     SetResume(bool),
     /// Tray notification on track change on / off.

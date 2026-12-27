@@ -80,7 +80,7 @@ use wp_core::text;
 use wp_core::track::{TrackInfo, TrackState};
 use wp_ui::theme::Mode as ThemeMode;
 
-use crate::covers::{CodecFactory, CoverCache};
+use crate::covers::{CodecFactory, CoverCache, CoverState};
 
 pub use history::{History, TIMES_FILE_NAME};
 pub use host::*;
@@ -89,7 +89,9 @@ pub use lyrics::{lrc_name, EMBEDDED as EMBEDDED_LYRICS};
 pub use notices::{
     track_notice, UpdateConfig, UpdateNotice, TRACK_NOTICE_DELAY_MS, UPDATE_START_DELAY_MS,
 };
-pub use playlists::{Playlists, UserList};
+#[cfg(test)]
+pub(crate) use playlists::FIRST_VIEW;
+pub use playlists::{PlaylistView, Playlists, UserList};
 pub use queue::Queue;
 pub use session::QUEUE_FILE_NAME;
 pub use types::*;
@@ -1031,6 +1033,29 @@ impl App {
     /// The cover cache (ask it for covers from `&self` code).
     pub fn covers(&self) -> &CoverCache {
         &self.covers
+    }
+
+    /// Where the cover of the audio file `path` comes from: the file itself,
+    /// or, once it is known to have none, the next song of its album that is
+    /// not known to have none. (An album is asked for by its first song, and
+    /// albums are often put together from several places.)
+    pub fn cover_source(&self, path: &str) -> String {
+        /// So many songs are tried.
+        const TRIED: usize = 24;
+        let known_none = |p: &str| self.covers.state(p, 64) == CoverState::None;
+        let other = || {
+            let i = self.library.find_track(path, 0.0)?;
+            let tracks = self.library.tracks();
+            // (No album: only songs that lie in one folder.)
+            text::trim(&tracks[i].album).chars().next()?;
+            let album = &self.library.albums()[self.library.album_of_track(i)?];
+            let mut songs = album.tracks.iter().take(TRIED).map(|&t| &tracks[t].path);
+            songs.find(|p| !known_none(p)).cloned()
+        };
+        if !known_none(path) {
+            return path.to_owned();
+        }
+        other().unwrap_or_else(|| path.to_owned())
     }
 
     /// The queue's rows.
@@ -2383,9 +2408,9 @@ impl App {
         true
     }
 
-    /// "Group by album" of a playlist; `plain`: off.
-    pub fn set_playlist_plain(&mut self, id: PlaylistId, plain: bool) {
-        if self.playlists.set_plain(id, plain, &mut self.settings) {
+    /// Sets how a playlist is shown.
+    pub fn set_playlist_view(&mut self, id: PlaylistId, view: PlaylistView) {
+        if self.playlists.set_view(id, view, &mut self.settings) {
             let _ = self.settings.save();
             self.emit(AppEvent::PlaylistsChanged);
             self.emit(AppEvent::PlaylistContent(ListRef::User(id)));

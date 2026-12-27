@@ -24,6 +24,8 @@ use wp_audio::spectrum::Spectrum;
 use wp_core::history::song_key;
 use wp_core::library::Library;
 use wp_core::paths;
+use wp_core::playlist::Playlist;
+use wp_core::text;
 use wp_core::track::TrackInfo;
 
 use crate::app::{
@@ -34,8 +36,9 @@ use crate::covers::Cover;
 use crate::shell;
 use crate::ui::model::{
     Command, CoverId, CoverImage, Language, ListData, ListKind, Lyrics, NowPlaying, PlayState,
-    Player, PlaylistEntry, Repeat, Row, Rows, SettingsState, SongKey, SongRow, SongSource, Songs,
-    SortKey, Summary, Tab, Target, UpNext, UpNextRow, UpdateInfo, ViewModel, ViewState,
+    Player, PlaylistEntry, PlaylistView, Repeat, Row, Rows, SettingsState, SongKey, SongRow,
+    SongSource, Songs, SortKey, Summary, Tab, Target, UpNext, UpNextRow, UpdateInfo, ViewModel,
+    ViewState,
 };
 use crate::ui::text::{title_starts, tr};
 use crate::uninstall::{self, Places};
@@ -304,10 +307,13 @@ fn lib_index(lib: &Library, t: &TrackInfo) -> Option<usize> {
     lib.find_track(&t.path, if t.cue { t.start } else { 0.0 })
 }
 
-/// The file whose cover the screens show for a track: its album's in the
-/// library, else its own.
-#[cfg(not(windows))]
+/// The file whose cover a track is shown with: its album's (one picture for
+/// all of them), or its own if no album is known: what is grouped then is
+/// only what lies in one folder.
 pub(crate) fn cover_path_of(lib: &Library, t: &TrackInfo) -> String {
+    if t.album.trim().is_empty() {
+        return t.path.clone();
+    }
     group_of(lib, t).cover_path
 }
 
@@ -341,6 +347,37 @@ fn group_of(lib: &Library, t: &TrackInfo) -> GroupInfo {
         year: t.year,
         cover_path: t.path.clone(),
     }
+}
+
+/// Sorts albums: title, artist, then what tells two alike apart.
+type AlbumKey = (Vec<u8>, Vec<u8>, String);
+
+/// Puts rows of a playlist in the order of their albums, A to Z; those of one
+/// album together, by disc, track number and file name.
+fn by_album(lib: &Library, list: &Playlist, rows: &mut [usize]) {
+    // An album's title is made a sort key once, not for each song.
+    let mut albums: HashMap<String, Rc<AlbumKey>> = HashMap::new();
+    let mut known: HashMap<usize, Rc<AlbumKey>> = HashMap::new();
+    let keyed = |g: GroupInfo| {
+        let k = (text::natural_key(&g.title), text::natural_key(&g.artist));
+        Rc::new((k.0, k.1, g.key))
+    };
+    let keys: HashMap<usize, _> = rows
+        .iter()
+        .map(|&r| {
+            let t = &list[r];
+            let album = match lib_index(lib, t).and_then(|i| lib.album_of_track(i)) {
+                Some(a) => known.entry(a).or_insert_with(|| keyed(group_of(lib, t))),
+                None => albums
+                    .entry(Library::album_key(t))
+                    .or_insert_with(|| keyed(group_of(lib, t))),
+            };
+            let name = text::natural_key(paths::filename(&t.path));
+            (r, (Rc::clone(album), t.disc_no, t.track_no, name))
+        })
+        .collect();
+    // (Stable: the playlist's order decides the rest.)
+    rows.sort_by(|a, b| keys[a].cmp(&keys[b]));
 }
 
 impl Bridge {
@@ -472,7 +509,7 @@ impl Bridge {
             title: track_title(t).to_owned(),
             artist: t.artist.clone(),
             seconds: track_seconds(t).round() as u32,
-            cover: self.cover_id(&group_of(lib, t).cover_path),
+            cover: self.cover_id(&cover_path_of(lib, t)),
             played_at: String::new(),
             plays: 0,
         }
@@ -513,9 +550,14 @@ impl Bridge {
             Ctx::List(ListRef::User(id)) => {
                 d.kind = ListKind::Playlist;
                 let r = ListRef::User(*id);
-                let rows = a.list_rows(r);
-                d.plain = a.playlist(*id).is_some_and(|l| l.plain);
+                let mut rows = a.list_rows(r);
+                let view = a.playlist(*id).map(|l| l.view).unwrap_or_default();
+                d.plain = view == PlaylistView::Songs;
+                d.sorted = view == PlaylistView::Albums;
                 if let Some(list) = a.list(r) {
+                    if d.sorted {
+                        by_album(lib, list, &mut rows);
+                    }
                     self.grouped(a, rows.iter().map(|&i| (i, &list[i])), &mut d, &mut map);
                     d.summary = Summary::Songs {
                         songs: rows.len(),
@@ -606,6 +648,7 @@ impl Bridge {
                     }
                     let cover = lib
                         .album_of_track(ti)
+                        .filter(|_| !t.album.trim().is_empty())
                         .and_then(|al| lib.albums().get(al))
                         .map_or(t.path.as_str(), |al| al.cover_path.as_str());
                     d.rows.push(Row::Track {
@@ -782,7 +825,7 @@ impl Bridge {
         let mut c = self.cache.borrow_mut();
         c.gen = gen;
         let same_rows = c.ctx == ctx
-            && (c.data.kind, c.data.plain) == (data.kind, data.plain)
+            && (c.data.kind, c.data.plain, c.data.sorted) == (data.kind, data.plain, data.sorted)
             && c.data.rows == data.rows;
         if same_rows {
             data.id = c.data.id;
@@ -1185,7 +1228,7 @@ impl ViewModel for Bridge {
                 artist: t.artist.clone(),
                 album,
                 year: if t.year > 0 { t.year } else { g.year },
-                cover: self.cover_id(&g.cover_path),
+                cover: self.cover_id(&cover_path_of(a.library(), t)),
                 lrc_name: a.lyrics_file_hint().unwrap_or_default(),
                 from: Self::source_name(a),
                 index: a.now_playing_row().map_or(0, |r| r + 1),
@@ -1222,7 +1265,7 @@ impl ViewModel for Bridge {
                         title: track_title(t).to_owned(),
                         artist: t.artist.clone(),
                         seconds: track_seconds(t).round() as u32,
-                        cover: self.cover_id(&group_of(lib, t).cover_path),
+                        cover: self.cover_id(&cover_path_of(lib, t)),
                     })
                     .collect(),
                 total: un.rows.len() + un.more,
@@ -1239,7 +1282,7 @@ impl ViewModel for Bridge {
                     id: ui_pid(l.id),
                     name: l.list.name.clone(),
                     songs: l.list.len(),
-                    plain: l.plain,
+                    view: l.view,
                     playing: src == QueueSource::List(ListRef::User(l.id)),
                 })
                 .collect()
@@ -1284,7 +1327,7 @@ impl ViewModel for Bridge {
 
     fn cover(&self, id: CoverId, px: u32) -> Option<Rc<CoverImage>> {
         let path = self.cover_path(id)?;
-        self.read_opt(|a| match a.covers().get(&path, px) {
+        self.read_opt(|a| match a.covers().get(&a.cover_source(&path), px) {
             // A nearer size is still decoding: wait for it (the screens keep
             // what they got, so an inexact image would stick).
             Cover::Ready {
@@ -1501,9 +1544,9 @@ impl ViewModel for Bridge {
             Command::SetMenuBarTitle(on) => self.call(|a| a.set_menu_bar_title(on)),
             Command::SetTrayOnly(on) => self.call(|a| a.set_tray_only(on)),
             Command::SetBars(on) => self.call(|a| a.set_bars(on)),
-            Command::SetPlaylistPlain(id, on) => {
+            Command::SetPlaylistView(id, view) => {
                 if let Some(id) = app_pid(id) {
-                    self.call(|a| a.set_playlist_plain(id, on));
+                    self.call(|a| a.set_playlist_view(id, view));
                 }
             }
             Command::SetSameLoudness(on) => self.call(|a| a.set_same_loudness(on)),
@@ -1587,7 +1630,7 @@ impl ViewModel for Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::testutil::{write_wav, Harness, TempDir};
+    use crate::app::testutil::{write_wav, write_wav_tagged, Harness, TempDir};
     use crate::app::AppEvent;
 
     /// Runs App calls directly and records their events.
@@ -1665,6 +1708,8 @@ mod tests {
         prepare: impl FnOnce(&str, &str),
         tweak: impl FnOnce(&mut crate::app::AppConfig),
     ) -> Fx {
+        // Most of these tests are about playlists with album headings.
+        app::FIRST_VIEW.set(PlaylistView::AlbumsInOrder);
         let m = tmp.path("Music");
         paths::create_dirs(&m).unwrap();
         for f in files {
@@ -2312,10 +2357,19 @@ mod tests {
         assert_eq!(f.b.list().rows, l.rows);
     }
 
+    /// Gives [`FOUR_SONGS`] their folders as albums. (Without an album each
+    /// song has its own cover.)
+    fn tag_albums(music: &str) {
+        for f in FOUR_SONGS {
+            let (path, album) = (paths::join(music, f), f.split('/').next().unwrap());
+            write_wav_tagged(&path, 0.4, 8000, paths::stem(f), "", album);
+        }
+    }
+
     #[test]
     fn rows_of_one_album_share_one_cover() {
         let tmp = TempDir::new("bridge_cover_ids");
-        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let mut f = fixture(&tmp, &FOUR_SONGS, |music, _| tag_albums(music), |_| {});
         let far = tmp.path("far");
         let tracks = [
             lib_track(&f, "01 Dawn"),
@@ -2394,6 +2448,36 @@ mod tests {
                 std::time::Instant::now() < end,
                 "cover {id:?} never decoded"
             );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// An album is asked for its cover by its first song. If that has none,
+    /// the others are asked.
+    #[test]
+    fn the_cover_of_another_song_stands_in() {
+        let tmp = TempDir::new("bridge_cover_other");
+        let n = std::sync::Arc::default();
+        let f = fixture(
+            &tmp,
+            &[],
+            |music, _| {
+                for no in 1..=3 {
+                    let file = paths::join(music, &format!("Set/CD{no}/{no}.wav"));
+                    write_wav_tagged(&file, 0.2, 8000, "Song", "Someone", "Set");
+                }
+                let art = crate::covers::fake::image(600, 600, 0x20_40_60);
+                std::fs::write(paths::join(music, "Set/CD3/cover.jpg"), art).unwrap();
+            },
+            move |cfg| cfg.covers = Some(crate::covers::fake::factory(n)),
+        );
+        let l = f.b.list();
+        assert_eq!((l.kind, l.rows.len()), (ListKind::Albums, 1));
+        let id = cover_of(&l.rows[0]);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while f.b.cover(id, 64).is_none() {
+            assert!(std::time::Instant::now() < end, "no cover");
+            f.app.borrow_mut().handle_wake(app::Wake::Covers);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
@@ -2849,6 +2933,7 @@ mod tests {
                     "Beta/02 Night.wav",
                 ],
                 |music, data| {
+                    tag_albums(music);
                     let _ = std::fs::remove_dir_all(data);
                     paths::create_dirs(data).unwrap();
                     let mut m3u = String::from("#EXTM3U\n");
@@ -3751,45 +3836,76 @@ mod tests {
     }
 
     #[test]
-    fn a_playlist_is_plain_without_group_by_album() {
-        let tmp = TempDir::new("bridge_plain");
+    fn each_playlist_has_its_own_view() {
+        let tmp = TempDir::new("bridge_views");
         let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
-        let tracks = f.app.borrow().library().tracks().to_vec();
-        let id = f.app.borrow_mut().new_playlist_with("Mix", &tracks);
-        f.app.borrow_mut().show_playlist(id);
-        f.b.gen.set(f.b.gen.get() + 1);
+        // (The other tests here are about the headings.)
+        app::FIRST_VIEW.set(PlaylistView::Songs);
+        let t = f.app.borrow().library().tracks().to_vec();
+        let mixed = [&t[3], &t[1], &t[2], &t[0]].map(TrackInfo::clone);
+        let id = f.app.borrow_mut().new_playlist_with("Mix", &mixed);
+        let other = f.app.borrow_mut().new_playlist_with("Other", &t);
+        let show = |f: &mut Fx, id, view| {
+            f.app.borrow_mut().show_playlist(id);
+            if let Some(v) = view {
+                f.b.command(Command::SetPlaylistView(ui_pid(id), v));
+            }
+            f.b.gen.set(f.b.gen.get() + 1);
+            f.b.list()
+        };
+        let l = show(&mut f, id, None);
+        assert_eq!(
+            (l.plain, l.sorted, l.kind),
+            (true, false, ListKind::Playlist)
+        );
+        assert_eq!(titles(&l), ["02 Night", "02 Noon", "01 Dusk", "01 Dawn"]);
+        // Moving and removing mean the rows as they are shown.
+        f.b.command(Command::Move(rows(&l, &[3]), 0));
         let l = f.b.list();
-        assert_eq!((l.plain, l.rows.len()), (false, 6), "two headings");
-        // Each playlist has its own view.
-        let other = f.app.borrow_mut().new_playlist_with("Other", &tracks);
-        f.b.command(Command::SetPlaylistPlain(ui_pid(id), true));
-        f.app.borrow_mut().show_playlist(other);
-        f.b.gen.set(f.b.gen.get() + 1);
-        assert_eq!((f.b.list().plain, f.b.list().rows.len()), (false, 6));
-        f.app.borrow_mut().show_playlist(id);
-        f.b.gen.set(f.b.gen.get() + 1);
-        let plain: Vec<bool> = f.b.playlists().iter().map(|p| p.plain).collect();
-        assert_eq!(plain, [true, false]);
+        assert_eq!(titles(&l), ["01 Dawn", "02 Night", "02 Noon", "01 Dusk"]);
+
+        // A to Z: each album once, its songs by track number.
+        let l = show(&mut f, id, Some(PlaylistView::Albums));
+        assert_eq!((l.plain, l.sorted), (false, true));
+        let az = [
+            "[Alpha]", "01 Dawn", "02 Noon", "[Beta]", "01 Dusk", "02 Night",
+        ];
+        assert_eq!(titles(&l), az);
+        // It plays as it is shown, and takes away what is selected there.
+        f.b.command(Command::Play(rows(&l, &[2])));
+        assert_eq!(f.b.now_playing().unwrap().title, "02 Noon");
+        let queue: Vec<String> = f
+            .app
+            .borrow()
+            .queue()
+            .items()
+            .iter()
+            .map(|t| track_title(t).to_owned())
+            .collect();
+        assert_eq!(queue, ["01 Dawn", "02 Noon", "01 Dusk", "02 Night"]);
+        let l = f.b.list();
+        f.b.command(Command::Remove(rows(&l, &[5])));
+
+        // The other one is as it was, and the own order comes back.
+        assert!(show(&mut f, other, None).plain);
+        let l = show(&mut f, id, Some(PlaylistView::AlbumsInOrder));
+        assert_eq!(
+            titles(&l),
+            ["[Alpha]", "01 Dawn", "02 Noon", "[Beta]", "01 Dusk"]
+        );
+        let l = show(&mut f, other, Some(PlaylistView::Albums));
+        assert!(l.sorted);
         let saved = |f: &Fx| {
             let a = f.app.borrow();
             std::fs::read_to_string(paths::join(a.data_dir(), "settings.ini")).unwrap()
         };
-        assert!(saved(&f).contains("playlists.plain.1=1"));
-        let l = f.b.list();
-        assert_eq!((l.plain, l.kind), (true, ListKind::Playlist));
-        assert_eq!(titles(&l), ["01 Dawn", "02 Noon", "01 Dusk", "02 Night"]);
-        // Moving, removing and playing mean the rows as they are shown.
-        f.b.command(Command::Move(rows(&l, &[3]), 0));
-        let l = f.b.list();
-        assert_eq!(titles(&l), ["02 Night", "01 Dawn", "02 Noon", "01 Dusk"]);
-        f.b.command(Command::Remove(rows(&l, &[1])));
-        let l = f.b.list();
-        assert_eq!(titles(&l), ["02 Night", "02 Noon", "01 Dusk"]);
-        f.b.command(Command::Play(rows(&l, &[1])));
-        assert_eq!(f.b.now_playing().unwrap().title, "02 Noon");
-        f.b.command(Command::SetPlaylistPlain(ui_pid(id), false));
-        assert_eq!(f.b.list().rows.len(), 6);
-        assert!(!saved(&f).contains("playlists.plain"));
+        let ini = saved(&f);
+        assert!(ini.contains("playlists.view.1=order") && ini.contains("playlists.view.2=albums"));
+        let views: Vec<PlaylistView> = f.b.playlists().iter().map(|p| p.view).collect();
+        assert_eq!(views, [PlaylistView::AlbumsInOrder, PlaylistView::Albums]);
+        let l = show(&mut f, id, Some(PlaylistView::Songs));
+        assert_eq!(titles(&l), ["01 Dawn", "02 Noon", "01 Dusk"]);
+        assert!(!saved(&f).contains("playlists.view.1"));
     }
 
     #[test]

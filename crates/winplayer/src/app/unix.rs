@@ -857,7 +857,7 @@ impl Inner {
         if let Some((_, art)) = known.as_ref().filter(|(p, _)| p == path) {
             return art.clone();
         }
-        let source = cover_path_of(a.library(), t);
+        let source = a.cover_source(&cover_path_of(a.library(), t));
         let art = paths::file_stat(&source).and_then(|st| {
             let dir = paths::join(&a.data_dir, "covers");
             covers::BUCKETS

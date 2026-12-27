@@ -557,15 +557,23 @@ pub(super) fn context_len(kind: ListKind) -> Vec<Item> {
     context_items(&Rows::default(), kind)
 }
 
-/// A playlist's own "Group by album".
-fn group_by_album(p: &PlaylistEntry) -> Item {
-    with(
-        entry(
-            tr("Group by album", "按专辑分组"),
-            Act::Cmd(Command::SetPlaylistPlain(p.id, !p.plain)),
-        ),
-        |e| e.mark = if p.plain { Mark::None } else { Mark::Check },
-    )
+/// How a playlist is shown: each has its own choice.
+fn view_items(p: &PlaylistEntry) -> impl Iterator<Item = Item> + '_ {
+    let head = Item::Header(tr("Show as", "显示方式").into());
+    let views = PlaylistView::ALL.into_iter().map(|v| {
+        let label = match v {
+            PlaylistView::Songs => tr("Song list", "歌曲列表"),
+            PlaylistView::Albums => tr("Albums A–Z", "按专辑分组"),
+            PlaylistView::AlbumsInOrder => tr("Albums, playlist order", "专辑（歌单顺序）"),
+        };
+        with(
+            entry(label, Act::Cmd(Command::SetPlaylistView(p.id, v))),
+            |e| {
+                e.mark = if p.view == v { Mark::Radio } else { Mark::None };
+            },
+        )
+    });
+    std::iter::once(head).chain(views)
 }
 
 fn context_items(rows: &Rows, kind: ListKind) -> Vec<Item> {
@@ -705,7 +713,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
             // The view of the playlist on screen: each has its own.
             if let Some(p) = s.shown_playlist() {
                 items.push(Item::Sep);
-                items.push(group_by_album(p));
+                items.extend(view_items(p));
             }
             menu(items, 206.0, false)
         }
@@ -727,7 +735,6 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     Act::Prompt(PromptFor::Rename(*id, name)),
                 ),
                 entry(tr("Sort by", "排序"), Act::Sub(PopupReq::SortBy(*id))),
-                group_by_album(p),
                 entry(
                     tr("Export…", "导出…"),
                     Act::Cmd(Command::ExportPlaylist(*id)),

@@ -347,8 +347,8 @@ pub struct FakeModel {
     queue: Vec<Song>,
     queue_name: String,
     playlists: Vec<Playlist>,
-    /// The playlists without album headings.
-    plain: Vec<u64>,
+    /// The playlists' views, if not the design's (headings, own order).
+    views: Vec<(u64, PlaylistView)>,
     next_playlist_id: u64,
     history: Vec<(usize, Vec<Played>)>,
     lyrics: Option<Rc<Lyrics>>,
@@ -434,7 +434,7 @@ impl FakeModel {
             playing: Some((0, 1)),
             queue: chill,
             queue_name: "Chill 放松".into(),
-            plain: Vec::new(),
+            views: Vec::new(),
             playlists,
             next_playlist_id: 5,
             history,
@@ -629,6 +629,11 @@ impl FakeModel {
             .any(|f| f.to_lowercase().contains(&q))
     }
 
+    fn view_of(&self, id: u64) -> PlaylistView {
+        let set = self.views.iter().find(|v| v.0 == id);
+        set.map_or(PlaylistView::AlbumsInOrder, |v| v.1)
+    }
+
     fn shown_playlist(&self) -> Option<&Playlist> {
         self.playlists.iter().find(|p| p.id == self.view.playlist)
     }
@@ -682,7 +687,7 @@ impl FakeModel {
         match (self.view.tab, &self.view.album) {
             (Tab::Playlist, _) => {
                 d.kind = ListKind::Playlist;
-                d.plain = self.plain.contains(&self.view.playlist);
+                d.plain = self.view_of(self.view.playlist) == PlaylistView::Songs;
                 if let Some(p) = self.shown_playlist() {
                     let songs = p.songs.clone();
                     self.grouped(&songs, &mut d, &mut map);
@@ -970,7 +975,7 @@ impl ViewModel for FakeModel {
                     4 => 9,
                     _ => p.songs.len(),
                 },
-                plain: self.plain.contains(&p.id),
+                view: self.view_of(p.id),
                 playing: !self.queue_name.is_empty() && p.name == self.queue_name,
             })
             .collect()
@@ -1343,11 +1348,9 @@ impl ViewModel for FakeModel {
             }
             Command::SetTrayOnly(on) => self.settings.tray_only = on,
             Command::SetBars(on) => self.settings.bars = on,
-            Command::SetPlaylistPlain(id, on) => {
-                self.plain.retain(|&p| p != id);
-                if on {
-                    self.plain.push(id);
-                }
+            Command::SetPlaylistView(id, v) => {
+                self.views.retain(|x| x.0 != id);
+                self.views.push((id, v));
                 self.invalidate_list();
             }
             Command::SetSameLoudness(on) => self.settings.same_loudness = on,

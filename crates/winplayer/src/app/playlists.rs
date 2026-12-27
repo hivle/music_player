@@ -3,8 +3,8 @@
 //! * `<data>/playlists/<id>.m3u8`: UTF-8 M3U8 with relative paths;
 //! * settings `playlists.order` = the ids in display order, joined by `|`;
 //! * settings `playlists.name.<id>` = the display name;
-//! * settings `playlists.plain.<id>` = 1: shown as one list of songs,
-//!   without a heading for each album (new with the Rust app).
+//! * settings `playlists.view.<id>` = `albums` or `order`: how it is shown
+//!   ([`PlaylistView`]), if not as a list of songs (new with the Rust app).
 //!
 //! Ids are file stems; new lists get the next free number. Files in the
 //! folder that are missing from the order (settings lost) are appended.
@@ -21,8 +21,55 @@ use super::types::PlaylistId;
 pub const KEY_ORDER: &str = "playlists.order";
 /// Settings key prefix of list names.
 pub const KEY_NAME_PREFIX: &str = "playlists.name.";
-/// Settings key prefix of the lists shown without album headings.
-pub const KEY_PLAIN_PREFIX: &str = "playlists.plain.";
+/// Settings key prefix of the lists' views.
+pub const KEY_VIEW_PREFIX: &str = "playlists.view.";
+/// 2.1.9 had only "without headings" here. Not read any more.
+const KEY_PLAIN_PREFIX: &str = "playlists.plain.";
+
+/// How a playlist is shown. The order of its file is never changed by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaylistView {
+    /// One list of songs, in the playlist's order.
+    #[default]
+    Songs,
+    /// Under album headings: the albums A to Z, all songs of one together.
+    Albums,
+    /// In the playlist's order, with a heading wherever the album changes:
+    /// an album whose songs are apart has several.
+    AlbumsInOrder,
+}
+
+impl PlaylistView {
+    /// Every one, in the order of the menu.
+    pub const ALL: [PlaylistView; 3] = [
+        PlaylistView::Songs,
+        PlaylistView::Albums,
+        PlaylistView::AlbumsInOrder,
+    ];
+
+    fn setting(self) -> Option<&'static str> {
+        match self {
+            PlaylistView::Songs => None,
+            PlaylistView::Albums => Some("albums"),
+            PlaylistView::AlbumsInOrder => Some("order"),
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For the tests of the album headings: the view of new lists.
+    pub(crate) static FIRST_VIEW: std::cell::Cell<PlaylistView> =
+        const { std::cell::Cell::new(PlaylistView::Songs) };
+}
+
+/// How a list is shown until the user says otherwise.
+fn first_view() -> PlaylistView {
+    #[cfg(test)]
+    return FIRST_VIEW.get();
+    #[cfg(not(test))]
+    PlaylistView::default()
+}
 
 /// Splits a `|`-joined setting, dropping empty parts (as the C++ `split`).
 pub(crate) fn split_bar(s: &str) -> Vec<String> {
@@ -80,8 +127,8 @@ pub struct UserList {
     /// The rows ([`Playlist::name`] is the display name, [`Playlist::file`]
     /// the `.m3u8`).
     pub list: Playlist,
-    /// Shown without album headings.
-    pub plain: bool,
+    /// How it is shown.
+    pub view: PlaylistView,
 }
 
 /// Every user playlist, in display order.
@@ -138,20 +185,24 @@ impl Playlists {
             if let Ok(n) = key.parse::<u64>() {
                 p.next_file_id = p.next_file_id.max(n.saturating_add(1));
             }
-            let plain = settings.get_bool(&format!("{KEY_PLAIN_PREFIX}{key}"), false);
-            p.push(key, list, plain);
+            let view = settings.get(&format!("{KEY_VIEW_PREFIX}{key}"));
+            let view = PlaylistView::ALL
+                .into_iter()
+                .find(|v| view.is_some() && v.setting() == view)
+                .unwrap_or_else(first_view);
+            p.push(key, list, view);
         }
         p
     }
 
-    fn push(&mut self, key: String, list: Playlist, plain: bool) -> PlaylistId {
+    fn push(&mut self, key: String, list: Playlist, view: PlaylistView) -> PlaylistId {
         let id = PlaylistId(self.next_handle);
         self.next_handle += 1;
         self.lists.push(UserList {
             id,
             key,
             list,
-            plain,
+            view,
         });
         id
     }
@@ -219,8 +270,8 @@ impl Playlists {
         list.clear_modified();
         settings.set(&format!("{KEY_NAME_PREFIX}{key}"), name);
         // (Of a list whose file was deleted by hand.)
-        settings.remove(&format!("{KEY_PLAIN_PREFIX}{key}"));
-        let id = self.push(key, list, false);
+        settings.remove(&format!("{KEY_VIEW_PREFIX}{key}"));
+        let id = self.push(key, list, first_view());
         self.save_order(settings);
         id
     }
@@ -233,6 +284,7 @@ impl Playlists {
         let l = self.lists.remove(i);
         let _ = std::fs::remove_file(&l.list.file);
         settings.remove(&format!("{KEY_NAME_PREFIX}{}", l.key));
+        settings.remove(&format!("{KEY_VIEW_PREFIX}{}", l.key));
         settings.remove(&format!("{KEY_PLAIN_PREFIX}{}", l.key));
         self.save_order(settings);
         true
@@ -252,18 +304,25 @@ impl Playlists {
         true
     }
 
-    /// Shows a list with or without album headings. False if unchanged.
-    pub fn set_plain(&mut self, id: PlaylistId, plain: bool, settings: &mut Settings) -> bool {
-        let Some(l) = self.get_mut(id).filter(|l| l.plain != plain) else {
+    /// Sets how a list is shown. False if unchanged.
+    pub fn set_view(
+        &mut self,
+        id: PlaylistId,
+        view: PlaylistView,
+        settings: &mut Settings,
+    ) -> bool {
+        let Some(l) = self.get_mut(id).filter(|l| l.view != view) else {
             return false;
         };
-        l.plain = plain;
-        let key = format!("{KEY_PLAIN_PREFIX}{}", l.key);
-        if plain {
-            settings.set_bool(&key, true);
-        } else {
-            settings.remove(&key);
+        l.view = view;
+        let key = format!("{KEY_VIEW_PREFIX}{}", l.key);
+        match view.setting() {
+            Some(v) => settings.set(&key, v),
+            None => {
+                settings.remove(&key);
+            }
         }
+        settings.remove(&format!("{KEY_PLAIN_PREFIX}{}", l.key));
         true
     }
 

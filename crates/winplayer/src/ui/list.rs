@@ -440,7 +440,9 @@ impl List {
     }
 
     fn can_reorder(&self) -> bool {
-        self.data.kind == ListKind::Playlist && self.sh.snap().view.search.is_empty()
+        self.data.kind == ListKind::Playlist
+            && !self.data.sorted
+            && self.sh.snap().view.search.is_empty()
     }
 
     fn click_select(&mut self, i: usize) {

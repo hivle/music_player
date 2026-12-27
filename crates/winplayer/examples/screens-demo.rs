@@ -270,7 +270,7 @@ mod demo {
             fake = fake.without_sound();
         }
         if args.iter().any(|a| a == "--no-albums") {
-            fake.apply(Command::SetPlaylistPlain(1, true));
+            fake.apply(Command::SetPlaylistView(1, PlaylistView::Songs));
         }
         if args.iter().any(|a| a == "--plain-lyrics") {
             fake = fake.with_plain_lyrics();
