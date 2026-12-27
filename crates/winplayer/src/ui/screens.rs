@@ -220,7 +220,7 @@ pub(super) struct Shared {
 }
 
 impl Shared {
-    fn new(model: Rc<RefCell<dyn ViewModel>>, snap: Rc<Snap>) -> Rc<Shared> {
+    pub(super) fn new(model: Rc<RefCell<dyn ViewModel>>, snap: Rc<Snap>) -> Rc<Shared> {
         Rc::new_cyclic(|me: &Weak<Shared>| Shared {
             me: me.clone(),
             model,

@@ -267,11 +267,24 @@ fn day_label(t: &shell::LocalTime, days_ago: i64) -> String {
         1 => tr("Yesterday", "昨天").into(),
         _ => {
             let (en, zh) = WEEKDAYS[(t.weekday as usize) % 7];
+            // The history can reach back years: without the year, a day of
+            // last year would look like one of this year.
+            let old = days_ago > 300;
             if crate::ui::text::is_chinese() {
-                format!("{}月{}日 {zh}", t.month, t.day)
+                let year = if old {
+                    format!("{}年", t.year)
+                } else {
+                    String::new()
+                };
+                format!("{year}{}月{}日 {zh}", t.month, t.day)
             } else {
                 let mon = MONTHS[(t.month as usize).clamp(1, 12) - 1];
-                format!("{en}, {} {mon}", t.day)
+                let year = if old {
+                    format!(" {}", t.year)
+                } else {
+                    String::new()
+                };
+                format!("{en}, {} {mon}{year}", t.day)
             }
         }
     }
@@ -1941,6 +1954,8 @@ mod tests {
         assert_eq!(day_label(&t, 0), "Today");
         assert_eq!(day_label(&t, 1), "Yesterday");
         assert_eq!(day_label(&t, 3), "Wednesday, 17 Dec");
+        assert_eq!(day_label(&t, 300), "Wednesday, 17 Dec");
+        assert_eq!(day_label(&t, 365), "Wednesday, 17 Dec 2025");
         assert_eq!(app_pid(ui_pid(PlaylistId(0))), Some(PlaylistId(0)));
         assert_eq!(app_pid(0), None);
     }
