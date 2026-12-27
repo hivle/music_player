@@ -30,7 +30,7 @@
 //! `settings.ini`, `playlists/<id>.m3u8` + `playlists.order` /
 //! `playlists.name.<id>`, `history.m3u8`, `queue.m3u8` + `session.*`, plus
 //! the new caches `library.rs.idx`, `tagcache.rs.txt`, `covers/` and the
-//! side file `history.times.txt` (play times for the History tab).
+//! side file `history.times.txt` (times and counts for the History tab).
 
 mod history;
 mod host;
@@ -1202,6 +1202,12 @@ impl App {
         &self.history
     }
 
+    /// For the bridge's tests.
+    #[cfg(test)]
+    pub(crate) fn history_mut(&mut self) -> &mut History {
+        &mut self.history
+    }
+
     /// Navigation state.
     pub fn nav(&self) -> &Nav {
         &self.nav
@@ -2141,8 +2147,10 @@ impl App {
                                     path: top.path.clone(),
                                 }]);
                             }
-                            self.emit(AppEvent::PlaylistContent(ListRef::History));
                         }
+                        // Also when the rows are as before: the time and the
+                        // number of plays are not.
+                        self.emit(AppEvent::PlaylistContent(ListRef::History));
                         self.arm_save();
                     }
                 }

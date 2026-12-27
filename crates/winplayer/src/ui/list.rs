@@ -175,12 +175,15 @@ impl List {
     }
 
     /// New rows. Keeps the scroll position and the selection when the list
-    /// is the same kind and length (a refresh), else resets them.
+    /// is the same kind and length (a refresh), else resets them. (In the
+    /// history the selected lines must also be where they were.)
     pub fn set_data(&mut self, d: Rc<ListData>) {
         if Rc::ptr_eq(&d, &self.data) {
             return;
         }
-        let same = d.kind == self.data.kind && d.rows.len() == self.data.rows.len();
+        let same = d.kind == self.data.kind
+            && d.rows.len() == self.data.rows.len()
+            && (d.kind != ListKind::History || self.selected_stay(&d));
         let kind_changed = d.kind != self.data.kind;
         self.data = d;
         self.relayout();
@@ -197,6 +200,25 @@ impl List {
             self.select_titles(&titles, near);
         }
         self.update_sb();
+    }
+
+    /// Whether the selected lines of the history are at the same places in
+    /// `d`. A song that starts moves lines without a change of the length
+    /// (played again the same day, or a full history); Delete would then
+    /// remove lines the user did not select.
+    fn selected_stay(&self, d: &ListData) -> bool {
+        let line = |r: &Row| match r {
+            Row::Track {
+                title,
+                artist,
+                played_at,
+                ..
+            } => Some((title.clone(), artist.clone(), played_at.clone())),
+            _ => None,
+        };
+        (0..self.sel.len())
+            .filter(|&i| self.sel[i])
+            .all(|i| self.data.rows.get(i).map(line) == d.rows.get(i).map(line))
     }
 
     fn relayout(&mut self) {
@@ -657,6 +679,7 @@ impl List {
                 seconds,
                 cover,
                 played_at,
+                plays,
             } => {
                 let col = skin::row(p, r, st);
                 let art = matches!(self.data.kind, ListKind::Songs | ListKind::History);
@@ -691,9 +714,31 @@ impl List {
                 // Songs / History: the artist column, wider in a wider list.
                 let artist_l = r.r - 44.0 - metrics::artist_column(self.stretch());
                 let title_r = if art { artist_l - 8.0 } else { r.r - 44.0 };
+                let title_l = r.l + 38.0;
+                let mut title_end = title_r;
+                // History: how often that day, right after the title, which
+                // is cut to leave it its room.
+                if *plays > 1 {
+                    let s = text::plays(*plays);
+                    let st2 = TextStyle::role(Font::AlbumMeta).no_ellipsis();
+                    let w = draw::text_w(&s, &st2).ceil() + 1.0;
+                    title_end = (title_r - w - 6.0).max(title_l);
+                    let x = (title_l + draw::text_w(title, &fs).ceil() + 6.0).min(title_end + 6.0);
+                    p.text_drop(
+                        &s,
+                        Rect::new(x, ty, x + w, ty + 20.0),
+                        &st2,
+                        if st.selected {
+                            t.c(C::RowSelText2)
+                        } else {
+                            t.c(C::Text3)
+                        },
+                        col.drop,
+                    );
+                }
                 p.text_drop(
                     title,
-                    Rect::new(r.l + 38.0, ty, title_r, ty + 20.0),
+                    Rect::new(title_l, ty, title_end, ty + 20.0),
                     &fs,
                     col.text,
                     col.drop,
@@ -1069,5 +1114,53 @@ impl Widget for List {
 
     fn focusable(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::super::fake::FakeModel;
+    use super::super::screens::Snap;
+    use super::*;
+
+    #[test]
+    fn a_selected_history_line_that_moved_is_not_swapped_for_another() {
+        let model = Rc::new(RefCell::new(FakeModel::new()));
+        let snap = Rc::new(Snap::read(&*model.borrow()));
+        let mut l = List::new(Shared::new(model, snap), Rect::new(0.0, 0.0, 338.0, 368.0));
+        let line = |title: &str, at: &str, plays| Row::Track {
+            number: 0,
+            title: title.into(),
+            artist: "Artist".into(),
+            seconds: 100,
+            cover: CoverId::NONE,
+            played_at: at.into(),
+            plays,
+        };
+        fn set(l: &mut List, lines: [Row; 3]) -> Vec<usize> {
+            let mut rows = vec![Row::Day {
+                label: "Today".into(),
+                count: 3,
+            }];
+            rows.extend(lines);
+            l.set_data(Rc::new(ListData {
+                kind: ListKind::History,
+                rows,
+                ..ListData::default()
+            }));
+            l.selection().rows
+        }
+        let c = || line("C", "10:00", 1);
+        assert!(set(&mut l, [line("A", "now", 1), line("B", "11:00", 1), c()]).is_empty());
+        l.select(&[2, 3]);
+        // One more play of the song on top: the others are where they were.
+        assert_eq!(
+            set(&mut l, [line("A", "now", 2), line("B", "11:00", 1), c()]),
+            [2, 3]
+        );
+        // B starts again: A is now where B was.
+        assert!(set(&mut l, [line("B", "now", 2), line("A", "12:00", 2), c()]).is_empty());
     }
 }

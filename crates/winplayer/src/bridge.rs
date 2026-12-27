@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use wp_audio::spectrum::Spectrum;
+use wp_core::history::song_key;
 use wp_core::library::Library;
 use wp_core::paths;
 use wp_core::track::TrackInfo;
@@ -266,11 +267,24 @@ fn day_label(t: &shell::LocalTime, days_ago: i64) -> String {
         1 => tr("Yesterday", "昨天").into(),
         _ => {
             let (en, zh) = WEEKDAYS[(t.weekday as usize) % 7];
+            // The history can reach back years: without the year, a day of
+            // last year would look like one of this year.
+            let old = days_ago > 300;
             if crate::ui::text::is_chinese() {
-                format!("{}月{}日 {zh}", t.month, t.day)
+                let year = if old {
+                    format!("{}年", t.year)
+                } else {
+                    String::new()
+                };
+                format!("{year}{}月{}日 {zh}", t.month, t.day)
             } else {
                 let mon = MONTHS[(t.month as usize).clamp(1, 12) - 1];
-                format!("{en}, {} {mon}", t.day)
+                let year = if old {
+                    format!(" {}", t.year)
+                } else {
+                    String::new()
+                };
+                format!("{en}, {} {mon}{year}", t.day)
             }
         }
     }
@@ -452,14 +466,15 @@ impl Bridge {
         }
     }
 
-    fn track_row(&self, lib: &Library, t: &TrackInfo, number: u32, played_at: String) -> Row {
+    fn track_row(&self, lib: &Library, t: &TrackInfo, number: u32) -> Row {
         Row::Track {
             number,
             title: track_title(t).to_owned(),
             artist: t.artist.clone(),
             seconds: track_seconds(t).round() as u32,
             cover: self.cover_id(&group_of(lib, t).cover_path),
-            played_at,
+            played_at: String::new(),
+            plays: 0,
         }
     }
 
@@ -566,8 +581,7 @@ impl Bridge {
                             d.playing = Some(d.rows.len());
                         }
                         secs += track_seconds(t).round() as u64;
-                        d.rows
-                            .push(self.track_row(lib, t, n as u32 + 1, String::new()));
+                        d.rows.push(self.track_row(lib, t, n as u32 + 1));
                         map.push(RowRef::Lib(ti));
                     }
                     d.summary = Summary::Songs {
@@ -600,6 +614,7 @@ impl Bridge {
                         seconds: track_seconds(t).round() as u32,
                         cover: self.cover_id(cover),
                         played_at: String::new(),
+                        plays: 0,
                     });
                     map.push(RowRef::Lib(ti));
                 }
@@ -679,6 +694,7 @@ impl Bridge {
                 seconds: track_seconds(t).round() as u32,
                 cover,
                 played_at: String::new(),
+                plays: 0,
             });
             map.push(RowRef::List(row));
         }
@@ -692,44 +708,60 @@ impl Bridge {
         let rows = a.list_rows(ListRef::History);
         let today = shell::local_time(unix_now()).day_number();
         let playing_now = a.state() != EnginePlayState::Stopped;
-        let mut last_day: Option<i64> = None;
-        let mut header = 0usize;
-        let mut oldest: Option<i64> = None;
+        // The rows of each day (`None`: no time known), in the order of the
+        // list. A day has one header, also when the clock was set back in
+        // between and its rows are not next to each other.
+        type Shown = (usize, Option<shell::LocalTime>);
+        let mut days: Vec<(Option<i64>, Vec<Shown>)> = Vec::new();
+        let mut place: HashMap<Option<i64>, usize> = HashMap::new();
+        let mut plays = 0usize;
         for &r in &rows {
-            let t = &list[r];
-            let at = h.played_at(r);
-            let lt = at.map(shell::local_time);
-            let day = lt.map_or(i64::MIN, |l| l.day_number());
-            if last_day != Some(day) {
-                let label = match &lt {
-                    Some(l) => day_label(l, today - day),
-                    None => tr("Earlier", "更早").into(),
-                };
-                header = d.rows.len();
-                d.rows.push(Row::Day { label, count: 0 });
-                map.push(RowRef::Header);
-                last_day = Some(day);
-            }
-            if let Some(Row::Day { count, .. }) = d.rows.get_mut(header) {
-                *count += 1;
-            }
-            if lt.is_some() {
-                oldest = Some(oldest.map_or(day, |o: i64| o.min(day)));
-            }
-            let now = r == 0 && playing_now && a.is_now_playing(t);
-            if now {
-                d.playing = Some(d.rows.len());
-            }
-            let stamp = match (now, lt) {
-                (true, _) => tr("now", "现在").to_owned(),
-                (false, Some(l)) => format!("{:02}:{:02}", l.hour, l.minute),
-                (false, None) => String::new(),
-            };
-            d.rows.push(self.track_row(lib, t, 0, stamp));
-            map.push(RowRef::List(r));
+            let lt = h.played_at(r).map(shell::local_time);
+            let day = lt.map(|l| l.day_number());
+            let at = *place.entry(day).or_insert_with(|| {
+                days.push((day, Vec::new()));
+                days.len() - 1
+            });
+            days[at].1.push((r, lt));
+            plays += h.plays(r) as usize;
         }
+        d.rows.reserve(rows.len() + days.len());
+        map.reserve(rows.len() + days.len());
+        for (day, shown) in &days {
+            let label = match (day, shown[0].1) {
+                (Some(day), Some(l)) => day_label(&l, today - day),
+                _ => tr("Earlier", "更早").into(),
+            };
+            d.rows.push(Row::Day {
+                label,
+                count: shown.len(),
+            });
+            map.push(RowRef::Header);
+            for &(r, lt) in shown {
+                let t = &list[r];
+                let now = playing_now && h.is_newest(r) && a.is_now_playing(t);
+                if now {
+                    d.playing = Some(d.rows.len());
+                }
+                let mut row = self.track_row(lib, t, 0);
+                if let Row::Track {
+                    played_at, plays, ..
+                } = &mut row
+                {
+                    *plays = h.plays(r);
+                    *played_at = match (now, lt) {
+                        (true, _) => tr("now", "现在").to_owned(),
+                        (false, Some(l)) => format!("{:02}:{:02}", l.hour, l.minute),
+                        (false, None) => String::new(),
+                    };
+                }
+                d.rows.push(row);
+                map.push(RowRef::List(r));
+            }
+        }
+        let oldest = days.iter().filter_map(|(day, _)| *day).min();
         d.summary = Summary::History {
-            plays: rows.len(),
+            plays,
             days: oldest.map_or(0, |o| (today - o + 1).max(1) as u32),
         };
     }
@@ -836,8 +868,17 @@ impl Bridge {
         Some((c.ctx.clone(), out))
     }
 
-    /// The tracks rows stand for (an album row: its tracks).
+    /// The tracks rows stand for (an album row: its tracks; rows of the
+    /// history: each song once).
     fn tracks_of(&self, ctx: &Ctx, refs: &[RowRef]) -> Vec<TrackInfo> {
+        if *ctx == Ctx::List(ListRef::History) {
+            let mut rows = Self::list_rows_of(refs);
+            self.each_song_once(&mut rows, 0);
+            return self.read(|a| {
+                let list = a.history().list();
+                rows.iter().filter_map(|&r| list.get(r).cloned()).collect()
+            });
+        }
         self.read(|a| {
             let lib = a.library();
             let mut out = Vec::new();
@@ -872,6 +913,28 @@ impl Bridge {
             .collect()
     }
 
+    /// Leaves one of the rows of every song of the history in `rows`, for
+    /// playing them from the `start`-th on: the first one from there on, so
+    /// that nothing below it is passed over because it was also played on a
+    /// later day; the songs that are only above stay above. Returns where
+    /// `start` is now.
+    fn each_song_once(&self, rows: &mut Vec<usize>, start: usize) -> usize {
+        self.read(|a| {
+            let list = a.history().list();
+            let mut seen = HashSet::new();
+            let mut new = |r: &usize| {
+                list.get(*r)
+                    .is_some_and(|t| seen.insert(song_key(&t.path, t.start)))
+            };
+            let below: Vec<usize> = rows[start..].iter().copied().filter(&mut new).collect();
+            rows.truncate(start);
+            rows.retain(&mut new);
+            let at = rows.len();
+            rows.extend(below);
+            at
+        })
+    }
+
     fn play(&self, r: &Rows) {
         let Some((ctx, refs)) = self.rows_of(r) else {
             return;
@@ -893,10 +956,17 @@ impl Bridge {
                 let rows = Self::list_rows_of(&refs);
                 if single && !header {
                     // The list (as shown) from this row.
-                    let all = self.read(|a| a.list_rows(l));
-                    let start = all.iter().position(|&x| x == rows[0]).unwrap_or(0);
+                    let mut all = Self::list_rows_of(&self.cache.borrow().map);
+                    let mut start = all.iter().position(|&x| x == rows[0]).unwrap_or(0);
+                    if l == ListRef::History {
+                        start = self.each_song_once(&mut all, start);
+                    }
                     self.call(|a| a.play_list_rows(l, &all, start));
                 } else {
+                    let mut rows = rows;
+                    if l == ListRef::History {
+                        self.each_song_once(&mut rows, 0);
+                    }
                     self.call(|a| a.play_list_rows(l, &rows, 0));
                 }
             }
@@ -1748,6 +1818,7 @@ mod tests {
                     _ => CoverId::NONE,
                 },
                 played_at: String::new(),
+                plays: 0,
             }
         );
         // Drag "02 Noon" before "01 Dawn".
@@ -1883,6 +1954,8 @@ mod tests {
         assert_eq!(day_label(&t, 0), "Today");
         assert_eq!(day_label(&t, 1), "Yesterday");
         assert_eq!(day_label(&t, 3), "Wednesday, 17 Dec");
+        assert_eq!(day_label(&t, 300), "Wednesday, 17 Dec");
+        assert_eq!(day_label(&t, 365), "Wednesday, 17 Dec 2025");
         assert_eq!(app_pid(ui_pid(PlaylistId(0))), Some(PlaylistId(0)));
         assert_eq!(app_pid(0), None);
     }
@@ -2873,7 +2946,8 @@ mod tests {
             f.b.command(Command::Search(String::new()));
 
             // Double click on yesterday's second row: the history plays from
-            // there; the row moves to the top and is "now".
+            // there; the song gets a line today, which is "now", and
+            // yesterday stays as it was.
             let h = f.b.list();
             f.b.command(Command::Play(rows(&h, &[4])));
             let np = f.b.now_playing().unwrap();
@@ -2894,13 +2968,13 @@ mod tests {
                     "<Today 2>",
                     "01 Dusk",
                     "01 Dawn",
-                    "<Yesterday 1>",
+                    "<Yesterday 2>",
                     "02 Noon"
                 ]
             );
             assert_eq!(h.playing, Some(1));
             assert!(matches!(&h.rows[1], Row::Track { played_at, .. } if played_at == "now"));
-            assert_eq!(h.summary, Summary::History { plays: 7, days: 41 });
+            assert_eq!(h.summary, Summary::History { plays: 8, days: 41 });
             // Paused is still "now"; stopped shows the time it was played.
             f.b.command(Command::PlayPause);
             assert_eq!(f.b.list().playing, Some(1));
@@ -2915,7 +2989,7 @@ mod tests {
             f.b.command(Command::Remove(rows(&h, &[3])));
             assert_eq!(
                 titles(&f.b.list())[..4],
-                ["<Today 2>", "01 Dusk", "01 Dawn", titles(&h)[5].as_str()]
+                ["<Today 2>", "01 Dusk", "01 Dawn", titles(&h)[6].as_str()]
             );
             assert_eq!(f.app.borrow().history().list().len(), 6);
             f.b.command(Command::ClearHistory);
@@ -2932,6 +3006,218 @@ mod tests {
                 ["<Today 2>", "01 Dusk", "01 Dawn"]
             );
             break;
+        }
+    }
+
+    #[test]
+    fn history_with_songs_of_several_days() {
+        let tmp = TempDir::new("bridge_history_again");
+        // Built again if midnight passed while the test ran.
+        loop {
+            let now = unix_now();
+            let today = shell::local_time(now).day_number();
+            let lt = shell::local_time(now);
+            let midnight = now - i64::from(lt.hour) * 3600 - i64::from(lt.minute) * 60;
+            let ago = |days: i64| midnight + 12 * 3600 - days * 86_400;
+            // In the order of the list; the clock was a day ahead for a
+            // moment, so yesterday's lines are not next to each other.
+            let plays = [
+                ("Alpha/01 Dawn.wav", ago(1), 3),
+                ("Alpha/02 Noon.wav", ago(0), 1),
+                ("Beta/01 Dusk.wav", ago(1), 1),
+                ("Alpha/01 Dawn.wav", ago(2), 1),
+                ("Beta/02 Night.wav", ago(2), 2),
+                ("Beta/01 Dusk.wav", ago(2), 1),
+                ("Alpha/02 Noon.wav", ago(9), 1),
+            ];
+            let mut f = fixture(
+                &tmp,
+                &FOUR_SONGS,
+                |music, data| {
+                    let _ = std::fs::remove_dir_all(data);
+                    paths::create_dirs(data).unwrap();
+                    let mut m3u = String::from("#EXTM3U\n");
+                    let mut times = String::from("WPHISTTIMES 1\n");
+                    for (file, at, n) in plays {
+                        let p = paths::join(music, file);
+                        m3u.push_str(&format!("{p}\n"));
+                        times.push_str(&format!("{at}\t0\t{p}\nplays\t{n}\n"));
+                    }
+                    std::fs::write(paths::join(data, "history.m3u8"), m3u).unwrap();
+                    std::fs::write(paths::join(data, app::TIMES_FILE_NAME), times).unwrap();
+                },
+                |_| {},
+            );
+            f.b.command(Command::SetTab(Tab::History));
+            let h = f.b.list();
+            if shell::local_time(unix_now()).day_number() != today {
+                continue;
+            }
+            let t = titles(&h);
+            assert_eq!(
+                t[..5],
+                [
+                    "<Yesterday 2>",
+                    "01 Dawn",
+                    "01 Dusk",
+                    "<Today 1>",
+                    "02 Noon"
+                ]
+            );
+            assert_eq!(t[6..9], ["01 Dawn", "02 Night", "01 Dusk"]);
+            assert_eq!((t.len(), t[10].as_str()), (11, "02 Noon"));
+            let counts: Vec<u32> = h
+                .rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Track { plays, .. } => Some(*plays),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(counts, [3, 1, 1, 1, 2, 1, 1]);
+            assert_eq!(
+                h.summary,
+                Summary::History {
+                    plays: 10,
+                    days: 10
+                }
+            );
+
+            let queue = |f: &Fx| -> Vec<String> {
+                let a = f.app.borrow();
+                let q = a.queue();
+                q.items()
+                    .iter()
+                    .map(|t| track_title(t).to_owned())
+                    .collect()
+            };
+            // Double click on Dawn, two days ago: it and what is below, each
+            // song once; Noon is below too, so it is not kept above.
+            f.b.command(Command::Play(rows(&h, &[6])));
+            assert_eq!(queue(&f), ["01 Dawn", "02 Night", "01 Dusk", "02 Noon"]);
+            assert_eq!(f.b.now_playing().unwrap().index, 1);
+            // On the last line: the other songs are above it, the newest
+            // line of each.
+            let h = f.b.list();
+            f.b.command(Command::Play(rows(&h, &[10])));
+            assert_eq!(queue(&f), ["01 Dawn", "01 Dusk", "02 Night", "02 Noon"]);
+            assert_eq!(f.b.now_playing().unwrap().index, 4);
+            assert_eq!(f.b.now_playing().unwrap().title, "02 Noon");
+            // Several rows, and a day.
+            let h = f.b.list();
+            f.b.command(Command::Play(rows(&h, &[1, 2, 6, 7])));
+            assert_eq!(queue(&f), ["01 Dawn", "01 Dusk", "02 Night"]);
+            let h = f.b.list();
+            f.b.command(Command::Play(rows(&h, &[5])));
+            assert_eq!(queue(&f), ["01 Dawn", "02 Night", "01 Dusk"]);
+            // Added to a playlist: each song once.
+            let h = f.b.list();
+            let every: Vec<usize> = (0..h.rows.len()).collect();
+            f.b.command(Command::AddToPlaylist(
+                rows(&h, &every),
+                Target::New("Heard".into()),
+            ));
+            let heard = f.app.borrow().playlists()[0].id;
+            assert_eq!(
+                playlist_titles(&f, heard),
+                ["01 Dawn", "01 Dusk", "02 Noon", "02 Night"]
+            );
+            f.b.command(Command::PlayNext(rows(&h, &[1, 6])));
+            assert_eq!(queue(&f), ["01 Dawn", "01 Dawn", "02 Night", "01 Dusk"]);
+
+            // It becomes audible: a line today, the only one marked.
+            f.app.borrow_mut().render_for_test(0.1);
+            f.b.gen.set(f.b.gen.get() + 1);
+            f.b.command(Command::SetTab(Tab::History));
+            let h = f.b.list();
+            if shell::local_time(unix_now()).day_number() != today {
+                continue;
+            }
+            assert_eq!(
+                titles(&h)[..6],
+                [
+                    "<Today 2>",
+                    "01 Dawn",
+                    "02 Noon",
+                    "<Yesterday 2>",
+                    "01 Dawn",
+                    "01 Dusk"
+                ]
+            );
+            assert_eq!(h.playing, Some(1));
+            let now = |h: &ListData| {
+                h.rows
+                    .iter()
+                    .filter(|r| matches!(r, Row::Track { played_at, .. } if played_at == "now"))
+                    .count()
+            };
+            assert_eq!(now(&h), 1);
+            assert_eq!(
+                h.summary,
+                Summary::History {
+                    plays: 11,
+                    days: 10
+                }
+            );
+            // Found on each of its days.
+            f.b.command(Command::Search("dawn".into()));
+            let s = f.b.list();
+            assert_eq!(
+                titles(&s)[..4],
+                ["<Today 1>", "01 Dawn", "<Yesterday 1>", "01 Dawn"]
+            );
+            assert_eq!(s.summary, Summary::History { plays: 5, days: 3 });
+            assert_eq!(s.playing, Some(1));
+            f.b.command(Command::Search(String::new()));
+            // Today's line removed: the other days stay, none is "now".
+            f.b.command(Command::Remove(rows(&f.b.list(), &[1])));
+            let h = f.b.list();
+            assert_eq!(titles(&h)[..3], ["<Yesterday 2>", "01 Dawn", "01 Dusk"]);
+            assert_eq!((h.playing, now(&h)), (None, 0));
+            break;
+        }
+    }
+
+    /// Run by hand: `cargo test --release -p winplayer -- --ignored --nocapture
+    /// full_history_timing`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn full_history_timing() {
+        let tmp = TempDir::new("bridge_history_full");
+        let files: Vec<String> = (0..300)
+            .map(|i| format!("Album {}/Song {i:03}.wav", i / 10))
+            .collect();
+        let names: Vec<&str> = files.iter().map(String::as_str).collect();
+        let f = fixture(&tmp, &names, |_, _| {}, |_| {});
+        let data = f.app.borrow().data_dir().to_owned();
+        let tracks = f.app.borrow().library().tracks().to_vec();
+        let mut h = app::History::empty(&data);
+        for i in 0..2000 {
+            h.record(&tracks[i * 7 % 300], 1_700_000_000 + i as i64 * 1500);
+        }
+        let since = std::time::Instant::now;
+        let t = since();
+        h.save().unwrap();
+        println!("save {} rows: {:?}", h.list().len(), t.elapsed());
+        let t = since();
+        let a = f.app.borrow();
+        let lib = a.library();
+        let again = app::History::load(&data, |e| {
+            lib.find_track(&e.path, 0.0)
+                .map(|i| lib.tracks()[i].clone())
+        });
+        println!("load {} rows: {:?}", again.list().len(), t.elapsed());
+        let t = since();
+        h.record(&tracks[0], 1_800_000_000);
+        println!("record: {:?}", t.elapsed());
+        drop(a);
+        *f.app.borrow_mut().history_mut() = again;
+        f.app.borrow_mut().set_tab(app::Tab::History);
+        for _ in 0..3 {
+            f.b.gen.set(f.b.gen.get() + 1);
+            let t = since();
+            let n = f.b.list().rows.len();
+            println!("build {n} rows: {:?}", t.elapsed());
         }
     }
 

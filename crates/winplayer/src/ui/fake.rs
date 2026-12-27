@@ -224,43 +224,47 @@ const SONGS_AZ: [(usize, usize); 34] = [
     (4, 1),
 ];
 
-/// History of the mockup: (day label en, zh, [(album, track, time)]).
+/// History of the mockup, with the number of plays, which came later: (day
+/// label en, zh, [(album, track, time, plays)]).
 type Day = (
     &'static str,
     &'static str,
-    &'static [(usize, usize, &'static str)],
+    &'static [(usize, usize, &'static str, u32)],
 );
+/// A line of the history: song, time, plays.
+type Played = (Song, &'static str, u32);
 const HISTORY: [Day; 3] = [
     (
         "Today",
         "今天",
         &[
-            (0, 1, "21:40"),
-            (0, 0, "21:36"),
-            (5, 0, "21:33"),
-            (6, 0, "21:28"),
+            (0, 1, "21:40", 3),
+            (0, 0, "21:36", 2),
+            (5, 0, "21:33", 1),
+            (6, 0, "21:28", 1),
         ],
     ),
     (
         "Yesterday",
         "昨天",
         &[
-            (1, 1, "23:02"),
-            (1, 0, "22:58"),
-            (4, 0, "22:54"),
-            (2, 0, "22:50"),
-            (2, 2, "22:41"),
+            (1, 1, "23:02", 1),
+            (1, 0, "22:58", 1),
+            (4, 0, "22:54", 12),
+            (2, 0, "22:50", 1),
+            (2, 2, "22:41", 3),
+            (0, 1, "22:37", 2),
         ],
     ),
     (
         "Thursday, 17 Dec",
         "12月17日 星期四",
         &[
-            (3, 0, "08:12"),
-            (3, 1, "08:08"),
-            (10, 0, "08:04"),
-            (11, 1, "07:59"),
-            (7, 2, "07:52"),
+            (3, 0, "08:12", 1),
+            (3, 1, "08:08", 2),
+            (10, 0, "08:04", 1),
+            (11, 1, "07:59", 1),
+            (7, 2, "07:52", 1),
         ],
     ),
 ];
@@ -344,7 +348,7 @@ pub struct FakeModel {
     queue_name: String,
     playlists: Vec<Playlist>,
     next_playlist_id: u64,
-    history: Vec<(usize, Vec<(Song, &'static str)>)>,
+    history: Vec<(usize, Vec<Played>)>,
     lyrics: Option<Rc<Lyrics>>,
     settings: SettingsState,
     /// Position is fixed (screenshots) instead of following the clock.
@@ -403,7 +407,10 @@ impl FakeModel {
         let history = HISTORY
             .iter()
             .enumerate()
-            .map(|(d, (_, _, rows))| (d, rows.iter().map(|&(a, t, w)| ((a, t), w)).collect()))
+            .map(|(d, (_, _, rows))| {
+                let rows = rows.iter().map(|&(a, t, w, n)| ((a, t), w, n));
+                (d, rows.collect())
+            })
             .collect();
         let mut m = FakeModel {
             view: ViewState {
@@ -631,6 +638,7 @@ impl FakeModel {
             seconds: secs(t.1),
             cover: cover_of(s.0),
             played_at: played_at.into(),
+            plays: 0,
         }
     }
 
@@ -738,7 +746,7 @@ impl FakeModel {
             (Tab::History, _) => {
                 d.kind = ListKind::History;
                 for (day, rows) in &self.history {
-                    let rows: Vec<_> = rows.iter().filter(|(s, _)| self.matches(*s)).collect();
+                    let rows: Vec<_> = rows.iter().filter(|(s, ..)| self.matches(*s)).collect();
                     if rows.is_empty() {
                         continue;
                     }
@@ -748,12 +756,16 @@ impl FakeModel {
                         count: rows.len(),
                     });
                     map.push(None);
-                    for (s, at) in rows {
+                    for (s, at, times) in rows {
                         // The newest entry is the song playing now.
                         if d.playing.is_none() && self.playing == Some(*s) && d.rows.len() == 1 {
                             d.playing = Some(d.rows.len());
                         }
-                        d.rows.push(self.track_row(*s, 0, at));
+                        let mut row = self.track_row(*s, 0, at);
+                        if let Row::Track { plays, .. } = &mut row {
+                            *plays = *times;
+                        }
+                        d.rows.push(row);
                         map.push(Some(*s));
                     }
                 }
@@ -809,7 +821,8 @@ impl FakeModel {
         self.started = (!self.frozen).then(|| (Instant::now(), 0.0));
         self.lyrics = (s == (0, 1)).then(|| Rc::new(self.make_lyrics()));
         if let Some(d) = self.history.first_mut() {
-            d.1.insert(0, (s, "now"));
+            let old = d.1.iter().position(|x| x.0 == s).map(|i| d.1.remove(i));
+            d.1.insert(0, (s, "now", old.map_or(1, |x| x.2 + 1)));
         }
         self.invalidate_list();
     }
@@ -1168,7 +1181,7 @@ impl ViewModel for FakeModel {
                     }
                     Tab::History => {
                         for d in &mut self.history {
-                            d.1.retain(|(s, _)| !gone.contains(s));
+                            d.1.retain(|(s, ..)| !gone.contains(s));
                         }
                         self.history.retain(|d| !d.1.is_empty());
                     }
