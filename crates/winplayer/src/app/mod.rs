@@ -1886,6 +1886,9 @@ impl App {
             return;
         }
         let index = index.min(tracks.len() - 1);
+        if source != QueueSource::List(ListRef::History) {
+            self.release_history();
+        }
         self.queue.replace(tracks, source);
         let id = self.queue.list()[index].id;
         self.enqueue_unloaded(self.queue.list(), 0);
@@ -1946,7 +1949,21 @@ impl App {
             return;
         };
         let tracks: Vec<TrackInfo> = rows.iter().filter_map(|&r| l.get(r).cloned()).collect();
+        if list == ListRef::History && !tracks.is_empty() {
+            self.history.hold(rows.iter().copied());
+        }
         self.play_tracks(&tracks, start, QueueSource::List(list));
+    }
+
+    /// Nothing plays from the history any more: its rows may move.
+    pub(crate) fn release_history(&mut self) {
+        if !self.history.release() {
+            return;
+        }
+        // Its rows are copies with their own ids: if a track started before
+        // its tags were read, read them for the copy too.
+        self.tag_loader.enqueue(unloaded_jobs(self.history.list()));
+        self.emit(AppEvent::PlaylistContent(ListRef::History));
     }
 
     /// "Play next": `tracks` play right after the current one, in order,
@@ -1958,6 +1975,7 @@ impl App {
         let was_empty = self.queue.list().is_empty();
         let ids = self.queue.play_next(tracks);
         if was_empty {
+            self.release_history();
             self.queue.set_source(QueueSource::Files);
         }
         let first = self.queue.list().index_of(ids[0]).unwrap_or(0);
@@ -2252,6 +2270,7 @@ impl App {
                             }
                         }
                     }
+                    self.release_history();
                 }
                 self.update_upcoming();
                 self.state_changed();
@@ -2615,6 +2634,11 @@ impl App {
         };
         if let QueueSource::List(ListRef::User(id)) = source {
             self.nav.playlist = Some(id);
+        }
+        let rows = self.history.list().len();
+        if source == QueueSource::List(ListRef::History) && rows > 0 {
+            // It goes on playing from there: the rows stand still again.
+            self.history.hold(0..rows);
         }
         self.queue.replace(&tracks, source);
         if let Some(i) = saved.index {

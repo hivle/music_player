@@ -1596,8 +1596,21 @@ fn history_through_the_app_dedups_persists_and_edits() {
     h.app.play_list_rows(ListRef::History, &[0, 1], 1);
     assert_eq!(h.app.queue_source(), &QueueSource::List(ListRef::History));
     h.render(0.1);
-    assert_eq!(order(&h.app), ["h2", "h3"]);
+    // Its rows stand still, and the file has the play already.
+    assert_eq!(order(&h.app), ["h3", "h2"]);
     assert_eq!(h.app.queue().len(), 2);
+    h.app.save_state();
+    let saved = String::from_utf8(file_bytes(&paths::join(&data, "history.m3u8"))).unwrap();
+    let at = |f: &str| saved.find(f).unwrap();
+    assert!(at(&files[1]) < at(&files[2]), "{saved}");
+    // Another start from there leaves them; a song from elsewhere does not.
+    h.app.play_list_rows(ListRef::History, &[0, 1], 1);
+    assert_eq!(order(&h.app), ["h3", "h2"]);
+    let elsewhere = h.app.history().list().items()[..1].to_vec();
+    h.app.play_tracks(&elsewhere, 0, QueueSource::Songs);
+    assert_eq!(order(&h.app), ["h2", "h3"]);
+    h.app.play_list_rows(ListRef::History, &[0, 1], 0);
+    h.render(0.1);
     h.app.save_state();
     assert_eq!(h.app.settings().get_int("session.source.kind", 0), 3);
     assert_eq!(h.app.settings().get_int("session.source.playlist", 0), -2);

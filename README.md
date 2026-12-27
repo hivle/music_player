@@ -21,7 +21,7 @@ Mini mode:
 ## Features
 
 - **Library:** scans your music folders and shows albums with cover art, plus a Songs list from A to Z. Chinese titles, artists and albums are sorted by pinyin, among the others (林 with L). Search filters as you type.
-- **History:** what you played on each day, most recent first, and how often. It keeps the last 2,000 lines (one per song and day).
+- **History:** what you played on each day, most recent first, and how often. While you play songs from there, the list stands still. It keeps the last 2,000 lines (one per song and day).
 - **Playlists:** create, rename, reorder by dragging, and import or export `.m3u` / `.m3u8`.
 - **Now Playing:** large cover and synced `.lrc` lyrics with a karaoke-style highlight. Bilingual lyrics show the translation under each line. Click a line to seek.
 - **Playback:** MP3, FLAC, WAV and OGG built in; M4A/AAC, ALAC and WMA through Windows. Gapless playback, CUE sheets, and one button that cycles sequential, repeat all, repeat one and shuffle.

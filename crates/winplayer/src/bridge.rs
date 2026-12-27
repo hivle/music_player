@@ -739,7 +739,7 @@ impl Bridge {
             map.push(RowRef::Header);
             for &(r, lt) in shown {
                 let t = &list[r];
-                let now = playing_now && h.is_newest(r) && a.is_now_playing(t);
+                let now = playing_now && h.is_marked(r) && a.is_now_playing(t);
                 if now {
                     d.playing = Some(d.rows.len());
                 }
@@ -2948,8 +2948,8 @@ mod tests {
             f.b.command(Command::Search(String::new()));
 
             // Double click on yesterday's second row: the history plays from
-            // there; the song gets a line today, which is "now", and
-            // yesterday stays as it was.
+            // there, and the rows stand still. Once something else plays, the
+            // song gets a line today, and yesterday stays as it was.
             let h = f.b.list();
             f.b.command(Command::Play(rows(&h, &[4])));
             let np = f.b.now_playing().unwrap();
@@ -2959,6 +2959,10 @@ mod tests {
             );
             assert_eq!((np.index, np.count), (3, 7));
             f.app.borrow_mut().render_for_test(0.1);
+            f.b.gen.set(f.b.gen.get() + 1);
+            let still = f.b.list();
+            assert_eq!((titles(&still), still.playing), (titles(&h), Some(4)));
+            f.app.borrow_mut().release_history();
             f.b.gen.set(f.b.gen.get() + 1);
             if shell::local_time(unix_now()).day_number() != today {
                 continue;
@@ -3127,10 +3131,15 @@ mod tests {
             f.b.command(Command::PlayNext(rows(&h, &[1, 6])));
             assert_eq!(queue(&f), ["01 Dawn", "01 Dawn", "02 Night", "01 Dusk"]);
 
-            // It becomes audible: a line today, the only one marked.
+            // It becomes audible: marked where it was clicked, not on its
+            // line of yesterday. Then a line today, the only one marked.
             f.app.borrow_mut().render_for_test(0.1);
             f.b.gen.set(f.b.gen.get() + 1);
             f.b.command(Command::SetTab(Tab::History));
+            let still = f.b.list();
+            assert_eq!((titles(&still), still.playing), (t, Some(6)));
+            f.app.borrow_mut().release_history();
+            f.b.gen.set(f.b.gen.get() + 1);
             let h = f.b.list();
             if shell::local_time(unix_now()).day_number() != today {
                 continue;

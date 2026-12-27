@@ -23,6 +23,12 @@
 //! written by the C++ app (no side file, or a stale one) still loads; rows
 //! without a time have none (`None`, shown as "earlier").
 //!
+//! While songs play *from* the history, its rows stand still
+//! ([`History::hold`]): the marker goes down the list as in any other list,
+//! instead of every song jumping to the top. What is played meanwhile waits,
+//! with its time, and goes to its place when something is played from
+//! elsewhere ([`History::release`]). The files have it at once.
+//!
 //! The day of a line is not stored: it is the local day of its time, in the
 //! time zone the computer is in now.
 
@@ -173,6 +179,10 @@ pub struct History {
     played: HashMap<u64, Play>,
     /// Row id of the last play, also when that row is gone.
     newest: u64,
+    /// The rows stand still: the row of each song that was queued from here.
+    held: Option<HashMap<(String, i64), u64>>,
+    /// What was played meanwhile, oldest first.
+    waiting: Vec<(TrackInfo, i64)>,
     times_file: String,
     times_dirty: bool,
     /// [`local_day`], but for the tests.
@@ -202,6 +212,8 @@ impl History {
             list: core_history::empty(&core_history::file_in(data_dir)),
             played: HashMap::new(),
             newest: 0,
+            held: None,
+            waiting: Vec::new(),
             times_file: paths::join(data_dir, TIMES_FILE_NAME),
             times_dirty: false,
             day_of: local_day,
@@ -244,17 +256,48 @@ impl History {
         self.play_of(row).map_or(1, |p| p.plays)
     }
 
-    /// True for the row of the last play: the only one that can be the song
-    /// playing now. (If the user removed it, none is.)
-    pub fn is_newest(&self, row: usize) -> bool {
-        self.list.get(row).is_some_and(|t| t.id == self.newest)
+    /// True for the only row that can be the song playing now: the one of
+    /// the last play, or the one the song was queued from. (If the user
+    /// removed it, none is.)
+    pub fn is_marked(&self, row: usize) -> bool {
+        self.list.get(row).is_some_and(|t| match &self.held {
+            Some(from) => from.get(&song_key(&t.path, t.start)) == Some(&t.id),
+            None => t.id == self.newest,
+        })
+    }
+
+    /// These rows are the queue now: from here on no row moves and none is
+    /// added, until [`release`](Self::release). (A song that is there twice
+    /// is marked at the first.)
+    pub fn hold(&mut self, rows: impl IntoIterator<Item = usize>) {
+        let mut from = HashMap::new();
+        for t in rows.into_iter().filter_map(|r| self.list.get(r)) {
+            from.entry(song_key(&t.path, t.start)).or_insert(t.id);
+        }
+        self.held = Some(from);
+    }
+
+    /// The rows may move again: what was played meanwhile goes to its place.
+    /// Returns false if that was nothing.
+    pub fn release(&mut self) -> bool {
+        self.held = None;
+        let waiting = std::mem::take(&mut self.waiting);
+        for (t, at) in &waiting {
+            self.record(t, *at);
+        }
+        !waiting.is_empty()
     }
 
     /// Records `track` as played at `now` (unix seconds). Its line of that
     /// day goes to the top and counts one more play; without one, a new line
-    /// is added. Returns false if the rows are as before (it was on top
+    /// is added (later, while the rows are [held](Self::hold)). Returns false if the rows are as before (it was on top
     /// already).
     pub fn record(&mut self, track: &TrackInfo, now: i64) -> bool {
+        if self.held.is_some() {
+            self.waiting.push((track.clone(), now));
+            self.times_dirty = true;
+            return false;
+        }
         let today = (self.day_of)(now);
         let (played, day_of) = (&self.played, self.day_of);
         let changed = core_history::record(&mut self.list, track, HISTORY_MAX, |t| {
@@ -288,8 +331,10 @@ impl History {
 
     /// Empties the history. False if it was empty.
     pub fn clear(&mut self) -> bool {
-        let changed = core_history::clear(&mut self.list);
+        let changed = core_history::clear(&mut self.list) || !self.waiting.is_empty();
+        self.held = None;
         if changed {
+            self.waiting.clear();
             self.played.clear();
             self.times_dirty = true;
         }
@@ -312,6 +357,28 @@ impl History {
         true
     }
 
+    /// A copy (with other row ids) in which nothing waits.
+    fn with_waiting(&self) -> History {
+        let mut h = History {
+            list: core_history::empty(&self.list.file),
+            played: HashMap::new(),
+            newest: 0,
+            held: None,
+            waiting: self.waiting.clone(),
+            times_file: self.times_file.clone(),
+            times_dirty: true,
+            day_of: self.day_of,
+        };
+        h.list.add_tracks(self.list.items(), None);
+        for (old, new) in self.list.items().iter().zip(h.list.items()) {
+            if let Some(p) = self.played.get(&old.id) {
+                h.played.insert(new.id, *p);
+            }
+        }
+        h.release();
+        h
+    }
+
     /// Needs saving.
     pub fn is_dirty(&self) -> bool {
         self.list.is_modified() || self.times_dirty
@@ -320,6 +387,13 @@ impl History {
     /// Writes `history.m3u8` (if modified) and the times.
     pub fn save(&mut self) -> Result<(), PlaylistError> {
         if !self.is_dirty() {
+            return Ok(());
+        }
+        if !self.waiting.is_empty() {
+            // The files have what waits at its place already.
+            self.with_waiting().save()?;
+            self.list.clear_modified();
+            self.times_dirty = false;
             return Ok(());
         }
         let list_modified = self.list.is_modified();
@@ -926,19 +1000,19 @@ mod tests {
         let d = &tmp.0;
         let a = track(d, "a");
         let mut h = empty(d);
-        assert!(!h.is_newest(0));
+        assert!(!h.is_marked(0));
         h.record(&a, 1);
         h.record(&a, DAY);
-        assert!(h.is_newest(0) && !h.is_newest(1));
+        assert!(h.is_marked(0) && !h.is_marked(1));
         h.save().unwrap();
         let mut h = load(d);
-        assert!(h.is_newest(0) && !h.is_newest(1));
+        assert!(h.is_marked(0) && !h.is_marked(1));
         // Removed: the line of the day before does not take its place.
         assert!(h.remove(&[0]));
-        assert!(!h.is_newest(0));
+        assert!(!h.is_marked(0));
         h.record(&a, DAY + 1);
         assert_eq!(lines(&h), [format!("a {} 1", DAY + 1), "a 1 1".into()]);
-        assert!(h.is_newest(0) && !h.is_newest(1));
+        assert!(h.is_marked(0) && !h.is_marked(1));
     }
 
     /// What versions up to 2.1.7 make of the side file: they split each line
@@ -994,5 +1068,51 @@ mod tests {
         // Milliseconds; the limit only catches work that grows with the
         // square of the rows.
         assert!(t0.elapsed().as_secs() < 5, "{:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn rows_stand_still_while_songs_play_from_them() {
+        let tmp = TempDir::new("hist_hold");
+        let t = |n: &str| track(&tmp.0, n);
+        let mut h = empty(&tmp.0);
+        h.record(&t("a.mp3"), DAY); // yesterday
+        for (n, at) in [("b.mp3", 0), ("a.mp3", 1), ("c.mp3", 2)] {
+            h.record(&t(n), 2 * DAY + at);
+        }
+        let before = lines(&h);
+        assert_eq!(before.len(), 4);
+        // From yesterday's "a" on; then "b", again, and one from elsewhere.
+        h.hold([3, 2]);
+        for (n, at) in [("a.mp3", 10), ("b.mp3", 11), ("b.mp3", 12), ("d.mp3", 13)] {
+            assert!(!h.record(&t(n), 2 * DAY + at));
+        }
+        assert_eq!(lines(&h), before);
+        let marked: Vec<usize> = (0..4).filter(|&r| h.is_marked(r)).collect();
+        assert_eq!(marked, [2, 3], "not today's line of a");
+
+        let after = [
+            format!("d {} 1", 2 * DAY + 13),
+            format!("b {} 3", 2 * DAY + 12),
+            format!("a {} 2", 2 * DAY + 10),
+            format!("c {} 1", 2 * DAY + 2),
+            format!("a {DAY} 1"),
+        ];
+        // The files have it at once, and only once.
+        h.save().unwrap();
+        assert!(!h.is_dirty());
+        assert_eq!(lines(&load(&tmp.0)), after);
+        assert_eq!(lines(&h), before);
+        // Released: all of it is there.
+        assert!(h.release());
+        assert_eq!(lines(&h), after);
+        assert!(h.is_marked(0) && !h.release());
+        h.save().unwrap();
+        assert_eq!(lines(&load(&tmp.0)), after);
+        // Cleared while it stands still.
+        h.hold([0]);
+        h.record(&t("d.mp3"), 2 * DAY + 20);
+        assert!(h.clear() && !h.release() && h.list().is_empty());
+        h.save().unwrap();
+        assert!(load(&tmp.0).list().is_empty());
     }
 }
