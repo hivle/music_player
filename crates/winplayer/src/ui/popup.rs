@@ -865,6 +865,13 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 ),
                 with(
                     entry(
+                        tr("Same loudness for every song", "所有歌曲音量一致"),
+                        Act::Cmd(Command::SetSameLoudness(!st.same_loudness)),
+                    ),
+                    |e| e.mark = check(st.same_loudness),
+                ),
+                with(
+                    entry(
                         tr("Resume the last song on start", "启动时继续上次的歌曲"),
                         Act::Cmd(Command::SetResume(!st.resume)),
                     ),

@@ -424,6 +424,8 @@ pub struct SettingsState {
     pub less_motion: bool,
     /// The jumping bars (spectrum) in the LCD and the mini strip.
     pub bars: bool,
+    /// Every song plays equally loud.
+    pub same_loudness: bool,
     /// Resume the last song on start.
     pub resume: bool,
     /// UI language.
@@ -621,6 +623,8 @@ pub enum Command {
     SetTrayOnly(bool),
     /// "Jumping bars" on / off.
     SetBars(bool),
+    /// "Same loudness for every song" on / off.
+    SetSameLoudness(bool),
     /// Resume the last song on start.
     SetResume(bool),
     /// Tray notification on track change on / off.

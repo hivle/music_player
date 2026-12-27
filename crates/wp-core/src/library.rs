@@ -1080,6 +1080,13 @@ impl Library {
         &self.tracks
     }
 
+    /// The modification time of the file of track `track_index` when it was
+    /// scanned (for a CUE sub-track: of the sheet, if that is newer); 0 if
+    /// out of range.
+    pub fn mtime(&self, track_index: usize) -> i64 {
+        self.meta.get(track_index).map_or(0, |m| m.mtime)
+    }
+
     /// Every album, ordered by artist, title, key.
     pub fn albums(&self) -> &[Album] {
         &self.albums

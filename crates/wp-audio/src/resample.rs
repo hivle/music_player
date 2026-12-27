@@ -99,9 +99,9 @@ impl fmt::Display for ConverterError {
 
 impl std::error::Error for ConverterError {}
 
-/// Channel mapping to stereo.
+/// Channel mapping to stereo (also what the loudness meter hears).
 #[derive(Debug, Clone)]
-enum Mix {
+pub(crate) enum Mix {
     Mono,
     Stereo,
     /// (left gain, right gain) per input channel, normalised.
@@ -109,7 +109,7 @@ enum Mix {
 }
 
 impl Mix {
-    fn new(channels: usize) -> Self {
+    pub(crate) fn new(channels: usize) -> Self {
         const C: f32 = std::f32::consts::FRAC_1_SQRT_2; // -3 dB
         const H: f32 = 0.5; // -6 dB
         let layout: &[(f32, f32)] = match channels {
@@ -171,7 +171,7 @@ impl Mix {
     }
 
     /// Mixes interleaved `input` (`ch` channels) into interleaved stereo.
-    fn interleaved(&self, input: &[f32], ch: usize, out: &mut [f32]) {
+    pub(crate) fn interleaved(&self, input: &[f32], ch: usize, out: &mut [f32]) {
         match self {
             Mix::Stereo => out.copy_from_slice(input),
             Mix::Mono => {

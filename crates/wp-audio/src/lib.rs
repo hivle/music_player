@@ -10,6 +10,7 @@
 pub mod cpal_out;
 pub mod decoder;
 pub mod engine;
+pub mod loudness;
 pub mod output;
 pub mod resample;
 pub mod spectrum;

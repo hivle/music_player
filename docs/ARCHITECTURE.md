@@ -65,6 +65,7 @@ New with the Rust app (no C++ counterpart), all in `crates/winplayer`:
 | `shell::menubar`, `shell::macos::status` | the Mac's menu bar: which buttons are there, on or grey, and the title (`state`, pure; compared, so AppKit hears only of changes: no timer, no polling); and the status items that show it. Every button is an item of its own: subviews of one item worked until macOS 26, but macOS 27 reports a click anywhere in an item as one at its middle. Settings `desktop.menu_bar_buttons`, `desktop.menu_bar_title` (default on) | in `shell/menubar.rs` (Linux), `bridge.rs`, `ui/popup.rs`; `scripts/report-macos.sh menubar` on a Mac |
 | `shell::diag` | what the app says about itself in the file `WP_LOG` names, off Windows: the steps of the start with their times, the App's events, what the desktop asked for, panics, every Objective-C exception as it is thrown, and `wp_ui::window::describe` after 0, 1, 5 and 15 s. Nothing is set up without it | — |
 | `wp_audio::tap`, `wp_audio::spectrum` | the jumping bars, sound side: a copy of what is being heard, and the FFT that turns it into levels and caps (`AudioEngine::set_visual`, `update_spectrum`) | `tap_tests.rs`, `spectrum_tests.rs` |
+| `wp_audio::loudness`, `app::loudness` | "Same loudness for every song" (below): the meter and the gain; the thread that measures, the order it does it in, and its file | `loudness_tests.rs`, in `engine_tests.rs`; `app/tests_loudness.rs` |
 | `wp_ui::bars`, `ui::bars` | the jumping bars, on screen: the blocks on whole device pixels, used by the LCD and the mini strip; and what moves them (below) | in `bars.rs`, `widgets_tests.rs` |
 | `update` | the version file, numeric version compare, once-a-day rule, `Fetcher` trait, and the WinHTTP download (Windows). Inert unless `WP_UPDATE_URL` is set at build time | in `update/mod.rs` |
 | `update::{package, install, restart, unpack, sha256}`, `app::updating` | "Update" in the banner (below): which copies can be replaced and by what (pure), the download and the exchange of the files, the hand-over to the new version, the `.tar.gz`, the hash; the App's part | `package.rs`, `sha256.rs`, `unpack.rs`, `update/install_tests.rs`, `update/restart_tests.rs`, `app/tests_updating.rs` |
@@ -96,6 +97,40 @@ less motion: Windows' "Show animations", macOS' "Reduce motion", and GNOME's
 `enable-animations` through the desktop portal, which is kept as
 `desktop.less_motion` for the next start because the answer comes after the
 window.
+
+### Same loudness for every song
+
+Setting `playback.same_loudness`, on by default. `wp_audio::loudness` measures
+a file as ITU-R BS.1770-4 / EBU R128 says (integrated loudness, both gates)
+and its largest sample. The gain of a song is one constant: up or down to
+-16 LUFS, at most what leaves the peak at -1 dBFS, and never outside -24 to
++12 dB. There is no compressor or limiter. The meter hears what is played,
+stereo after the downmix, so its values are those of ffmpeg's
+`ebur128=dualmono=true` for mono files; `cargo run --release -p wp-audio
+--example loudness -- FILE...` prints them.
+
+* **Engine** (`Callbacks::with_gain`): the decode thread asks for the gain when
+  it opens a track and applies it before the converter, so it changes exactly
+  at a gapless boundary (spread over 10 ms between two songs of a CUE sheet,
+  which are one recording); the real-time callback knows nothing of it. After
+  `GainSignal::changed` the gain of the track being decoded glides to the new
+  value in a second, heard once the 0.7 s in the ring have played. At a gain
+  of 1 (the option is off) no sample is touched.
+* **App** (`app::loudness`): one thread "wp-loudness", started when there is
+  something to measure. First the current song and the next at full speed (0.2
+  to 0.5 s for four minutes), then the others up next (eight in all) and
+  the library, once, resting as long as it works. `App::update_upcoming` tells
+  it what plays, a finished scan what the library has. More urgent songs
+  interrupt the one being measured. A file that changed or went away meanwhile
+  is not kept. Its answers are kept in `loudness.txt`, written every five minutes
+  while there are new ones and at the exit, which never waits for the thread.
+* **Not measured yet**: the song starts at -6 dB, about what a loud modern one
+  gets, and glides. Starting a song never waits.
+* **When it is measured again**: size or time of the file differ. Entries of
+  deleted files go after a scan, unless the music folder is not there or empty
+  (a disconnected drive).
+
+Songs are levelled one by one, also those of an album played in order.
 
 ### Mini mode's song list
 
@@ -397,7 +432,7 @@ formats for everything the user created, so switching the exe keeps it all.
 | playlists | `playlists/<id>.m3u8` (+ settings keys `playlists.order`, `playlists.name.<id>`): M3U8 with `#EXTINF`, `#EXTALB`, `#WP-CUE` |
 | history | `history.m3u8`, most recent first, absolute paths, up to 2000 lines: one per song and local calendar day, so a path may occur several times. Next to it `history.times.txt` (new with the Rust app): the time of each line and, if more than one, its plays that day; entries are in the order of the lines (format and matching: `app/history.rs`). A missing or damaged side file costs only times and counts. Versions up to 2.1.7 read both files, but show every line of a song with the time of its newest one, and cut the list to 200 lines at the next new song |
 | session | `queue.m3u8` + `session.*` settings keys |
-| caches | **new file names** (`library.rs.idx`, `tagcache.rs.txt`); they are rebuilt automatically, so never read or write the C++ files `library.idx` / `tagcache.txt` |
+| caches | **new file names** (`library.rs.idx`, `tagcache.rs.txt`, `loudness.txt`); they are rebuilt automatically, so never read or write the C++ files `library.idx` / `tagcache.txt` |
 
 ## Testing
 

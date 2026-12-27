@@ -26,7 +26,7 @@ data=${WP_DATA_DIR:-$config/winplayer}
 # with them the folder.
 own_files() { # prints them, one per line
     for f in settings.ini history.m3u8 history.times.txt queue.m3u8 library.rs.idx \
-        tagcache.rs.txt library.idx tagcache.txt; do
+        tagcache.rs.txt loudness.txt library.idx tagcache.txt; do
         printf '%s\n' "$f" "$f.tmp"
     done
     # Lists are called 1, 2, 3 ...; others, and big numbers without a name in

@@ -451,6 +451,7 @@ impl FakeModel {
                 tray_icon: true,
                 less_motion: false,
                 bars: true,
+                same_loudness: true,
                 resume: true,
                 language: Language::Auto,
                 theme: wp_ui::theme::Mode::FollowWindows,
@@ -1337,6 +1338,7 @@ impl ViewModel for FakeModel {
             }
             Command::SetTrayOnly(on) => self.settings.tray_only = on,
             Command::SetBars(on) => self.settings.bars = on,
+            Command::SetSameLoudness(on) => self.settings.same_loudness = on,
             Command::SetResume(on) => self.settings.resume = on,
             Command::SetNotify(on) => self.settings.notify = on,
             Command::SetUpdateCheck(on) => {

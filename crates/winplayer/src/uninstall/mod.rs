@@ -44,13 +44,14 @@ pub use program::{Keep, Program};
 
 /// Files in the data folder itself. The last two are the caches of the C++
 /// version, which shared the folder and most of these files.
-const OWN_FILES: [&str; 8] = [
+const OWN_FILES: [&str; 9] = [
     wp_core::settings::FILE_NAME,
     wp_core::history::FILE_NAME,
     crate::app::TIMES_FILE_NAME,
     crate::app::QUEUE_FILE_NAME,
     wp_core::library::INDEX_FILE_NAME,
     wp_core::tags::CACHE_FILE_NAME,
+    crate::app::LOUDNESS_FILE_NAME,
     "library.idx",
     "tagcache.txt",
 ];

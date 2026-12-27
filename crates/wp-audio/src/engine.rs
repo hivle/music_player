@@ -30,6 +30,9 @@
 //!   converted: NaN becomes silence and values beyond ±8 (+18 dBFS) are
 //!   clamped, so a damaged float file cannot break the resampler or reach
 //!   the system mixer.
+//! * **One gain per track.** The app may give every track a gain
+//!   ([`Callbacks::with_gain`]; the loudness of the file, `loudness.rs`), see
+//!   "Gain" below. Without one the samples stay as they are, bit for bit.
 //!
 //! # Design
 //!
@@ -103,6 +106,19 @@
 //! old track is not lost). A `Track` marker is pushed only once the new track
 //! has produced audio, so a file that opens but yields nothing is reported
 //! as `TrackFailed` and never "starts".
+//!
+//! ## Gain
+//!
+//! A track's gain is asked for when it is opened, and the decode thread
+//! applies it to the track's own samples, before the converter and the ring.
+//! So it changes exactly at a gapless boundary, also where the converter (and
+//! what it holds of the track before) is kept, and the callback knows nothing
+//! of it. Only where a CUE sheet cuts one recording, whose sound goes on over
+//! the boundary, the step is spread over 10 ms: it would click.
+//! [`GainSignal::changed`] asks again for the track being decoded: its
+//! gain then glides there within a second ([`Gain`]), which is heard once the
+//! audio already in the ring has played. A seek or a reopened device starts
+//! a new stream with a fade; it starts at the final gain.
 //!
 //! ## Pause, resume, stop, device changes
 //!
@@ -180,6 +196,12 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long [`AudioEngine::new`] waits for the output device.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const FADE_MS: u32 = 10;
+/// How long the gain of a track takes to a new value.
+const GAIN_GLIDE_SECS: f64 = 1.0;
+/// ...and from one song of a CUE sheet to the next in the same recording.
+const GAIN_SEAM_SECS: f64 = 0.01;
+/// Gains the app may ask for (-60 ..= +18 dB).
+const GAIN_RANGE: std::ops::RangeInclusive<f32> = 0.001..=8.0;
 const VOLUME_RAMP_MS: u32 = 20;
 const MAX_CONSECUTIVE_FAILURES: u32 = 25;
 /// Segment markers in flight (decode thread to callback).
@@ -209,7 +231,7 @@ const MAX_RATE: u32 = 768_000;
 /// Most source channels accepted (what Ogg and most formats can declare;
 /// WAV allows 65 535). Decoders report what the file declares; the decode
 /// buffer holds `DECODE_CHUNK` frames of them (4 MB at 255).
-const MAX_SOURCE_CHANNELS: u32 = 255;
+pub(crate) const MAX_SOURCE_CHANNELS: u32 = 255;
 /// Seconds from the API or a playlist are clamped to this.
 const MAX_SECONDS: f64 = 1e7;
 const RENDER_GUARD: usize = 256;
@@ -358,6 +380,9 @@ pub struct Callbacks {
     /// Receives every event. Must not block for long (typically it posts a
     /// message to the UI thread).
     pub on_event: Box<dyn FnMut(EngineEvent) + Send>,
+    /// The gain of a track (a factor, 1 = as it is), see
+    /// [`with_gain`](Callbacks::with_gain).
+    pub gain: Box<dyn FnMut(&EngineTrack) -> f32 + Send>,
 }
 
 impl Callbacks {
@@ -369,7 +394,17 @@ impl Callbacks {
         Callbacks {
             next_track: Box::new(next_track),
             on_event: Box::new(on_event),
+            gain: Box::new(|_| 1.0),
         }
+    }
+
+    /// Plays every track with the gain `gain` answers for it (a factor, not
+    /// decibels; clamped to -60 ..= +18 dB). Asked whenever a track is
+    /// opened, so it has to answer at once, and again after
+    /// [`GainSignal::changed`].
+    pub fn with_gain(mut self, gain: impl FnMut(&EngineTrack) -> f32 + Send + 'static) -> Self {
+        self.gain = Box::new(gain);
+        self
     }
 }
 
@@ -488,7 +523,7 @@ fn ring_capacity(rate: u32) -> usize {
     (rate as usize / 2).max(MIN_RING).next_power_of_two()
 }
 
-fn valid_rate(rate: u32) -> bool {
+pub(crate) fn valid_rate(rate: u32) -> bool {
     (MIN_RATE..=MAX_RATE).contains(&rate)
 }
 
@@ -642,6 +677,8 @@ pub(crate) struct Shared {
     out_rate: AtomicU32,
     /// What the bars look at.
     tap: Tap,
+    /// The app has a new gain, perhaps for the track being decoded.
+    gain_changed: AtomicBool,
 
     // Published by the consumer.
     audible_seq: AtomicU64,
@@ -692,6 +729,7 @@ impl Shared {
             muted: AtomicBool::new(false),
             out_rate: AtomicU32::new(rate),
             tap: Tap::new(),
+            gain_changed: AtomicBool::new(false),
             audible_seq: AtomicU64::new(0),
             read_pos: AtomicU64::new(0),
             faded: AtomicBool::new(true),
@@ -816,6 +854,97 @@ impl Shared {
         g.idle = idle;
         if idle {
             self.idle_cv.notify_all();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gain
+// ---------------------------------------------------------------------------
+
+/// Tells the engine that the answers of [`Callbacks::with_gain`] changed.
+/// Usable from any thread, also after the engine is gone.
+#[derive(Clone)]
+pub struct GainSignal {
+    shared: Arc<Shared>,
+}
+
+impl GainSignal {
+    /// The gain of the track being decoded is asked for again, and glides to
+    /// the answer. Cheap; never blocks.
+    pub fn changed(&self) {
+        self.shared.gain_changed.store(true, Ordering::Release);
+        self.shared.wake.post();
+    }
+}
+
+impl fmt::Debug for GainSignal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GainSignal")
+    }
+}
+
+/// The gain of the open source. A glide is even in decibels and moves with
+/// every frame, so it cannot be heard as steps.
+#[derive(Debug, Clone, Copy)]
+struct Gain {
+    now: f64,
+    target: f64,
+    /// Factor per frame while `left` frames of a glide remain.
+    step: f64,
+    left: u32,
+}
+
+impl Gain {
+    fn at(gain: f32) -> Gain {
+        let g = f64::from(gain);
+        Gain {
+            now: g,
+            target: g,
+            step: 1.0,
+            left: 0,
+        }
+    }
+
+    /// Goes to `gain` from here on, within `secs` at `rate` frames per second.
+    fn glide(&mut self, gain: f32, secs: f64, rate: u32) {
+        let to = f64::from(gain);
+        if to == self.target {
+            return;
+        }
+        let frames = (secs * f64::from(rate)).max(1.0);
+        self.target = to;
+        self.step = (to / self.now).powf(1.0 / frames);
+        self.left = frames as u32;
+    }
+
+    fn finish(&mut self) {
+        self.now = self.target;
+        self.left = 0;
+    }
+
+    /// Applies it to whole frames of `ch` channels. At a gain of 1 no sample
+    /// is touched.
+    fn apply(&mut self, samples: &mut [f32], ch: usize) {
+        let gliding = samples.len().min(self.left as usize * ch);
+        let (glide, rest) = samples.split_at_mut(gliding);
+        if !glide.is_empty() {
+            for frame in glide.chunks_exact_mut(ch) {
+                self.now *= self.step;
+                for v in frame {
+                    *v *= self.now as f32;
+                }
+            }
+            self.left -= (gliding / ch) as u32;
+            if self.left == 0 {
+                self.finish();
+            }
+        }
+        if self.now != 1.0 {
+            let g = self.now as f32;
+            for v in rest {
+                *v *= g;
+            }
         }
     }
 }
@@ -1316,6 +1445,7 @@ struct Source {
     pending_offset: f64,
     /// A seek / offset at the very end is not a failure.
     allow_empty: bool,
+    gain: Gain,
 }
 
 fn effective_end(s: &Source) -> u64 {
@@ -1341,7 +1471,7 @@ const MAX_SAMPLE: f32 = 8.0;
 /// would make the FFT resampler fail (and the stream end), and in a float
 /// output stream it can break the system mixer's filters. One compare per
 /// sample on the decode thread (vectorised).
-fn sanitize(samples: &mut [f32]) {
+pub(crate) fn sanitize(samples: &mut [f32]) {
     for v in samples {
         *v = if v.is_nan() {
             0.0
@@ -1544,6 +1674,36 @@ impl Worker {
     fn ask_next(&mut self, finished: u64) -> Option<EngineTrack> {
         let f = &mut self.cb.next_track;
         catch_unwind(AssertUnwindSafe(|| f(finished))).unwrap_or(None)
+    }
+
+    fn ask_gain(&mut self, t: &EngineTrack) -> f32 {
+        let f = &mut self.cb.gain;
+        let g = catch_unwind(AssertUnwindSafe(|| f(t))).unwrap_or(1.0);
+        if g.is_nan() {
+            1.0
+        } else {
+            g.clamp(*GAIN_RANGE.start(), *GAIN_RANGE.end())
+        }
+    }
+
+    /// The app said that gains changed.
+    fn update_gain(&mut self) {
+        if !self.shared.gain_changed.load(Ordering::Relaxed)
+            || !self.shared.gain_changed.swap(false, Ordering::AcqRel)
+        {
+            return;
+        }
+        // (Out of `self` for the call.)
+        let Some(mut src) = self.cur.take() else {
+            return; // asked for when the next one is opened
+        };
+        let gain = self.ask_gain(&src.track);
+        if src.pending {
+            src.gain = Gain::at(gain); // nothing of it was played yet
+        } else {
+            src.gain.glide(gain, GAIN_GLIDE_SECS, src.info.sample_rate);
+        }
+        self.cur = Some(src);
     }
 
     fn superseded(&self, gen: u64) -> bool {
@@ -1977,6 +2137,7 @@ impl Worker {
         if !self.setup_converter(info.sample_rate, info.channels, keep) {
             return OpenResult::Failed("unsupported stream format".to_owned());
         }
+        let gain = Gain::at(self.ask_gain(&t));
         let mut src = Source {
             dec,
             track: t,
@@ -1989,6 +2150,7 @@ impl Worker {
             pending_kind: SegKind::Track,
             pending_offset: 0.0,
             allow_empty: offset > 0.0,
+            gain,
         };
         let target = start_frame.saturating_add(if offset > 0.0 {
             frames_of(offset, rate)
@@ -2068,7 +2230,8 @@ impl Worker {
         };
         let finished = src.track.id;
         let empty = src.pending && !src.allow_empty;
-        drop(src);
+        let (before, gain) = (src.track, src.gain.now);
+        drop(src.dec);
         self.close_source();
         if empty {
             self.emit(EngineEvent::TrackFailed {
@@ -2085,6 +2248,16 @@ impl Worker {
             Some(next) => {
                 let gen = self.prod_gen;
                 self.open_chain(next, 0.0, gen, true);
+                if let Some(s) = self.cur.as_mut() {
+                    // The same recording goes on: see "Gain" above.
+                    let t = &s.track;
+                    let seam = before.end > 0.0 && (t.start - before.end).abs() < 0.001;
+                    if seam && t.path == before.path {
+                        let to = s.gain.target as f32;
+                        s.gain = Gain::at(gain as f32);
+                        s.gain.glide(to, GAIN_SEAM_SECS, s.info.sample_rate);
+                    }
+                }
             }
             None => self.eos_pending = true,
         }
@@ -2095,6 +2268,7 @@ impl Worker {
     fn fill(&mut self) {
         let cap = self.ring_cap;
         for _ in 0..FILL_GUARD {
+            self.update_gain();
             if self.eos_pending
                 && self.tail.is_none()
                 && self.conv_in > 0
@@ -2217,6 +2391,7 @@ impl Worker {
                 n = src.dec.read(samples).min(want);
                 if n > 0 {
                     sanitize(&mut samples[..n * OUT_CHANNELS]);
+                    src.gain.apply(&mut samples[..n * OUT_CHANNELS], ch);
                     if src.pending {
                         if push_marker(
                             &mut self.segs,
@@ -2256,6 +2431,7 @@ impl Worker {
                 return true;
             }
             sanitize(&mut self.srcbuf[..n * ch]);
+            src.gain.apply(&mut self.srcbuf[..n * ch], ch);
             src.pos += n as u64;
             self.src_off = 0;
             self.src_len = n;
@@ -2439,6 +2615,7 @@ impl Worker {
         src.pending_kind = kind;
         src.pending_offset = (frame - src.start_frame) as f64 / rate;
         src.allow_empty = true;
+        src.gain.finish();
         if let Some(c) = self.conv.as_mut() {
             c.reset();
         }
@@ -3085,6 +3262,13 @@ impl AudioEngine {
     /// Whether muted.
     pub fn muted(&self) -> bool {
         self.shared.muted.load(Ordering::Relaxed)
+    }
+
+    /// What tells this engine that gains changed ([`Callbacks::with_gain`]).
+    pub fn gain_signal(&self) -> GainSignal {
+        GainSignal {
+            shared: Arc::clone(&self.shared),
+        }
     }
 
     /// Turns the tap for the bars on or off (off at first). Cheap, and may

@@ -254,6 +254,33 @@ fn quieter_music_looks_quieter_but_not_dead() {
     assert_eq!(faint, 0.0, "noise 100 dB down is silence");
 }
 
+/// Songs are turned down to one loudness (`loudness.rs`), loud ones by 6 to
+/// 8 dB: the bars stand nearly as high and jump as much.
+#[test]
+fn a_song_turned_down_is_as_lively() {
+    for music in [pop(48_000.0, 10.0), wall(48_000.0, 10.0)] {
+        let look = |gain: f32| {
+            let samples: Vec<f32> = music.iter().map(|v| v * gain).collect();
+            let mut s = Spectrum::new(16);
+            let (mut sum, mut moved, mut n) = (0.0, 0.0, 0.0f32);
+            let mut before = vec![0.0; 16];
+            play(&mut s, &samples, 48_000.0, 30.0, |t, s| {
+                if t > 3.0 {
+                    n += 16.0;
+                    sum += s.levels().iter().sum::<f32>();
+                    let pairs = s.levels().iter().zip(&before);
+                    moved += pairs.map(|(a, b)| (a - b).abs()).sum::<f32>();
+                }
+                before.copy_from_slice(s.levels());
+            });
+            (sum / n, moved / n)
+        };
+        let ((high, lively), (high2, lively2)) = (look(1.0), look(0.4));
+        assert!(high2 > high - 0.06, "{high2} of {high}");
+        assert!(lively2 > lively * 0.9, "{lively2} of {lively}");
+    }
+}
+
 #[test]
 fn silence_rests_at_zero() {
     let mut s = Spectrum::new(20);

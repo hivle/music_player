@@ -56,7 +56,7 @@ pub fn factory() -> CodecFactory {
 }
 
 #[cfg(target_os = "linux")]
-fn lower_thread_priority() {
+pub(crate) fn lower_thread_priority() {
     // SAFETY: a plain system call. On Linux the nice value belongs to the
     // thread, and `who` 0 means the calling thread; failure is harmless.
     unsafe {
@@ -66,7 +66,7 @@ fn lower_thread_priority() {
 
 // Elsewhere `setpriority` would change the whole process.
 #[cfg(not(target_os = "linux"))]
-fn lower_thread_priority() {}
+pub(crate) fn lower_thread_priority() {}
 
 /// The size of a `sw`×`sh` picture fitted inside `box_px`×`box_px` without
 /// enlarging it: the WIC codec's arithmetic, kept identical so both codecs
