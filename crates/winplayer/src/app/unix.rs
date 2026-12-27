@@ -974,13 +974,7 @@ fn picked(a: &mut App, job: FileJob, files: &[String], owner: WinId) -> Option<(
             a.add_music_folder(first);
             None
         }
-        FileJob::Import => a.import_playlist(first).err().map(|e| {
-            if zh {
-                format!("无法读取歌单：\n{e}")
-            } else {
-                format!("Could not read the playlist:\n{e}")
-            }
-        }),
+        FileJob::Import => a.import_playlists(files),
         FileJob::Export(id) => a.export_playlist(id, first).err().map(|e| {
             if zh {
                 format!("无法保存歌单：\n{e}")
@@ -1217,10 +1211,10 @@ impl Sink {
         self.inner.file_dialog(owner, FileJob::AddFolder, r);
     }
 
-    /// Import playlist…: a new playlist from a `.m3u` / `.m3u8` (shown).
+    /// Import playlists…: a new playlist from each `.m3u` / `.m3u8`.
     pub fn import_playlist_dialog(&self, owner: WinId) {
         let start = self.inner.dialog_dir(DialogKind::Playlist);
-        let r = DialogRequest::open_playlist_file(start.as_deref(), self.inner.zh());
+        let r = DialogRequest::open_playlist_files(start.as_deref(), self.inner.zh());
         self.inner.file_dialog(owner, FileJob::Import, r);
     }
 

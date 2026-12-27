@@ -557,6 +557,17 @@ pub(super) fn context_len(kind: ListKind) -> Vec<Item> {
     context_items(&Rows::default(), kind)
 }
 
+/// A playlist's own "Group by album".
+fn group_by_album(p: &PlaylistEntry) -> Item {
+    with(
+        entry(
+            tr("Group by album", "按专辑分组"),
+            Act::Cmd(Command::SetPlaylistPlain(p.id, !p.plain)),
+        ),
+        |e| e.mark = if p.plain { Mark::None } else { Mark::Check },
+    )
+}
+
 fn context_items(rows: &Rows, kind: ListKind) -> Vec<Item> {
     let mut v = vec![
         with(
@@ -687,6 +698,15 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 ),
                 |e| e.mark = Mark::Icon(Icon::Plus),
             ));
+            items.push(entry(
+                tr("Import playlists…", "导入歌单…"),
+                Act::Cmd(Command::ImportPlaylist),
+            ));
+            // The view of the playlist on screen: each has its own.
+            if let Some(p) = s.shown_playlist() {
+                items.push(Item::Sep);
+                items.push(group_by_album(p));
+            }
             menu(items, 206.0, false)
         }
         PopupReq::UpNext => Body::UpNext(UpNextBody {
@@ -697,18 +717,17 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
         PopupReq::Songs => menu(Vec::new(), 0.0, false),
         PopupReq::Context { rows, kind } => menu(context_items(rows, *kind), 176.0, true),
         PopupReq::PlaylistMenu(id) => {
-            let name = s
-                .playlists
-                .iter()
-                .find(|p| p.id == *id)
-                .map(|p| p.name.clone())
-                .unwrap_or_default();
+            let Some(p) = s.playlists.iter().find(|p| p.id == *id) else {
+                return menu(Vec::new(), 176.0, true);
+            };
+            let name = p.name.clone();
             let items = vec![
                 entry(
                     tr("Rename…", "重命名…"),
                     Act::Prompt(PromptFor::Rename(*id, name)),
                 ),
                 entry(tr("Sort by", "排序"), Act::Sub(PopupReq::SortBy(*id))),
+                group_by_album(p),
                 entry(
                     tr("Export…", "导出…"),
                     Act::Cmd(Command::ExportPlaylist(*id)),
@@ -722,7 +741,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     |e| e.mark = Mark::Icon(Icon::Plus),
                 ),
                 entry(
-                    tr("Import playlist…", "导入歌单…"),
+                    tr("Import playlists…", "导入歌单…"),
                     Act::Cmd(Command::ImportPlaylist),
                 ),
                 Item::Sep,
@@ -923,7 +942,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 Item::Sep,
                 with(
                     entry(
-                        tr("Import playlist…", "导入歌单…"),
+                        tr("Import playlists…", "导入歌单…"),
                         Act::Cmd(Command::ImportPlaylist),
                     ),
                     |_| {},

@@ -682,7 +682,8 @@ impl List {
                 plays,
             } => {
                 let col = skin::row(p, r, st);
-                let art = matches!(self.data.kind, ListKind::Songs | ListKind::History);
+                let art = self.data.plain
+                    || matches!(self.data.kind, ListKind::Songs | ListKind::History);
                 let ty = r.t + 1.0;
                 let first = Rect::new(r.l + 8.0, ty, r.l + 30.0, ty + 20.0);
                 if playing {

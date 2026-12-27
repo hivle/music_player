@@ -2383,6 +2383,15 @@ impl App {
         true
     }
 
+    /// "Group by album" of a playlist; `plain`: off.
+    pub fn set_playlist_plain(&mut self, id: PlaylistId, plain: bool) {
+        if self.playlists.set_plain(id, plain, &mut self.settings) {
+            let _ = self.settings.save();
+            self.emit(AppEvent::PlaylistsChanged);
+            self.emit(AppEvent::PlaylistContent(ListRef::User(id)));
+        }
+    }
+
     /// Deletes a playlist and its file (the UI asks first when it is not
     /// empty). The queue keeps playing; its source becomes Files.
     pub fn delete_playlist(&mut self, id: PlaylistId) -> bool {
@@ -2513,6 +2522,41 @@ impl App {
         }
         self.show_playlist(id);
         Ok(id)
+    }
+
+    /// Imports each of these files ([`import_playlist`](Self::import_playlist)),
+    /// by name, and shows the first of the new playlists. Returns what to
+    /// tell the user about those that could not be read.
+    pub fn import_playlists(&mut self, files: &[String]) -> Option<String> {
+        let mut files: Vec<&String> = files.iter().collect();
+        files.sort_by(|a, b| text::natural_compare(a, b));
+        let mut shown = None;
+        let mut failed = Vec::new();
+        for f in &files {
+            match self.import_playlist(f) {
+                Ok(id) => shown = shown.or(Some(id)),
+                Err(e) => failed.push((paths::filename(f), e)),
+            }
+        }
+        if let Some(id) = shown {
+            self.show_playlist(id);
+        }
+        let zh = self.is_chinese();
+        let head = match (failed.len(), zh) {
+            (0, _) => return None,
+            (_, true) => "无法读取歌单：",
+            (1, _) => "Could not read the playlist:",
+            _ => "Could not read these playlists:",
+        };
+        let mut out = head.to_owned();
+        const NAMED: usize = 8;
+        for (name, e) in failed.iter().take(NAMED) {
+            out.push_str(&format!("\n{name}: {e}"));
+        }
+        if failed.len() > NAMED {
+            out.push_str("\n…");
+        }
+        Some(out)
     }
 
     /// Exports a playlist as UTF-8 `.m3u8` with paths relative to the file.

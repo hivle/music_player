@@ -981,7 +981,7 @@ mod probe {
         );
 
         mock.world.update(|w| w.chooser = Chooser::Missing);
-        d.show_dialog(5, DialogRequest::open_playlist_file(None, false));
+        d.show_dialog(5, DialogRequest::open_playlist_files(None, false));
         check(
             dialog_result(ev, 5) == Some(DialogResult::Picked(vec!["/fake/tool pick.mp3".into()])),
             "portal without a file chooser: zenity / kdialog",
@@ -989,7 +989,7 @@ mod probe {
 
         mock.world.update(|w| w.chooser = Chooser::Hang);
         let t = Instant::now();
-        d.show_dialog(6, DialogRequest::open_playlist_file(None, false));
+        d.show_dialog(6, DialogRequest::open_playlist_files(None, false));
         let r = dialog_result(ev, 6);
         let took = t.elapsed();
         check(

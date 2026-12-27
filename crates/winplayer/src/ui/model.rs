@@ -304,6 +304,9 @@ pub struct ListData {
     pub id: u64,
     /// Layout and allowed actions.
     pub kind: ListKind,
+    /// A playlist without album headings: its rows look like those of the
+    /// Songs tab.
+    pub plain: bool,
     /// The rows.
     pub rows: Vec<Row>,
     /// The row of the song playing now (a `Track`, or the `Album` holding it).
@@ -321,6 +324,8 @@ pub struct PlaylistEntry {
     pub name: String,
     /// Number of songs.
     pub songs: usize,
+    /// Shown without album headings.
+    pub plain: bool,
     /// The queue was started from this playlist.
     pub playing: bool,
 }
@@ -625,6 +630,8 @@ pub enum Command {
     SetBars(bool),
     /// "Same loudness for every song" on / off.
     SetSameLoudness(bool),
+    /// A playlist's "Group by album": `true` = off, one plain list of songs.
+    SetPlaylistPlain(u64, bool),
     /// Resume the last song on start.
     SetResume(bool),
     /// Tray notification on track change on / off.

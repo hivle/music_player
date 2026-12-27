@@ -906,23 +906,19 @@ impl Sink {
         }
     }
 
-    /// Import playlist…: a new playlist from a `.m3u` / `.m3u8` (shown).
+    /// Import playlists…: a new playlist from each `.m3u` / `.m3u8`.
     pub fn import_playlist_dialog(&self, owner: HWND) {
         let zh = self.zh();
         let start = self
             .inner
             .read_app(|a| a.dialog_dir(super::DialogKind::Playlist))
             .flatten();
-        let Some(file) = dialogs::open_playlist_file(owner, start.as_deref(), zh) else {
+        let Some(files) = dialogs::open_playlist_files(owner, start.as_deref(), zh) else {
             return;
         };
-        if let Some(Err(e)) = self.inner.with_app(|a| a.import_playlist(&file)) {
-            let head = if zh {
-                "无法读取歌单：\n"
-            } else {
-                "Could not read the playlist:\n"
-            };
-            dialogs::warn(owner, &format!("{head}{e}"));
+        let problem = self.inner.with_app(|a| a.import_playlists(&files));
+        if let Some(text) = problem.flatten() {
+            dialogs::warn(owner, &text);
         }
     }
 

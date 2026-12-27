@@ -311,6 +311,35 @@ fn user_playlists_in_cpp_format() {
 }
 
 #[test]
+fn several_playlists_are_imported_at_once() {
+    let tmp = TempDir::new("pl_many");
+    let mut h = Harness::new(&tmp.path("data"), None);
+    let file = |n: &str| {
+        let p = tmp.path(n);
+        std::fs::write(&p, "#EXTM3U\nsong.mp3\n").unwrap();
+        p
+    };
+    let good = [file("Mix 10.m3u8"), file("Mix 2.m3u")];
+    assert_eq!(h.app.import_playlists(&good), None);
+    let names = |h: &Harness| -> Vec<String> {
+        let all = h.app.playlists().iter();
+        all.map(|p| p.list.name.clone()).collect()
+    };
+    assert_eq!(names(&h), ["Mix 2", "Mix 10"]);
+    assert_eq!(h.app.nav().playlist, Some(h.app.playlists()[0].id));
+    // One that cannot be read does not stop the others, and is named.
+    let some = [tmp.path("gone.m3u"), file("Road.m3u")];
+    let told = h.app.import_playlists(&some).unwrap();
+    assert!(
+        told.contains("gone.m3u") && !told.contains("Road"),
+        "{told}"
+    );
+    assert_eq!(names(&h), ["Mix 2", "Mix 10", "Road"]);
+    assert_eq!(h.app.nav().playlist, Some(h.app.playlists()[2].id));
+    assert_eq!(h.app.import_playlists(&[]), None);
+}
+
+#[test]
 fn import_and_export_m3u() {
     let tmp = TempDir::new("pl_io");
     let data = tmp.path("data");

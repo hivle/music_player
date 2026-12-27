@@ -269,6 +269,9 @@ mod demo {
         if args.iter().any(|a| a == "--no-sound") {
             fake = fake.without_sound();
         }
+        if args.iter().any(|a| a == "--no-albums") {
+            fake.apply(Command::SetPlaylistPlain(1, true));
+        }
         if args.iter().any(|a| a == "--plain-lyrics") {
             fake = fake.with_plain_lyrics();
         }

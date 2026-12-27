@@ -2,7 +2,9 @@
 //!
 //! * `<data>/playlists/<id>.m3u8`: UTF-8 M3U8 with relative paths;
 //! * settings `playlists.order` = the ids in display order, joined by `|`;
-//! * settings `playlists.name.<id>` = the display name.
+//! * settings `playlists.name.<id>` = the display name;
+//! * settings `playlists.plain.<id>` = 1: shown as one list of songs,
+//!   without a heading for each album (new with the Rust app).
 //!
 //! Ids are file stems; new lists get the next free number. Files in the
 //! folder that are missing from the order (settings lost) are appended.
@@ -19,6 +21,8 @@ use super::types::PlaylistId;
 pub const KEY_ORDER: &str = "playlists.order";
 /// Settings key prefix of list names.
 pub const KEY_NAME_PREFIX: &str = "playlists.name.";
+/// Settings key prefix of the lists shown without album headings.
+pub const KEY_PLAIN_PREFIX: &str = "playlists.plain.";
 
 /// Splits a `|`-joined setting, dropping empty parts (as the C++ `split`).
 pub(crate) fn split_bar(s: &str) -> Vec<String> {
@@ -76,6 +80,8 @@ pub struct UserList {
     /// The rows ([`Playlist::name`] is the display name, [`Playlist::file`]
     /// the `.m3u8`).
     pub list: Playlist,
+    /// Shown without album headings.
+    pub plain: bool,
 }
 
 /// Every user playlist, in display order.
@@ -132,15 +138,21 @@ impl Playlists {
             if let Ok(n) = key.parse::<u64>() {
                 p.next_file_id = p.next_file_id.max(n.saturating_add(1));
             }
-            p.push(key, list);
+            let plain = settings.get_bool(&format!("{KEY_PLAIN_PREFIX}{key}"), false);
+            p.push(key, list, plain);
         }
         p
     }
 
-    fn push(&mut self, key: String, list: Playlist) -> PlaylistId {
+    fn push(&mut self, key: String, list: Playlist, plain: bool) -> PlaylistId {
         let id = PlaylistId(self.next_handle);
         self.next_handle += 1;
-        self.lists.push(UserList { id, key, list });
+        self.lists.push(UserList {
+            id,
+            key,
+            list,
+            plain,
+        });
         id
     }
 
@@ -206,7 +218,9 @@ impl Playlists {
         let _ = playlist_io::save_m3u8(&list.file, &[], true);
         list.clear_modified();
         settings.set(&format!("{KEY_NAME_PREFIX}{key}"), name);
-        let id = self.push(key, list);
+        // (Of a list whose file was deleted by hand.)
+        settings.remove(&format!("{KEY_PLAIN_PREFIX}{key}"));
+        let id = self.push(key, list, false);
         self.save_order(settings);
         id
     }
@@ -219,6 +233,7 @@ impl Playlists {
         let l = self.lists.remove(i);
         let _ = std::fs::remove_file(&l.list.file);
         settings.remove(&format!("{KEY_NAME_PREFIX}{}", l.key));
+        settings.remove(&format!("{KEY_PLAIN_PREFIX}{}", l.key));
         self.save_order(settings);
         true
     }
@@ -234,6 +249,21 @@ impl Playlists {
         l.list.name = name.to_owned();
         let key = format!("{KEY_NAME_PREFIX}{}", l.key);
         settings.set(&key, name);
+        true
+    }
+
+    /// Shows a list with or without album headings. False if unchanged.
+    pub fn set_plain(&mut self, id: PlaylistId, plain: bool, settings: &mut Settings) -> bool {
+        let Some(l) = self.get_mut(id).filter(|l| l.plain != plain) else {
+            return false;
+        };
+        l.plain = plain;
+        let key = format!("{KEY_PLAIN_PREFIX}{}", l.key);
+        if plain {
+            settings.set_bool(&key, true);
+        } else {
+            settings.remove(&key);
+        }
         true
     }
 

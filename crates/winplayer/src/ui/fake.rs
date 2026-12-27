@@ -347,6 +347,8 @@ pub struct FakeModel {
     queue: Vec<Song>,
     queue_name: String,
     playlists: Vec<Playlist>,
+    /// The playlists without album headings.
+    plain: Vec<u64>,
     next_playlist_id: u64,
     history: Vec<(usize, Vec<Played>)>,
     lyrics: Option<Rc<Lyrics>>,
@@ -432,6 +434,7 @@ impl FakeModel {
             playing: Some((0, 1)),
             queue: chill,
             queue_name: "Chill 放松".into(),
+            plain: Vec::new(),
             playlists,
             next_playlist_id: 5,
             history,
@@ -648,7 +651,7 @@ impl FakeModel {
         let mut last: Option<usize> = None;
         let mut n = 0;
         for &s in songs.iter().filter(|s| self.matches(**s)) {
-            if last != Some(s.0) {
+            if !out.plain && last != Some(s.0) {
                 let a = &ALBUMS[s.0];
                 out.rows.push(Row::Group {
                     title: a.title.into(),
@@ -679,6 +682,7 @@ impl FakeModel {
         match (self.view.tab, &self.view.album) {
             (Tab::Playlist, _) => {
                 d.kind = ListKind::Playlist;
+                d.plain = self.plain.contains(&self.view.playlist);
                 if let Some(p) = self.shown_playlist() {
                     let songs = p.songs.clone();
                     self.grouped(&songs, &mut d, &mut map);
@@ -966,6 +970,7 @@ impl ViewModel for FakeModel {
                     4 => 9,
                     _ => p.songs.len(),
                 },
+                plain: self.plain.contains(&p.id),
                 playing: !self.queue_name.is_empty() && p.name == self.queue_name,
             })
             .collect()
@@ -1338,6 +1343,13 @@ impl ViewModel for FakeModel {
             }
             Command::SetTrayOnly(on) => self.settings.tray_only = on,
             Command::SetBars(on) => self.settings.bars = on,
+            Command::SetPlaylistPlain(id, on) => {
+                self.plain.retain(|&p| p != id);
+                if on {
+                    self.plain.push(id);
+                }
+                self.invalidate_list();
+            }
             Command::SetSameLoudness(on) => self.settings.same_loudness = on,
             Command::SetResume(on) => self.settings.resume = on,
             Command::SetNotify(on) => self.settings.notify = on,

@@ -248,7 +248,6 @@ pub fn tool_args(tool: Tool, req: &DialogRequest) -> Vec<String> {
                     push("--separator");
                     push("\n");
                 }
-                DialogKind::OpenFile => {}
                 DialogKind::Folder => push("--directory"),
                 DialogKind::SaveFile => {
                     push("--save");
@@ -272,7 +271,7 @@ pub fn tool_args(tool: Tool, req: &DialogRequest) -> Vec<String> {
                 push(&x.to_string());
             }
             push(match req.kind {
-                DialogKind::OpenFiles | DialogKind::OpenFile => "--getopenfilename",
+                DialogKind::OpenFiles => "--getopenfilename",
                 DialogKind::Folder => "--getexistingdirectory",
                 DialogKind::SaveFile => "--getsavefilename",
             });
@@ -445,10 +444,15 @@ mod tests {
             DialogResult::Picked(vec!["/a.mp3".into(), "/b.mp3".into()])
         );
         assert_eq!(open.finish(vec![]), DialogResult::Cancelled);
-        let one = DialogRequest::open_playlist_file(None, false);
+        let many = DialogRequest::open_playlist_files(None, false);
         assert_eq!(
-            one.finish(vec!["/a.m3u".into(), "/b.m3u".into()]),
-            DialogResult::Picked(vec!["/a.m3u".into()])
+            many.finish(vec!["/a.m3u".into(), "/b.m3u".into()]),
+            DialogResult::Picked(vec!["/a.m3u".into(), "/b.m3u".into()])
+        );
+        let one = DialogRequest::pick_folder(None, false);
+        assert_eq!(
+            one.finish(vec!["/a".into(), "/b".into()]),
+            DialogResult::Picked(vec!["/a".into()])
         );
         let save = DialogRequest::save_playlist_file(None, "", true);
         assert_eq!(save.file_name, "歌单.m3u8");
@@ -517,7 +521,7 @@ mod tests {
         assert_eq!(a[2..], ["--getexistingdirectory", "."]);
         let a = tool_args(
             Tool::Kdialog,
-            &DialogRequest::open_playlist_file(None, false),
+            &DialogRequest::open_playlist_files(None, false),
         );
         assert!(a[4].starts_with("Playlists *.m3u, *.m3u8 (*.m3u *.M3U "));
     }
@@ -572,7 +576,7 @@ mod tests {
         );
         assert_eq!(
             via_tool(
-                &DialogRequest::open_playlist_file(None, false),
+                &DialogRequest::open_playlist_files(None, false),
                 &[(&echo, Tool::Zenity)]
             ),
             DialogResult::Cancelled

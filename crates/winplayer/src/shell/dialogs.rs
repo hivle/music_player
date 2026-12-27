@@ -101,6 +101,17 @@ pub fn open_audio_files(owner: HWND, start: Option<&str>, zh: bool) -> Option<Ve
         d.SetFileTypes(&types).ok()?;
         let _ = d.SetFileTypeIndex(1);
         d.Show(Some(owner)).ok()?;
+        item_paths(&d)
+    }
+}
+
+/// What was chosen in a multi-select dialog.
+///
+/// # Safety
+/// `d` has been shown and answered.
+unsafe fn item_paths(d: &IFileOpenDialog) -> Option<Vec<String>> {
+    // SAFETY: COM calls on a live dialog.
+    unsafe {
         let items = d.GetResults().ok()?;
         let n = items.GetCount().ok()?;
         let out: Vec<String> = (0..n)
@@ -126,12 +137,12 @@ pub fn pick_folder(owner: HWND, start: Option<&str>, zh: bool) -> Option<String>
     }
 }
 
-/// "Import playlist": one `.m3u` / `.m3u8`.
-pub fn open_playlist_file(owner: HWND, start: Option<&str>, zh: bool) -> Option<String> {
+/// "Import playlists": multi-select, `.m3u` / `.m3u8`.
+pub fn open_playlist_files(owner: HWND, start: Option<&str>, zh: bool) -> Option<Vec<String>> {
     let d: IFileOpenDialog = make(
         &FileOpenDialog,
-        FOS_FILEMUSTEXIST,
-        &tr(zh, "Import playlist", "导入歌单"),
+        FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST,
+        &tr(zh, "Import playlists", "导入歌单"),
         start,
     )?;
     let (n1, s1) = (
@@ -154,7 +165,7 @@ pub fn open_playlist_file(owner: HWND, start: Option<&str>, zh: bool) -> Option<
         d.SetFileTypes(&types).ok()?;
         let _ = d.SetFileTypeIndex(1);
         d.Show(Some(owner)).ok()?;
-        item_path(&d.GetResult().ok()?)
+        item_paths(&d)
     }
 }
 

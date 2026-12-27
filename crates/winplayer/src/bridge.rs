@@ -45,7 +45,7 @@ use crate::uninstall::{self, Places};
 pub enum Dialog {
     /// Settings → Music folders → Add folder….
     AddMusicFolder,
-    /// Import playlist….
+    /// Import playlists….
     ImportPlaylist,
     /// Export playlist….
     ExportPlaylist(PlaylistId),
@@ -514,6 +514,7 @@ impl Bridge {
                 d.kind = ListKind::Playlist;
                 let r = ListRef::User(*id);
                 let rows = a.list_rows(r);
+                d.plain = a.playlist(*id).is_some_and(|l| l.plain);
                 if let Some(list) = a.list(r) {
                     self.grouped(a, rows.iter().map(|&i| (i, &list[i])), &mut d, &mut map);
                     d.summary = Summary::Songs {
@@ -624,7 +625,8 @@ impl Bridge {
         (d, ctx, map)
     }
 
-    /// Consecutive tracks of the same album under one header.
+    /// Consecutive tracks of the same album under one header (without the
+    /// headers if `d` is plain).
     fn grouped<'a>(
         &self,
         a: &App,
@@ -651,13 +653,15 @@ impl Bridge {
                 Some(al) => {
                     if last.as_deref() != Some(al.key.as_str()) {
                         last_cover = self.cover_id(&al.cover_path);
-                        d.rows.push(Row::Group {
-                            title: al.title.clone(),
-                            artist: al.artist.clone(),
-                            year: al.year,
-                            cover: last_cover,
-                        });
-                        map.push(RowRef::Header);
+                        if !d.plain {
+                            d.rows.push(Row::Group {
+                                title: al.title.clone(),
+                                artist: al.artist.clone(),
+                                year: al.year,
+                                cover: last_cover,
+                            });
+                            map.push(RowRef::Header);
+                        }
                         last = Some(al.key.clone());
                         n = 0;
                     }
@@ -666,7 +670,7 @@ impl Bridge {
                 None => {
                     let g = group_of(lib, t);
                     let cover = self.cover_id(&g.cover_path);
-                    if last.as_deref() != Some(g.key.as_str()) {
+                    if !d.plain && last.as_deref() != Some(g.key.as_str()) {
                         d.rows.push(Row::Group {
                             title: g.title,
                             artist: g.artist,
@@ -777,7 +781,9 @@ impl Bridge {
         };
         let mut c = self.cache.borrow_mut();
         c.gen = gen;
-        let same_rows = c.ctx == ctx && c.data.kind == data.kind && c.data.rows == data.rows;
+        let same_rows = c.ctx == ctx
+            && (c.data.kind, c.data.plain) == (data.kind, data.plain)
+            && c.data.rows == data.rows;
         if same_rows {
             data.id = c.data.id;
             c.map = map;
@@ -1233,6 +1239,7 @@ impl ViewModel for Bridge {
                     id: ui_pid(l.id),
                     name: l.list.name.clone(),
                     songs: l.list.len(),
+                    plain: l.plain,
                     playing: src == QueueSource::List(ListRef::User(l.id)),
                 })
                 .collect()
@@ -1494,6 +1501,11 @@ impl ViewModel for Bridge {
             Command::SetMenuBarTitle(on) => self.call(|a| a.set_menu_bar_title(on)),
             Command::SetTrayOnly(on) => self.call(|a| a.set_tray_only(on)),
             Command::SetBars(on) => self.call(|a| a.set_bars(on)),
+            Command::SetPlaylistPlain(id, on) => {
+                if let Some(id) = app_pid(id) {
+                    self.call(|a| a.set_playlist_plain(id, on));
+                }
+            }
             Command::SetSameLoudness(on) => self.call(|a| a.set_same_loudness(on)),
             Command::SetResume(on) => self.call(|a| a.set_resume_on_start(on)),
             Command::SetNotify(on) => self.call(|a| a.set_notify_on_track_change(on)),
@@ -3736,6 +3748,48 @@ mod tests {
         assert!(!f.b.settings().bars);
         f.b.command(Command::SetBars(true));
         assert!(f.b.settings().bars);
+    }
+
+    #[test]
+    fn a_playlist_is_plain_without_group_by_album() {
+        let tmp = TempDir::new("bridge_plain");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        let tracks = f.app.borrow().library().tracks().to_vec();
+        let id = f.app.borrow_mut().new_playlist_with("Mix", &tracks);
+        f.app.borrow_mut().show_playlist(id);
+        f.b.gen.set(f.b.gen.get() + 1);
+        let l = f.b.list();
+        assert_eq!((l.plain, l.rows.len()), (false, 6), "two headings");
+        // Each playlist has its own view.
+        let other = f.app.borrow_mut().new_playlist_with("Other", &tracks);
+        f.b.command(Command::SetPlaylistPlain(ui_pid(id), true));
+        f.app.borrow_mut().show_playlist(other);
+        f.b.gen.set(f.b.gen.get() + 1);
+        assert_eq!((f.b.list().plain, f.b.list().rows.len()), (false, 6));
+        f.app.borrow_mut().show_playlist(id);
+        f.b.gen.set(f.b.gen.get() + 1);
+        let plain: Vec<bool> = f.b.playlists().iter().map(|p| p.plain).collect();
+        assert_eq!(plain, [true, false]);
+        let saved = |f: &Fx| {
+            let a = f.app.borrow();
+            std::fs::read_to_string(paths::join(a.data_dir(), "settings.ini")).unwrap()
+        };
+        assert!(saved(&f).contains("playlists.plain.1=1"));
+        let l = f.b.list();
+        assert_eq!((l.plain, l.kind), (true, ListKind::Playlist));
+        assert_eq!(titles(&l), ["01 Dawn", "02 Noon", "01 Dusk", "02 Night"]);
+        // Moving, removing and playing mean the rows as they are shown.
+        f.b.command(Command::Move(rows(&l, &[3]), 0));
+        let l = f.b.list();
+        assert_eq!(titles(&l), ["02 Night", "01 Dawn", "02 Noon", "01 Dusk"]);
+        f.b.command(Command::Remove(rows(&l, &[1])));
+        let l = f.b.list();
+        assert_eq!(titles(&l), ["02 Night", "02 Noon", "01 Dusk"]);
+        f.b.command(Command::Play(rows(&l, &[1])));
+        assert_eq!(f.b.now_playing().unwrap().title, "02 Noon");
+        f.b.command(Command::SetPlaylistPlain(ui_pid(id), false));
+        assert_eq!(f.b.list().rows.len(), 6);
+        assert!(!saved(&f).contains("playlists.plain"));
     }
 
     #[test]

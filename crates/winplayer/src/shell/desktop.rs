@@ -164,8 +164,6 @@ impl ColorScheme {
 pub enum DialogKind {
     /// Existing files, any number.
     OpenFiles,
-    /// One existing file.
-    OpenFile,
     /// One folder.
     Folder,
     /// A file to write (asks before overwriting).
@@ -282,8 +280,8 @@ impl DialogRequest {
         )
     }
 
-    /// "Import playlist": one `.m3u` / `.m3u8`.
-    pub fn open_playlist_file(start: Option<&str>, zh: bool) -> DialogRequest {
+    /// "Import playlists": any number of `.m3u` / `.m3u8`.
+    pub fn open_playlist_files(start: Option<&str>, zh: bool) -> DialogRequest {
         DialogRequest {
             filters: vec![
                 Filter {
@@ -293,8 +291,8 @@ impl DialogRequest {
                 all_files(zh),
             ],
             ..DialogRequest::new(
-                DialogKind::OpenFile,
-                tr(zh, "Import playlist", "导入歌单"),
+                DialogKind::OpenFiles,
+                tr(zh, "Import playlists", "导入歌单"),
                 start,
             )
         }
