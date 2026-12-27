@@ -202,7 +202,7 @@ pub enum Row {
     Day {
         /// "Today", "Yesterday", "Thursday, 17 Dec" (already localised).
         label: String,
-        /// Songs played that day.
+        /// Songs played that day (each counted once).
         count: usize,
     },
     /// A song.
@@ -220,6 +220,9 @@ pub enum Row {
         cover: CoverId,
         /// History: the clock time it was played ("21:40").
         played_at: String,
+        /// History: how often it was played that day (shown when more than
+        /// 1; 0 in the other lists).
+        plays: u32,
     },
     /// An album of the Albums list.
     Album {
@@ -286,7 +289,7 @@ pub enum Summary {
     },
     /// "212 plays · last 30 days".
     History {
-        /// Plays.
+        /// Plays (a song played three times that day is three).
         plays: usize,
         /// Days covered.
         days: u32,

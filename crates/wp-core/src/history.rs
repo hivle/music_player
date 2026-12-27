@@ -1,18 +1,20 @@
-//! Play history: the last [`HISTORY_MAX`] tracks that became audible, most
-//! recent first, kept as an ordinary [`Playlist`] and saved as
+//! Play history: the last [`HISTORY_MAX`] lines of tracks that became
+//! audible, most recent first, kept as an ordinary [`Playlist`] and saved as
 //! `history.m3u8` (absolute paths) in the data directory.
 //!
-//! A track played again moves to the top, keeping its row id, instead of
-//! being listed twice. The history is read-only for the user apart from
-//! "Clear history".
+//! A song has one line per day: played again the same day, its line moves to
+//! the top, keeping its row id; played on another day, it gets a new line and
+//! the older ones stay where they are. Which rows are from "today" is the
+//! caller's to say (the times are kept by the app, next to this list). The
+//! history is read-only for the user apart from "Clear history".
 
 use crate::paths;
 use crate::playlist::Playlist;
 use crate::playlist_io::{self, PlaylistEntry, PlaylistError};
 use crate::track::TrackInfo;
 
-/// How many tracks the history keeps (pass to [`record`]).
-pub const HISTORY_MAX: usize = 200;
+/// How many lines the history keeps (pass to [`record`]).
+pub const HISTORY_MAX: usize = 2000;
 
 /// The history file's name inside the data directory.
 pub const FILE_NAME: &str = "history.m3u8";
@@ -32,24 +34,48 @@ pub fn empty(file: &str) -> Playlist {
     h
 }
 
-/// Same CUE start at millisecond resolution (a start read back from our own
-/// `#WP-CUE` microseconds matches the sheet's 1/75 s value).
-fn same_start(a: f64, b: f64) -> bool {
-    a == b || (a * 1000.0).round() as i64 == (b * 1000.0).round() as i64
+/// A CUE start in whole milliseconds (a start read back from our own
+/// `#WP-CUE` microseconds matches the sheet's 1/75 s value). 0 for a number
+/// that is none.
+pub fn start_ms(start: f64) -> i64 {
+    // The cast turns NaN into 0; infinities must not become the extremes.
+    if start.is_finite() {
+        (start * 1000.0).round() as i64
+    } else {
+        0
+    }
+}
+
+/// Equal for two rows of the same song: same file (as [`paths::same_path`]
+/// compares) and same CUE start. For looking up many rows at once.
+pub fn song_key(path: &str, start: f64) -> (String, i64) {
+    let abs = paths::absolute(path);
+    let key = if cfg!(windows) {
+        playlist_io::windows_case_key(&abs)
+    } else {
+        abs
+    };
+    (key, start_ms(start))
 }
 
 /// Puts `track` (the one that just became audible) at the top of `history`.
 ///
-/// A row for the same file and CUE start (paths compared with
-/// [`paths::same_path`]) moves to the top and keeps its id and fields;
-/// otherwise a copy of `track` is inserted at the top with a new id and the
-/// list is trimmed to `cap` rows (normally [`HISTORY_MAX`]). Returns false if
-/// nothing changed (the track was already on top).
-pub fn record(history: &mut Playlist, track: &TrackInfo, cap: usize) -> bool {
-    let found = history
-        .items()
-        .iter()
-        .position(|o| same_start(o.start, track.start) && paths::same_path(&o.path, &track.path));
+/// If one of the rows `today` says yes to is the same file and CUE start
+/// (paths compared with [`paths::same_path`]), it moves to the top and keeps
+/// its id and fields; otherwise a copy of `track` is inserted at the top with
+/// a new id and the list is trimmed to `cap` rows (normally [`HISTORY_MAX`]).
+/// Rows of other days are never touched. Returns false if nothing changed
+/// (today's row of the track was already on top).
+pub fn record(
+    history: &mut Playlist,
+    track: &TrackInfo,
+    cap: usize,
+    today: impl Fn(&TrackInfo) -> bool,
+) -> bool {
+    let start = start_ms(track.start);
+    let found = history.items().iter().position(|o| {
+        start_ms(o.start) == start && today(o) && paths::same_path(&o.path, &track.path)
+    });
     match found {
         Some(0) => false,
         Some(row) => {
@@ -161,6 +187,11 @@ mod tests {
         }
     }
 
+    /// [`super::record`] on one and the same day.
+    fn record(h: &mut Playlist, t: &TrackInfo, cap: usize) -> bool {
+        super::record(h, t, cap, |_| true)
+    }
+
     fn titles(h: &Playlist) -> Vec<&str> {
         h.items().iter().map(|t| t.title.as_str()).collect()
     }
@@ -219,15 +250,12 @@ mod tests {
     #[test]
     fn record_trims_to_cap() {
         let mut h = empty("");
-        for i in 0..250 {
-            record(
-                &mut h,
-                &track(&format!("/m/{i}.mp3"), &i.to_string()),
-                HISTORY_MAX,
-            );
+        for i in 0..HISTORY_MAX + 50 {
+            let t = track(&format!("/m/{i}.mp3"), &i.to_string());
+            super::record(&mut h, &t, HISTORY_MAX, |_| false);
         }
         assert_eq!(h.len(), HISTORY_MAX);
-        assert_eq!(h[0].title, "249"); // most recent first
+        assert_eq!(h[0].title, (HISTORY_MAX + 49).to_string()); // most recent first
         assert_eq!(h[HISTORY_MAX - 1].title, "50");
         // A repeat moves up without dropping anything.
         record(&mut h, &track("/m/120.mp3", "120"), HISTORY_MAX);
@@ -242,6 +270,49 @@ mod tests {
         assert_eq!(titles(&small), ["d", "c", "b"]);
         record(&mut small, &track("/m/e.mp3", "e"), 0);
         assert!(small.is_empty());
+    }
+
+    #[test]
+    fn record_leaves_other_days_alone() {
+        let mut h = empty("");
+        let a = track("/m/a.mp3", "A");
+        record(&mut h, &a, HISTORY_MAX);
+        record(&mut h, &track("/m/b.mp3", "B"), HISTORY_MAX);
+        let old: Vec<u64> = h.items().iter().map(|t| t.id).collect();
+        // The next day: a new line, also for the song on top.
+        let new = |t: &TrackInfo| !old.contains(&t.id);
+        assert!(super::record(
+            &mut h,
+            &track("/m/b.mp3", "B"),
+            HISTORY_MAX,
+            new
+        ));
+        assert!(super::record(&mut h, &a, HISTORY_MAX, new));
+        assert_eq!(titles(&h), ["A", "B", "B", "A"]);
+        assert_eq!([h[2].id, h[3].id], old[..]);
+        // Again that day: its own line moves, not the old one.
+        let b = h[1].id;
+        assert!(super::record(
+            &mut h,
+            &track("/m/x/../b.mp3", "B"),
+            HISTORY_MAX,
+            new
+        ));
+        assert_eq!(titles(&h), ["B", "A", "B", "A"]);
+        assert_eq!(h[0].id, b);
+        assert_eq!([h[2].id, h[3].id], old[..]);
+    }
+
+    #[test]
+    fn song_keys() {
+        assert_eq!(song_key("/m/x/../a.mp3", 0.0), song_key("/m/a.mp3", 0.0004));
+        assert_ne!(song_key("/m/a.mp3", 0.0), song_key("/m/a.mp3", 1.0));
+        assert_ne!(song_key("/m/a.mp3", 0.0), song_key("/m/b.mp3", 0.0));
+        assert_eq!(
+            song_key("/m/A.mp3", 0.0) == song_key("/m/a.mp3", 0.0),
+            cfg!(windows)
+        );
+        assert_eq!(start_ms(f64::NAN) + start_ms(f64::INFINITY), 0);
     }
 
     #[test]

@@ -106,7 +106,7 @@ Contrast was checked: body and meta text are at least 4.2:1 in both themes. Only
 8. Light hover is a pale wash with a subtler border, so the selection is the only strong blue row.
 9. The playlist picker and its drop-down use an accent note mark (♪) for "playing from here". The playing row in the list keeps the speaker, the usual 2010 convention, because it is far from the volume control and sits in a list column.
 10. Lyrics "Back to <tab>" names the tab it came from and returns there. The no-lyrics screen shows "Back to Albums".
-11. History: the clock times are grey (`playedAt`), and each day header has a right-aligned "played at" label over the column. The playing row says "now".
+11. History: the clock times are grey (`playedAt`), and each day header has a right-aligned "played at" label over the column. The playing row says "now". A song played more than once that day says so in small grey type right after its title ("3 plays"); a long title is cut to leave it its room.
     Deviation: I used a column label instead of prefixing "at" on the first row only, because a prefix on one row breaks the column alignment.
 12. The fit rule for the control row is decided (tokens: `playBar.controlRow.fit`). If transport + Shuffle + Repeat + Lyrics do not fit in 322px, Shuffle and Repeat become 28×24 icon-only buttons and the label moves to the tooltip. Lyrics keeps its label. This is drawn in parts.
     Slack at 12px: Open Sans (the stand-in here) gives 0px, the worst case. Segoe UI gives about 9px, estimated from its advance widths, since Segoe UI is not installed here; recheck on Windows.

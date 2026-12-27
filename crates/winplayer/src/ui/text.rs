@@ -140,6 +140,17 @@ pub fn songs(n: usize) -> String {
     }
 }
 
+/// "3 plays" / "播放 3 次", on a line of the History tab.
+pub fn plays(n: u32) -> String {
+    if is_chinese() {
+        format!("播放 {} 次", count(n as usize))
+    } else if n == 1 {
+        "1 play".to_string()
+    } else {
+        format!("{} plays", count(n as usize))
+    }
+}
+
 /// "1 album" / "13 albums" / "13 张专辑".
 pub fn albums(n: usize) -> String {
     if is_chinese() {

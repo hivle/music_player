@@ -657,6 +657,7 @@ impl List {
                 seconds,
                 cover,
                 played_at,
+                plays,
             } => {
                 let col = skin::row(p, r, st);
                 let art = matches!(self.data.kind, ListKind::Songs | ListKind::History);
@@ -691,9 +692,31 @@ impl List {
                 // Songs / History: the artist column, wider in a wider list.
                 let artist_l = r.r - 44.0 - metrics::artist_column(self.stretch());
                 let title_r = if art { artist_l - 8.0 } else { r.r - 44.0 };
+                let title_l = r.l + 38.0;
+                let mut title_end = title_r;
+                // History: how often that day, right after the title, which
+                // is cut to leave it its room.
+                if *plays > 1 {
+                    let s = text::plays(*plays);
+                    let st2 = TextStyle::role(Font::AlbumMeta).no_ellipsis();
+                    let w = draw::text_w(&s, &st2).ceil() + 1.0;
+                    title_end = (title_r - w - 6.0).max(title_l);
+                    let x = (title_l + draw::text_w(title, &fs).ceil() + 6.0).min(title_end + 6.0);
+                    p.text_drop(
+                        &s,
+                        Rect::new(x, ty, x + w, ty + 20.0),
+                        &st2,
+                        if st.selected {
+                            t.c(C::RowSelText2)
+                        } else {
+                            t.c(C::Text3)
+                        },
+                        col.drop,
+                    );
+                }
                 p.text_drop(
                     title,
-                    Rect::new(r.l + 38.0, ty, title_r, ty + 20.0),
+                    Rect::new(title_l, ty, title_end, ty + 20.0),
                     &fs,
                     col.text,
                     col.drop,

@@ -534,8 +534,10 @@ fn a_single_track_repeats_or_stops_by_mode() {
             assert!(h.host.timers.borrow().contains_key(&Timer::Position));
         }
         assert_eq!(now_path(&h.app), Some(f.clone()), "{modes:?}");
-        // One song played many times is one history row.
+        // One song played many times (that day) is one history row, which
+        // counts every round.
         assert_eq!(h.app.history().list().len(), 1, "{modes:?}");
+        assert_eq!(h.app.history().plays(0) > 1, modes != OFF, "{modes:?}");
         assert_eq!(h.app.queue().len(), 1);
         h.app.quit();
     }
@@ -1519,6 +1521,8 @@ fn history_through_the_app_dedups_persists_and_edits() {
             .collect()
     };
     assert_eq!(order(&h.app), ["h1", "h2"]);
+    let plays = |a: &App| [0, 1].map(|r| a.history().plays(r));
+    assert_eq!(plays(&h.app), [2, 1], "also when skipped right away");
     assert!(h.app.history().played_at(0).is_some());
     assert!(h.app.history().played_at(1).is_some());
     assert!(h.app.history().played_at(0) >= h.app.history().played_at(1));
@@ -1531,6 +1535,7 @@ fn history_through_the_app_dedups_persists_and_edits() {
     h.render(0.05);
     assert_eq!(order(&h.app), ["h1", "h2"]);
     assert_eq!(h.app.history().list().version(), before);
+    assert_eq!(plays(&h.app), [2, 1]);
     // Written after the delay, with absolute paths (the history must not
     // depend on where the data folder is).
     assert!(h.host.timers.borrow().contains_key(&Timer::SavePlaylists));
@@ -1554,6 +1559,25 @@ fn history_through_the_app_dedups_persists_and_edits() {
     wait_tags(&mut h);
     assert_eq!(order(&h.app), ["h3", "h1", "h2"]);
     assert!((0..3).all(|r| h.app.history().played_at(r).is_some()));
+    assert_eq!(plays(&h.app), [1, 2]);
+    // h3 is back, paused: that is not a play, going on with it is.
+    assert_eq!(h.app.state(), PlayState::Paused);
+    h.render(0.05);
+    assert_eq!(plays(&h.app), [1, 2]);
+    h.take();
+    h.app.play_pause();
+    // (A busy computer may need more than one try to start it.)
+    for _ in 0..10 {
+        h.render(0.03);
+        if plays(&h.app) != [1, 2] {
+            break;
+        }
+    }
+    assert_eq!(plays(&h.app), [2, 2]);
+    assert_eq!(order(&h.app), ["h3", "h1", "h2"]);
+    assert!(h
+        .take()
+        .contains(&AppEvent::PlaylistContent(ListRef::History)));
     // Remove one row, then clear.
     h.take();
     assert!(h.app.remove_rows(ListRef::History, &[1, 77]));
@@ -1565,7 +1589,8 @@ fn history_through_the_app_dedups_persists_and_edits() {
     let text = String::from_utf8(file_bytes(&paths::join(&data, "history.m3u8"))).unwrap();
     assert!(!text.contains(&files[0]));
     let times = String::from_utf8(file_bytes(&paths::join(&data, TIMES_FILE_NAME))).unwrap();
-    assert_eq!(times.lines().count(), 3, "{times}");
+    // The header, h3 with its count, h2.
+    assert_eq!(times.lines().count(), 4, "{times}");
     assert!(!times.contains(&files[0]));
     // Playing from the history: the queue is a copy, the source is History.
     h.app.play_list_rows(ListRef::History, &[0, 1], 1);
