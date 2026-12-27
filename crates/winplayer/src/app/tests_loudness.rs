@@ -1,7 +1,7 @@
 //! "Same loudness for every song" in the whole controller: the offline
 //! engine, real files, and a decoder that takes its time.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::{Duration, Instant};
 
@@ -12,8 +12,9 @@ use wp_audio::decoder::{register_fallback, Decoder, DecoderInfo};
 use wp_audio::loudness::TARGET_LUFS;
 use wp_core::settings::Settings;
 
-/// A `*.wpslow` file: a tone without an end, a few milliseconds per read.
-struct Slow(DecoderInfo);
+/// A `*.wpslow` file: a tone, a few milliseconds per read, that ends when the
+/// file is gone.
+struct Slow(DecoderInfo, PathBuf);
 
 impl Decoder for Slow {
     fn info(&self) -> &DecoderInfo {
@@ -21,6 +22,9 @@ impl Decoder for Slow {
     }
     fn read(&mut self, out: &mut [f32]) -> usize {
         std::thread::sleep(Duration::from_millis(3));
+        if !self.1.exists() {
+            return 0;
+        }
         out.fill(0.1);
         out.len() / 2
     }
@@ -36,11 +40,14 @@ fn slow_file(path: &str) {
             if p.extension().is_none_or(|e| e != "wpslow") {
                 return Err(DecodeError::Unsupported);
             }
-            Ok(Box::new(Slow(DecoderInfo {
-                sample_rate: 8000,
-                channels: 2,
-                ..DecoderInfo::default()
-            })))
+            Ok(Box::new(Slow(
+                DecoderInfo {
+                    sample_rate: 8000,
+                    channels: 2,
+                    ..DecoderInfo::default()
+                },
+                p.to_owned(),
+            )))
         });
     });
     paths::create_dirs(paths::parent(path)).unwrap();
@@ -275,6 +282,22 @@ fn what_is_more_urgent_interrupts() {
     h.app.next();
     std::thread::sleep(Duration::from_millis(30));
     assert!(h.app.loudness.idle());
+}
+
+/// A drive that goes away, or a file still being written, ends the song early
+/// for the decoder. That must not be kept as its loudness.
+#[test]
+fn a_file_that_changes_while_it_is_measured_is_not_kept() {
+    let tmp = TempDir::new("loud_torn");
+    let song = tmp.path("s.wpslow");
+    slow_file(&song);
+    let mut h = Harness::new(&tmp.path("data"), None);
+    h.app
+        .play_tracks(&[track(&song)], 0, super::super::QueueSource::Files);
+    h.pump_until("the song", |x, _| x.loudness.busy().is_some());
+    std::fs::remove_file(&song).unwrap();
+    wait_idle(&mut h);
+    assert_eq!(h.app.loudness.known(), 0);
 }
 
 #[test]

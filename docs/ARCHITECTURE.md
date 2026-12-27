@@ -111,16 +111,18 @@ stereo after the downmix, so its values are those of ffmpeg's
 
 * **Engine** (`Callbacks::with_gain`): the decode thread asks for the gain when
   it opens a track and applies it before the converter, so it changes exactly
-  at a gapless boundary; the real-time callback knows nothing of it. After
+  at a gapless boundary (spread over 10 ms between two songs of a CUE sheet,
+  which are one recording); the real-time callback knows nothing of it. After
   `GainSignal::changed` the gain of the track being decoded glides to the new
   value in a second, heard once the 0.7 s in the ring have played. At a gain
   of 1 (the option is off) no sample is touched.
 * **App** (`app::loudness`): one thread "wp-loudness", started when there is
   something to measure. First the current song and the next at full speed (0.2
   to 0.5 s for four minutes), then the others up next (eight in all) and
-  the library, once, resting as long as it works. `App::update_upcoming` tells it what plays, a
-  finished scan what the library has. More urgent songs interrupt the one being
-  measured. Its answers are kept in `loudness.txt`, written every five minutes
+  the library, once, resting as long as it works. `App::update_upcoming` tells
+  it what plays, a finished scan what the library has. More urgent songs
+  interrupt the one being measured. A file that changed or went away meanwhile
+  is not kept. Its answers are kept in `loudness.txt`, written every five minutes
   while there are new ones and at the exit, which never waits for the thread.
 * **Not measured yet**: the song starts at -6 dB, about what a loud modern one
   gets, and glides. Starting a song never waits.

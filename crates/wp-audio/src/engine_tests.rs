@@ -2623,6 +2623,29 @@ fn a_tracks_gain_starts_and_ends_exactly_with_it() {
     }
 }
 
+/// Two songs of a CUE sheet are one recording: a step of the gain in the
+/// middle of its sound would click.
+#[test]
+fn the_gain_does_not_jump_where_a_cue_sheet_cuts_a_recording() {
+    let dir = TempDir::new("gain_cue");
+    let f = index_file(&dir, "a.wav", 2 * RATE, 0, RATE);
+    let h = Harness::new();
+    h.set_gain(1, 0.25);
+    h.set_gain(2, 1.0);
+    h.enqueue(EngineTrack::range(1, f.clone(), 0.0, 1.0));
+    h.enqueue(EngineTrack::range(2, f, 1.0, 0.0));
+    let first = lock(&h.st).queue[0].clone();
+    h.eng.play(first, 0.0);
+    let out = h.out(2 * RATE as usize);
+    let g = gains_of(&out);
+    let (cut, fade) = (RATE as usize, RATE as usize / 100);
+    assert!(g[fade..cut].iter().all(|&g| g == 0.25));
+    assert!(g[cut - 1..cut + fade]
+        .windows(2)
+        .all(|w| w[1] > w[0] && w[1] < w[0] * 1.01));
+    assert!(g[cut + fade..].iter().all(|&g| g == 1.0));
+}
+
 /// The resampler goes on over the boundary and holds audio of both tracks:
 /// the gain still changes at the boundary.
 #[test]

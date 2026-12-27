@@ -113,7 +113,9 @@
 //! applies it to the track's own samples, before the converter and the ring.
 //! So it changes exactly at a gapless boundary, also where the converter (and
 //! what it holds of the track before) is kept, and the callback knows nothing
-//! of it. [`GainSignal::changed`] asks again for the track being decoded: its
+//! of it. Only where a CUE sheet cuts one recording, whose sound goes on over
+//! the boundary, the step is spread over 10 ms: it would click.
+//! [`GainSignal::changed`] asks again for the track being decoded: its
 //! gain then glides there within a second ([`Gain`]), which is heard once the
 //! audio already in the ring has played. A seek or a reopened device starts
 //! a new stream with a fade; it starts at the final gain.
@@ -196,6 +198,8 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const FADE_MS: u32 = 10;
 /// How long the gain of a track takes to a new value.
 const GAIN_GLIDE_SECS: f64 = 1.0;
+/// ...and from one song of a CUE sheet to the next in the same recording.
+const GAIN_SEAM_SECS: f64 = 0.01;
 /// Gains the app may ask for (-60 ..= +18 dB).
 const GAIN_RANGE: std::ops::RangeInclusive<f32> = 0.001..=8.0;
 const VOLUME_RAMP_MS: u32 = 20;
@@ -902,13 +906,13 @@ impl Gain {
         }
     }
 
-    /// Goes to `gain` from here on, at `rate` frames per second.
-    fn glide(&mut self, gain: f32, rate: u32) {
+    /// Goes to `gain` from here on, within `secs` at `rate` frames per second.
+    fn glide(&mut self, gain: f32, secs: f64, rate: u32) {
         let to = f64::from(gain);
         if to == self.target {
             return;
         }
-        let frames = (GAIN_GLIDE_SECS * f64::from(rate)).max(1.0);
+        let frames = (secs * f64::from(rate)).max(1.0);
         self.target = to;
         self.step = (to / self.now).powf(1.0 / frames);
         self.left = frames as u32;
@@ -1697,7 +1701,7 @@ impl Worker {
         if src.pending {
             src.gain = Gain::at(gain); // nothing of it was played yet
         } else {
-            src.gain.glide(gain, src.info.sample_rate);
+            src.gain.glide(gain, GAIN_GLIDE_SECS, src.info.sample_rate);
         }
         self.cur = Some(src);
     }
@@ -2226,7 +2230,8 @@ impl Worker {
         };
         let finished = src.track.id;
         let empty = src.pending && !src.allow_empty;
-        drop(src);
+        let (before, gain) = (src.track, src.gain.now);
+        drop(src.dec);
         self.close_source();
         if empty {
             self.emit(EngineEvent::TrackFailed {
@@ -2243,6 +2248,16 @@ impl Worker {
             Some(next) => {
                 let gen = self.prod_gen;
                 self.open_chain(next, 0.0, gen, true);
+                if let Some(s) = self.cur.as_mut() {
+                    // The same recording goes on: see "Gain" above.
+                    let t = &s.track;
+                    let seam = before.end > 0.0 && (t.start - before.end).abs() < 0.001;
+                    if seam && t.path == before.path {
+                        let to = s.gain.target as f32;
+                        s.gain = Gain::at(gain as f32);
+                        s.gain.glide(to, GAIN_SEAM_SECS, s.info.sample_rate);
+                    }
+                }
             }
             None => self.eos_pending = true,
         }

@@ -109,7 +109,9 @@ struct Known {
 struct State {
     on: bool,
     stop: bool,
-    known: HashMap<Song, Known>,
+    /// Shared with whoever writes it to the file, so that nobody waits for
+    /// that with the state locked.
+    known: Arc<HashMap<Song, Known>>,
     /// Differs from the file; when that was last written (or the start).
     dirty: bool,
     saved: Option<Instant>,
@@ -166,7 +168,7 @@ impl LoudnessKeeper {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
                     on,
-                    known,
+                    known: Arc::new(known),
                     saved: Some(Instant::now()),
                     ..State::default()
                 }),
@@ -359,9 +361,9 @@ impl Shared {
             if !std::mem::take(&mut st.dirty) {
                 return;
             }
-            write(&st.known)
+            Arc::clone(&st.known)
         };
-        if paths::write_file_atomic(&file, data.as_bytes()).is_err() {
+        if paths::write_file_atomic(&file, write(&data).as_bytes()).is_err() {
             lock(&self.state).dirty = true;
         }
     }
@@ -457,12 +459,16 @@ fn worker(sh: &Shared) {
             Work::Stray(song, folders) => {
                 if is_gone(&song.path, &folders) {
                     let mut st = lock(&sh.state);
-                    st.known.remove(&song);
+                    Arc::make_mut(&mut st.known).remove(&song);
                     st.dirty = true;
                 }
                 pace.go_on();
             }
-            Work::Save => sh.save(),
+            Work::Save => {
+                // The app may be waiting for this to exit.
+                pace.priority.set(false);
+                sh.save();
+            }
         }
     }
 }
@@ -542,6 +548,11 @@ impl Pace<'_> {
             // There is nothing to hear in it, now and later.
             Err(_) => Loudness::default(),
         };
+        // Written to meanwhile, or its drive went away in the middle: that was
+        // not the whole song. The next scan or play tries again.
+        if paths::file_stat(&song.path) != Some(stat) {
+            return Ok(None);
+        }
         Ok(Some(Known {
             size: stat.size,
             mtime: stat.mtime,
@@ -562,7 +573,7 @@ impl Pace<'_> {
                     let Some(new) = new else { return };
                     #[cfg(test)]
                     st.log.push(song.clone());
-                    st.known.insert(song, new);
+                    Arc::make_mut(&mut st.known).insert(song, new);
                     st.dirty = true;
                     plays
                 }
