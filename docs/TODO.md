@@ -2,6 +2,15 @@
 
 Planned work, not started. Newest requests at the bottom.
 
+## Before moving to a newer Rust
+
+CI builds with Rust 1.97.0 on purpose. The same code (2.1.8) built with 1.100.1
+does not end after WM_CLOSE under Wine: it saves and closes its window, then
+the process stays, busy. `scripts/e2e-wine.sh` shows it (step 3). The cause is
+not known, nor whether real Windows is affected. Run that script with the new
+toolchain first. (1.100 also has a new clippy lint, `chunks_exact_to_as_chunks`,
+that hits old code.)
+
 ## Linux version
 
 Released as a preview. Still open:
