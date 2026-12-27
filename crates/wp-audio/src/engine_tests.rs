@@ -13,6 +13,7 @@ use super::*;
 use crate::decoder::{register_fallback, DecodeError};
 use crate::output::{Output, OutputError, StartError};
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Once;
 
@@ -400,6 +401,8 @@ struct HState {
     next_calls: Vec<u64>,
     /// "Repeat one" on the last entry.
     repeat_last: bool,
+    /// By track id; the others play as they are.
+    gains: HashMap<u64, f32>,
 }
 
 /// Mimics the app: next_track(finished) returns the playlist entry after
@@ -434,8 +437,16 @@ impl Harness {
             },
             move |e| lock(&b).events.push(e),
         );
+        let c = Arc::clone(&st);
+        let cb = cb.with_gain(move |t| lock(&c).gains.get(&t.id).copied().unwrap_or(1.0));
         let eng = AudioEngine::new(cb, options).expect("engine");
         Harness { eng, st }
+    }
+
+    /// From now on track `id` has this gain; the engine is told.
+    fn set_gain(&self, id: u64, gain: f32) {
+        lock(&self.st).gains.insert(id, gain);
+        self.eng.gain_signal().changed();
     }
 
     fn enqueue(&self, t: EngineTrack) {
@@ -2580,6 +2591,216 @@ fn bars_go_on_after_a_device_change_to_another_rate() {
     ctl.lose.store(true, Ordering::SeqCst);
     assert!(h.wait_until(limit, |h| h.device_errors() == 1));
     assert!(h.wait_until(limit, |h| visual(h, 512).is_some()));
+}
+
+// ---------------------------------------------------------------------------
+// Gain
+// ---------------------------------------------------------------------------
+
+/// The gain of every output frame of index files (their right channel is 1).
+fn gains_of(out: &[f32]) -> Vec<f32> {
+    out.chunks_exact(2).map(|f| f[1]).collect()
+}
+
+#[test]
+fn a_tracks_gain_starts_and_ends_exactly_with_it() {
+    let dir = TempDir::new("gain_gapless");
+    let n = RATE / 2;
+    let h = Harness::new();
+    for (id, gain) in [(1, 0.5), (2, 0.25), (3, 1.0), (4, 2.0)] {
+        let f = index_file(&dir, &format!("{id}.wav"), n, 0, RATE);
+        h.set_gain(id, gain);
+        h.enqueue(trk(id, &f));
+    }
+    let first = lock(&h.st).queue[0].clone();
+    h.eng.play(first, 0.0);
+    let out = h.out(4 * n as usize);
+    let fade = RATE as usize / 100;
+    for (k, g) in gains_of(&out).into_iter().enumerate().skip(fade) {
+        let want = [0.5, 0.25, 1.0, 2.0][k / n as usize];
+        assert_eq!(g, want, "frame {k}");
+        assert_eq!(idx(&out, k), (k % n as usize) as i64);
+    }
+}
+
+/// The resampler goes on over the boundary and holds audio of both tracks:
+/// the gain still changes at the boundary.
+#[test]
+fn the_gain_changes_at_a_resampled_boundary() {
+    let dir = TempDir::new("gain_resampled");
+    let h = Harness::new();
+    for (id, gain) in [(1, 0.5), (2, 0.2)] {
+        let f = dir.path(&format!("{id}.wav"));
+        write_wav(&f, 44_100, 1, &[1.0; 44_100]);
+        h.set_gain(id, gain);
+        h.enqueue(trk(id, &f));
+    }
+    let first = lock(&h.st).queue[0].clone();
+    h.eng.play(first, 0.0);
+    let out = gains_of(&h.out(2 * RATE as usize - 2000));
+    let near_enough = |v: &[f32], g: f32| v.iter().all(|x| (x - g).abs() < 0.002);
+    assert!(near_enough(&out[2000..47_400], 0.5));
+    assert!(near_enough(&out[48_600..], 0.2));
+    let half_way = out.iter().skip(2000).position(|&g| g < 0.35).unwrap() + 2000;
+    assert!((47_999..=48_001).contains(&half_way), "{half_way}");
+}
+
+#[test]
+fn a_new_gain_is_reached_in_a_smooth_glide() {
+    let dir = TempDir::new("gain_glide");
+    let a = index_file(&dir, "a.wav", 10 * RATE, 0, RATE);
+    let h = Harness::new();
+    h.set_gain(1, 0.5);
+    h.eng.play(trk(1, &a), 0.0);
+    let mut out = h.out(RATE as usize);
+    h.set_gain(1, 0.9);
+    out.extend(h.out(RATE as usize / 2));
+    // Another one on the way there, and the same once more (no news).
+    h.set_gain(1, 1.0);
+    h.set_gain(1, 1.0);
+    out.extend(h.out(4 * RATE as usize));
+    let g = gains_of(&out);
+    let fade = RATE as usize / 100;
+    let ring = ring_capacity(RATE);
+    let from = g.iter().skip(fade).position(|&g| g != 0.5).unwrap() + fade;
+    assert!((RATE as usize..RATE as usize + ring).contains(&from));
+    let done = g.iter().position(|&g| g == 1.0).unwrap();
+    assert!(done - from <= 2 * RATE as usize, "{from}..{done}");
+    for (k, w) in g.windows(2).enumerate().skip(fade) {
+        // Upwards only, and never by more than what a second needs.
+        assert!(w[1] >= w[0] && w[1] <= w[0] * 1.00002, "frame {k}: {w:?}");
+    }
+    // Arrived: bit for bit what is in the file.
+    for k in done..g.len() {
+        assert_eq!(out[2 * k], ((k + 1) as f64 / SCALE) as f32);
+        assert_eq!(out[2 * k + 1], 1.0);
+    }
+}
+
+#[test]
+fn after_a_seek_or_a_pause_the_gain_is_right() {
+    let dir = TempDir::new("gain_seek");
+    let a = index_file(&dir, "a.wav", 20 * RATE, 0, RATE);
+    let h = Harness::new();
+    h.set_gain(1, 0.5);
+    h.eng.play(trk(1, &a), 0.0);
+    h.out(RATE as usize);
+    // A seek in the middle of a glide, and one that comes with the news.
+    for (gain, wait, to) in [(0.25, RATE as usize, 5.0), (0.75, 0, 10.0)] {
+        h.set_gain(1, gain);
+        h.out(wait);
+        h.eng.seek(to);
+        let out = gains_of(&h.out(RATE as usize));
+        assert!(out[2 * RATE as usize / 100..].iter().all(|&g| g == gain));
+    }
+    // While paused: nothing jumps on resume, and it gets there.
+    h.eng.pause();
+    h.out(4096);
+    h.set_gain(1, 0.5);
+    h.settle();
+    h.eng.resume();
+    let out = gains_of(&h.out(3 * RATE as usize));
+    let fade = RATE as usize / 100;
+    assert_eq!(out[fade], 0.75);
+    assert!(out[fade..]
+        .windows(2)
+        .all(|w| w[1] <= w[0] && w[1] > w[0] * 0.9999));
+    assert_eq!(out.last(), Some(&0.5));
+}
+
+#[test]
+fn repeat_one_asks_for_the_gain_again() {
+    let dir = TempDir::new("gain_repeat");
+    let a = index_file(&dir, "a.wav", RATE, 0, RATE);
+    let h = Harness::new();
+    h.enqueue(trk(1, &a));
+    lock(&h.st).repeat_last = true;
+    lock(&h.st).gains.insert(1, 0.5);
+    h.eng.play(trk(1, &a), 0.0);
+    h.out(RATE as usize / 10);
+    lock(&h.st).gains.insert(1, 0.8); // (without telling)
+    let g = gains_of(&h.out(2 * RATE as usize));
+    let boundary = RATE as usize - RATE as usize / 10;
+    assert_eq!((g[boundary - 1], g[boundary]), (0.5, 0.8));
+}
+
+#[test]
+fn a_reopened_device_plays_at_the_gain() {
+    let dir = TempDir::new("gain_device");
+    let a = const_file(&dir, "a.wav", 20 * RATE as usize, 0.8);
+    let ctl = NullCtl::new(RATE);
+    let h = Harness::with_output(NullOutput::new(Arc::clone(&ctl)));
+    h.set_gain(1, 0.25);
+    h.eng.play(trk(1, &a), 0.0);
+    let limit = Duration::from_secs(5);
+    let right = |_: &Harness| (ctl.peak() - 0.2).abs() < 0.001;
+    assert!(h.wait_until(limit, right));
+    ctl.change_default(44_100);
+    assert!(h.wait_until(limit, |h| h.eng.output_sample_rate() == 44_100));
+    assert!(h.wait_until(limit, right));
+    assert!(h.eng.position() > 0.0);
+}
+
+#[test]
+fn a_gain_that_is_none_is_harmless() {
+    let dir = TempDir::new("gain_bad");
+    let a = index_file(&dir, "a.wav", RATE, 0, RATE);
+    let last = RATE as usize / 10 - 1;
+    for (gain, want) in [
+        (f32::NAN, 1.0),
+        (-1.0, 0.001),
+        (0.0, 0.001),
+        (f32::INFINITY, 8.0),
+    ] {
+        let h = Harness::new();
+        h.set_gain(1, gain);
+        h.eng.play(trk(1, &a), 0.0);
+        assert_eq!(gains_of(&h.out(last + 1))[last], want);
+    }
+    let cb = Callbacks::default().with_gain(|_| panic!("in the gain callback"));
+    let eng = AudioEngine::new(cb, EngineOptions::offline(RATE)).unwrap();
+    eng.play(trk(1, &a), 0.0);
+    let mut out = vec![0f32; 2 * (last + 1)];
+    eng.render_offline(&mut out);
+    assert_eq!(gains_of(&out)[last], 1.0);
+    // The signal may outlive the engine.
+    let signal = eng.gain_signal();
+    drop(eng);
+    signal.changed();
+}
+
+/// The whole of it: a loud and a quiet file, measured, come out equal.
+#[test]
+fn measured_files_play_equally_loud() {
+    use crate::loudness::{measure, Meter, TARGET_LUFS};
+    let dir = TempDir::new("gain_measured");
+    let h = Harness::new();
+    let mut x = 1u32;
+    for (id, rate, amp) in [(1, 44_100, 0.9f32), (2, 48_000, 0.12), (3, 22_050, 0.4)] {
+        // Noise that swells, so that there are loud and quiet blocks.
+        let d: Vec<f32> = (0..8 * rate)
+            .map(|i| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let swell = 0.6 + 0.4 * (i as f32 / rate as f32 * 2.0).sin();
+                amp * swell * (x as i32 as f32 / 2_147_483_648.0)
+            })
+            .collect();
+        let f = dir.path(&format!("{id}.wav"));
+        write_wav(&f, rate, 1, &d);
+        let l = measure(Path::new(&f), 0.0, 0.0, &mut || true).unwrap();
+        assert!((l.lufs.unwrap() - TARGET_LUFS).abs() > 3.0, "{l:?}");
+        h.set_gain(id, l.gain());
+        h.enqueue(trk(id, &f));
+    }
+    let first = lock(&h.st).queue[0].clone();
+    h.eng.play(first, 0.0);
+    for _ in 0..3 {
+        let mut m = Meter::new(RATE);
+        m.add(&h.out(8 * RATE as usize));
+        let l = m.finish();
+        assert!((l.lufs.unwrap() - TARGET_LUFS).abs() < 0.5, "{l:?}");
+        assert!(l.peak < 1.0, "{l:?}");
+    }
 }
 
 /// CPU cost of the decode thread and the render path for a 44.1 kHz MP3

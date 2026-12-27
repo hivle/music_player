@@ -104,7 +104,7 @@ fn stays(plan: &Plan) -> Vec<(String, bool)> {
         .collect()
 }
 
-const OURS: [&str; 16] = [
+const OURS: [&str; 18] = [
     "settings.ini",
     "settings.ini.tmp",
     "history.m3u8",
@@ -113,6 +113,8 @@ const OURS: [&str; 16] = [
     "library.rs.idx",
     "library.rs.idx.tmp",
     "tagcache.rs.txt",
+    "loudness.txt",
+    "loudness.txt.tmp",
     "library.idx",
     "tagcache.txt",
     "playlists/1.m3u8",

@@ -29,11 +29,13 @@
 //! Exactly the C++ app's files and keys (see `docs/ARCHITECTURE.md`):
 //! `settings.ini`, `playlists/<id>.m3u8` + `playlists.order` /
 //! `playlists.name.<id>`, `history.m3u8`, `queue.m3u8` + `session.*`, plus
-//! the new caches `library.rs.idx`, `tagcache.rs.txt`, `covers/` and the
+//! the new caches `library.rs.idx`, `tagcache.rs.txt`, `loudness.txt`,
+//! `covers/` and the
 //! side file `history.times.txt` (play times for the History tab).
 
 mod history;
 mod host;
+mod loudness;
 mod lyrics;
 mod notices;
 mod playlists;
@@ -82,6 +84,7 @@ use crate::covers::{CodecFactory, CoverCache};
 
 pub use history::{History, TIMES_FILE_NAME};
 pub use host::*;
+pub use loudness::FILE_NAME as LOUDNESS_FILE_NAME;
 pub use lyrics::{lrc_name, EMBEDDED as EMBEDDED_LYRICS};
 pub use notices::{
     track_notice, UpdateConfig, UpdateNotice, TRACK_NOTICE_DELAY_MS, UPDATE_START_DELAY_MS,
@@ -113,6 +116,8 @@ pub mod keys {
     pub const VOLUME: &str = "playback.volume";
     /// Mute.
     pub const MUTED: &str = "playback.muted";
+    /// Every song plays equally loud (default true). New with the Rust app.
+    pub const SAME_LOUDNESS: &str = "playback.same_loudness";
     /// Resume the last track on start (default true).
     pub const RESUME: &str = "general.resume";
     /// Close button hides to the tray (default false).
@@ -431,6 +436,9 @@ pub struct App {
     queue: Queue,
     modes: PlayModes,
     covers: CoverCache,
+    loudness: loudness::LoudnessKeeper,
+    /// The library as it was last given to `loudness`.
+    loudness_version: Option<u64>,
 
     /// Session resume: shown paused at this position; the engine is loaded
     /// on Play.
@@ -568,6 +576,11 @@ impl App {
             None => CoverCache::disabled(),
         };
 
+        let loudness = loudness::LoudnessKeeper::load(
+            paths::join(&data_dir, LOUDNESS_FILE_NAME),
+            settings.get_bool(keys::SAME_LOUDNESS, true),
+        );
+
         let (engine, engine_error) = {
             let ib_next = Arc::clone(&inbox);
             let ib_ev = Arc::clone(&inbox);
@@ -587,13 +600,15 @@ impl App {
                     lock(&ib_ev.engine).push(e);
                     ib_ev.wake(Wake::Engine);
                 },
-            );
+            )
+            .with_gain(loudness.gain());
             match AudioEngine::new(cb, cfg.engine) {
                 Ok(e) => (Some(e), None),
                 Err(e) => (None, Some(e.to_string())),
             }
         };
         if let Some(e) = &engine {
+            loudness.set_engine(e.gain_signal());
             let v = settings.get_double(keys::VOLUME, 0.8);
             e.set_volume(if v.is_finite() {
                 v.clamp(0.0, 1.0) as f32
@@ -621,6 +636,8 @@ impl App {
             queue: Queue::new(),
             modes,
             covers,
+            loudness,
+            loudness_version: None,
             resume: None,
             announced_id: 0,
             engine_last: 0,
@@ -696,6 +713,7 @@ impl App {
         if let Some(e) = &self.engine {
             e.stop();
         }
+        self.loudness.stop();
         // Everything is on disk before anything is waited for: ending the
         // engine may take seconds when the sound server hangs, and the
         // system may not give us that long.
@@ -729,6 +747,7 @@ impl App {
         self.library.cancel_scan();
         self.tag_loader.cancel_all();
         self.covers.shutdown();
+        self.loudness.stop();
         self.quitting = true;
         self.host.set_timer(Timer::Position, None);
         self.host.set_timer(Timer::SavePlaylists, None);
@@ -767,6 +786,7 @@ impl App {
             self.index_saved_version = self.library.version();
         }
         let _ = self.tag_cache.save();
+        self.loudness.save();
         let _ = self.settings.save();
     }
 
@@ -1498,6 +1518,47 @@ impl App {
         }
     }
 
+    /// "Same loudness for every song".
+    pub fn same_loudness(&self) -> bool {
+        self.settings.get_bool(keys::SAME_LOUDNESS, true)
+    }
+
+    /// Sets "Same loudness for every song". The song playing glides there.
+    pub fn set_same_loudness(&mut self, on: bool) {
+        self.set_flag(keys::SAME_LOUDNESS, true, on);
+        self.loudness.set_on(on);
+        self.loudness_version = None;
+        self.measure_queue();
+        self.measure_library();
+    }
+
+    /// Songs about to play are measured before all others.
+    fn measure_queue(&self) {
+        let Some(current) = self.queue.current().filter(|_| self.same_loudness()) else {
+            return;
+        };
+        let list = self.queue.list();
+        let mut songs = vec![loudness::Song::of(current)];
+        let ahead = self.queue.up_next(self.modes, loudness::AHEAD);
+        songs.extend(ahead.rows.iter().map(|&row| loudness::Song::of(&list[row])));
+        self.loudness.playing(songs);
+    }
+
+    /// The library as the scan has left it, to measure what is new in it.
+    fn measure_library(&mut self) {
+        let version = Some(self.library.version());
+        if !self.library.progress().finished
+            || !self.same_loudness()
+            || self.loudness_version == version
+        {
+            return;
+        }
+        self.loudness_version = version;
+        let tracks = self.library.tracks().iter().enumerate();
+        let songs = tracks.map(|(i, t)| (t, self.library.mtime(i)));
+        self.loudness.library(songs, self.library.folders());
+    }
+
     /// "Resume where I left off".
     pub fn resume_on_start(&self) -> bool {
         self.settings.get_bool(keys::RESUME, true)
@@ -1643,6 +1704,7 @@ impl App {
                 self.scan_saved = true;
                 let _ = self.tag_cache.save();
             }
+            self.measure_library();
         }
     }
 
@@ -1725,6 +1787,7 @@ impl App {
             .and_then(|id| self.queue.list().find(id))
             .map(to_engine);
         *lock(&self.inbox.upcoming) = Upcoming { after: cur, track };
+        self.measure_queue();
     }
 
     fn announce_track(&mut self) {

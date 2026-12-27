@@ -1185,6 +1185,7 @@ impl ViewModel for Bridge {
             tray_icon: a.has_tray_icon(),
             less_motion: a.less_motion(),
             bars: a.bars(),
+            same_loudness: a.same_loudness(),
             resume: a.resume_on_start(),
             language: match a.language() {
                 app::Language::Auto => Language::Auto,
@@ -1423,6 +1424,7 @@ impl ViewModel for Bridge {
             Command::SetMenuBarTitle(on) => self.call(|a| a.set_menu_bar_title(on)),
             Command::SetTrayOnly(on) => self.call(|a| a.set_tray_only(on)),
             Command::SetBars(on) => self.call(|a| a.set_bars(on)),
+            Command::SetSameLoudness(on) => self.call(|a| a.set_same_loudness(on)),
             Command::SetResume(on) => self.call(|a| a.set_resume_on_start(on)),
             Command::SetNotify(on) => self.call(|a| a.set_notify_on_track_change(on)),
             Command::SetUpdateCheck(on) => self.call(|a| a.set_update_check(on)),
@@ -3439,6 +3441,19 @@ mod tests {
         assert!(!f.b.settings().bars);
         f.b.command(Command::SetBars(true));
         assert!(f.b.settings().bars);
+    }
+
+    #[test]
+    fn same_loudness_is_on_until_it_is_switched_off() {
+        let tmp = TempDir::new("bridge_loudness");
+        let mut f = fixture(&tmp, &FOUR_SONGS, |_, _| {}, |_| {});
+        assert!(f.b.settings().same_loudness, "on by default");
+        for on in [false, true] {
+            f.b.command(Command::SetSameLoudness(on));
+            assert_eq!(f.b.settings().same_loudness, on);
+            let saved = std::fs::read_to_string(tmp.path("data/settings.ini")).unwrap();
+            assert!(saved.contains(&format!("playback.same_loudness={}", u8::from(on))));
+        }
     }
 
     #[test]
