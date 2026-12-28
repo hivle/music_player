@@ -1487,3 +1487,28 @@ fn cache_records_fuzz() {
         }
     }
 }
+
+#[test]
+fn an_ogg_file_without_tags_is_read_again_at_the_next_start() {
+    let dir = std::env::temp_dir().join(format!("wp-ogg-cache-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cache.txt").to_str().unwrap().to_owned();
+    let stat = FileStat { size: 5, mtime: 7 };
+    let some = TagFields {
+        title: "T".into(),
+        ..TagFields::default()
+    };
+    let c = TagCache::new();
+    let _ = c.load(&file);
+    c.store("/m/none.ogg", stat, None);
+    c.store("/m/empty.OGG", stat, Some(&TagFields::default()));
+    c.store("/m/tagged.ogg", stat, Some(&some));
+    c.store("/m/empty.mp3", stat, Some(&TagFields::default()));
+    c.save().unwrap();
+    let c = TagCache::new();
+    c.load(&file).unwrap();
+    let known = |p| c.lookup(p, stat).is_some();
+    assert!(!known("/m/none.ogg") && !known("/m/empty.OGG"));
+    assert!(known("/m/tagged.ogg") && known("/m/empty.mp3"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

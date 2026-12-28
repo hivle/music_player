@@ -8,7 +8,7 @@
 //! are dropped and become Unknown again) ──► worker thread "wp-covers":
 //!     disk thumbnail hit  (<thumb_dir>/<hash>_<px>.jpg)
 //!     else tags::read_cover(path) → codec: decode + downscale to the size
-//!     bucket (32/64/128/256/512 px, fit inside, never upscaled) → write the
+//!     bucket (32/64/128/256/512 px, cut to a square, never upscaled) → write the
 //!     thumbnail (buckets ≤ 256 px)
 //! ──► notify() (the app posts WM_APP_COVER) ──► on_decoded() on the UI
 //!     thread moves results into the cache → AppEvent::CoverReady.
@@ -89,12 +89,41 @@ impl Bitmap {
 
 /// Image decoding for the worker thread.
 pub trait CoverCodec {
-    /// Decodes an image file's bytes and scales it to fit inside
-    /// `box_px`×`box_px` (never upscaling), premultiplied BGRA. `None` if it
-    /// is not a decodable image.
+    /// Decodes an image file's bytes, cuts it to its middle square
+    /// ([`middle_square`]) and scales that down to `box_px`×`box_px` (never
+    /// up), premultiplied BGRA. `None` if it is not a decodable image.
     fn decode(&mut self, bytes: &[u8], box_px: u32) -> Option<Bitmap>;
     /// Writes `bmp` as a JPEG thumbnail to `file`. False on failure.
     fn write_thumbnail(&mut self, bmp: &Bitmap, file: &str) -> bool;
+}
+
+/// The part of a `w`×`h` picture that is shown: its largest square, from the
+/// middle. (x, y, side.) Covers are drawn square everywhere; a wide one is
+/// neither squeezed nor given bars.
+fn middle_square(w: u32, h: u32) -> (u32, u32, u32) {
+    let side = w.min(h);
+    ((w - side) / 2, (h - side) / 2, side)
+}
+
+/// The size a JPEG file declares.
+fn jpeg_size(b: &[u8]) -> Option<(u16, u16)> {
+    let mut b = b.strip_prefix(b"\xFF\xD8")?;
+    loop {
+        let (&[0xFF, marker], rest) = b.split_first_chunk::<2>()? else {
+            return None;
+        };
+        let len = u16::from_be_bytes(*rest.first_chunk()?) as usize;
+        // A frame header: any but DHT, JPG and DAC, which are in between.
+        if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            let h = rest.get(3..5)?;
+            let w = rest.get(5..7)?;
+            return Some((
+                u16::from_be_bytes([w[0], w[1]]),
+                u16::from_be_bytes([h[0], h[1]]),
+            ));
+        }
+        b = rest.get(len..)?;
+    }
 }
 
 /// Builds the codec on the worker thread (so it can set up COM there first).
@@ -252,10 +281,12 @@ fn load(codec: &mut dyn CoverCodec, req: &Request, thumb_dir: Option<&str>) -> O
     });
     if let Some(t) = &thumb {
         if let Ok(bytes) = paths::read_file(t, 4 << 20) {
-            if let Some(b) = codec.decode(&bytes, px) {
+            // (Up to 2.1.12 a wide cover had a wide thumbnail.)
+            let square = jpeg_size(&bytes).is_none_or(|(w, h)| w == h);
+            if let Some(b) = codec.decode(&bytes, px).filter(|_| square) {
                 return Some(b);
             }
-            let _ = std::fs::remove_file(t); // corrupt: rebuilt below
+            let _ = std::fs::remove_file(t); // rebuilt below
         }
     }
     let cover = tags::read_cover(&req.path)?;
@@ -652,22 +683,34 @@ pub mod wic_codec {
                     windows::Win32::Foundation::E_FAIL,
                 ));
             }
-            let k = (f64::from(box_px) / f64::from(sw))
-                .min(f64::from(box_px) / f64::from(sh))
-                .min(1.0);
-            let tw = ((f64::from(sw) * k + 0.5) as u32).max(1);
-            let th = ((f64::from(sh) * k + 0.5) as u32).max(1);
-            if tw == sw && th == sh {
-                return Ok((src.clone(), tw, th));
+            let (x, y, side) = super::middle_square(sw, sh);
+            let mut src = src.clone();
+            if (sw, sh) != (side, side) {
+                let part = WICRect {
+                    X: x as i32,
+                    Y: y as i32,
+                    Width: side as i32,
+                    Height: side as i32,
+                };
+                // SAFETY: COM calls on live interfaces.
+                src = unsafe {
+                    let clip = self.f.CreateBitmapClipper()?;
+                    clip.Initialize(&src, &part)?;
+                    clip.cast()?
+                };
+            }
+            let (tw, th) = (side.min(box_px), side.min(box_px));
+            if tw == side {
+                return Ok((src, tw, th));
             }
             // SAFETY: COM calls on live interfaces.
             unsafe {
                 let sc = self.f.CreateBitmapScaler()?;
                 if sc
-                    .Initialize(src, tw, th, WICBitmapInterpolationModeHighQualityCubic)
+                    .Initialize(&src, tw, th, WICBitmapInterpolationModeHighQualityCubic)
                     .is_err()
                 {
-                    sc.Initialize(src, tw, th, WICBitmapInterpolationModeFant)?;
+                    sc.Initialize(&src, tw, th, WICBitmapInterpolationModeFant)?;
                 }
                 Ok((sc.cast()?, tw, th))
             }
@@ -801,13 +844,8 @@ pub(crate) mod fake {
             let w: u32 = f.next()?.parse().ok()?;
             let h: u32 = f.next()?.parse().ok()?;
             let rgb = u32::from_str_radix(f.next()?, 16).ok()?;
-            let k = (f64::from(box_px) / f64::from(w))
-                .min(f64::from(box_px) / f64::from(h))
-                .min(1.0);
-            let (w, h) = (
-                ((f64::from(w) * k).round() as u32).max(1),
-                ((f64::from(h) * k).round() as u32).max(1),
-            );
+            let to = super::middle_square(w, h).2.min(box_px).max(1);
+            let (w, h) = (to, to);
             let px = [
                 (rgb & 0xff) as u8,
                 (rgb >> 8 & 0xff) as u8,

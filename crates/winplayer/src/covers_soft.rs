@@ -6,8 +6,8 @@
 //! * the format is recognised from the bytes, never from a name. Only JPEG
 //!   and PNG are built in (WIC also reads BMP, GIF and WebP; those covers
 //!   show the placeholder here);
-//! * the picture is scaled to fit inside the box with the same rounding
-//!   (`w * k + 0.5`, at least 1 px) and is never enlarged;
+//! * the middle square of the picture is scaled down to the box, and never
+//!   enlarged;
 //! * the result is premultiplied BGRA, rows tightly packed;
 //! * EXIF orientation is **not** applied (WIC hands out the stored pixels
 //!   too), and no colour profile is applied;
@@ -33,7 +33,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageReader, Limits};
 
-use super::{Bitmap, CodecFactory, CoverCodec};
+use super::{middle_square, Bitmap, CodecFactory, CoverCodec};
 
 /// The most memory the decoded picture (before scaling) may take: 256 MiB,
 /// which is 64 megapixels with alpha or 85 without. Larger pictures are not
@@ -68,19 +68,6 @@ pub(crate) fn lower_thread_priority() {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn lower_thread_priority() {}
 
-/// The size of a `sw`×`sh` picture fitted inside `box_px`×`box_px` without
-/// enlarging it: the WIC codec's arithmetic, kept identical so both codecs
-/// give the same size for the same picture.
-fn fit(sw: u32, sh: u32, box_px: u32) -> (u32, u32) {
-    let k = (f64::from(box_px) / f64::from(sw))
-        .min(f64::from(box_px) / f64::from(sh))
-        .min(1.0);
-    (
-        ((f64::from(sw) * k + 0.5) as u32).max(1),
-        ((f64::from(sh) * k + 0.5) as u32).max(1),
-    )
-}
-
 /// `c * a / 255`, rounded.
 fn mul_alpha(c: u8, a: u8) -> u8 {
     ((u32::from(c) * u32::from(a) + 127) / 255) as u8
@@ -101,24 +88,30 @@ fn decode_inner(bytes: &[u8], box_px: u32) -> Option<Bitmap> {
     }
     let img = DynamicImage::from_decoder(decoder).ok()?;
     // (The stored pixels as they are: no EXIF rotation, like WIC.)
-    let (tw, th) = fit(sw, sh, box_px);
+    let (x, y, side) = middle_square(sw, sh);
+    let to = side.min(box_px).max(1);
+    let img = if (sw, sh) == (side, side) {
+        img
+    } else {
+        img.crop_imm(x, y, side, side)
+    };
     let scale = |img: DynamicImage| {
-        if (tw, th) == (sw, sh) {
+        if to == side {
             return img;
         }
         // A large reduction in two steps: average blocks of pixels down to
         // twice the size (fast, and every source pixel counts), then the
         // cubic filter. Filtering a 3000 px cover directly takes ten times
         // as long for the same picture.
-        let (mw, mh) = (tw.saturating_mul(2), th.saturating_mul(2));
-        let img = if mw <= sw / 2 && mh <= sh / 2 {
-            img.thumbnail_exact(mw, mh)
+        let mid = to.saturating_mul(2);
+        let img = if mid <= side / 2 {
+            img.thumbnail_exact(mid, mid)
         } else {
             img
         };
-        img.resize_exact(tw, th, FilterType::CatmullRom)
+        img.resize_exact(to, to, FilterType::CatmullRom)
     };
-    let mut bgra = Vec::with_capacity(tw as usize * th as usize * 4);
+    let mut bgra = Vec::with_capacity(to as usize * to as usize * 4);
     if img.color().has_alpha() {
         let mut rgba = img.into_rgba8();
         for p in rgba.pixels_mut() {
@@ -145,10 +138,10 @@ fn decode_inner(bytes: &[u8], box_px: u32) -> Option<Bitmap> {
             bgra.extend_from_slice(&[b, g, r, 255]);
         }
     }
-    if bgra.len() != tw as usize * th as usize * 4 {
+    if bgra.len() != to as usize * to as usize * 4 {
         return None;
     }
-    Some(Bitmap { w: tw, h: th, bgra })
+    Some(Bitmap { w: to, h: to, bgra })
 }
 
 fn write_inner(bmp: &Bitmap, file: &str) -> Option<()> {
@@ -188,7 +181,7 @@ impl CoverCodec for Soft {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{thumb_name, Cover, CoverCache, CoverState};
+    use super::super::{jpeg_size, thumb_name, Cover, CoverCache, CoverState};
     use super::*;
     use crate::app::testutil::TempDir;
     use image::codecs::png::PngEncoder;
@@ -341,70 +334,80 @@ mod tests {
     // ---- decoding ------------------------------------------------------
 
     #[test]
-    fn fits_inside_the_box_with_the_wic_rounding() {
-        // (source, box) -> size: `w * k + 0.5` truncated, at least 1.
+    fn the_middle_square_is_scaled_down_to_the_box() {
         for ((sw, sh), box_px, want) in [
-            ((600, 600), 128, (128, 128)),
-            ((600, 400), 128, (128, 85)), // 85.33
-            ((400, 600), 128, (85, 128)),
-            ((1000, 3), 32, (32, 1)), // 0.096 + 0.5 truncates to 0: 1 px
-            ((3, 1000), 32, (1, 32)),
-            ((300, 200), 256, (256, 171)), // 170.67 rounds up
-            ((129, 127), 128, (128, 126)), // 126.02
-            ((1000, 15), 32, (32, 1)),     // 0.48 + 0.5 = 0.98: 1 px
-            ((1000, 16), 32, (32, 1)),     // 0.512 rounds to 1
-            ((1000, 47), 32, (32, 2)),     // 1.504 rounds to 2
-            ((512, 512), 512, (512, 512)),
-            ((513, 513), 512, (512, 512)),
-            // Never enlarged.
-            ((20, 10), 64, (20, 10)),
-            ((1, 1), 512, (1, 1)),
-            ((64, 2), 64, (64, 2)),
-            // A degenerate box still gives a 1x1 picture (as WIC's does).
-            ((40, 30), 0, (1, 1)),
+            ((600, 600), 128, 128),
+            ((600, 400), 128, 128),
+            ((400, 600), 128, 128),
+            ((300, 200), 256, 200), // never enlarged
+            ((20, 10), 64, 10),
+            ((1, 1), 512, 1),
+            ((40, 30), 0, 1), // a degenerate box
         ] {
-            assert_eq!(fit(sw, sh, box_px), want, "{sw}x{sh} in {box_px}");
-        }
-        // The same sizes through the decoder, for both formats.
-        for ((sw, sh), box_px) in [((600, 400), 128), ((129, 127), 128), ((20, 10), 64)] {
             let img = gradient(sw, sh);
             for (kind, bytes) in [("jpeg", jpeg(&img)), ("png", png_rgb(&img))] {
                 let b = decode(&bytes, box_px).unwrap_or_else(|| panic!("{kind} {sw}x{sh}"));
-                assert_eq!((b.w, b.h), fit(sw, sh, box_px), "{kind} {sw}x{sh}");
+                assert_eq!((b.w, b.h), (want, want), "{kind} {sw}x{sh} in {box_px}");
                 assert_eq!(b.bgra.len(), (b.w * b.h * 4) as usize);
-                assert!(b.w <= box_px.max(1) && b.h <= box_px.max(1));
-                assert!(b.w <= sw && b.h <= sh, "enlarged");
             }
+        }
+        assert_eq!(middle_square(1280, 720), (280, 0, 720));
+        assert_eq!(middle_square(3, 6), (0, 1, 3));
+    }
+
+    /// A wide picture is not squeezed: a disc in its middle stays one, and
+    /// what is at the sides is not there.
+    #[test]
+    fn a_wide_cover_is_cut_not_squeezed() {
+        for turned in [false, true] {
+            let (w, h) = if turned { (720, 1280) } else { (1280, 720) };
+            let img = ImageBuffer::from_fn(w, h, |x, y| {
+                let (dx, dy) = (x as i32 - w as i32 / 2, y as i32 - h as i32 / 2);
+                if dx.abs().max(dy.abs()) > 380 {
+                    Rgb([255u8, 0, 0])
+                } else if dx * dx + dy * dy < 300 * 300 {
+                    Rgb([255, 255, 255])
+                } else {
+                    Rgb([0, 0, 0])
+                }
+            });
+            let b = decode(&png_rgb(&img), 128).unwrap();
+            let white = |x, y| pixel(&b, x, y)[1] > 128;
+            let across = (0..128).filter(|&x| white(x, 64)).count() as i32;
+            let down = (0..128).filter(|&y| white(64, y)).count() as i32;
+            assert!((across - down).abs() <= 1 && (105..=108).contains(&across));
+            let red = |q: &[u8]| q[2] > 128 && q[1] < 100;
+            assert!(!b.bgra.chunks_exact(4).any(red));
         }
     }
 
     #[test]
     fn output_is_opaque_bgra() {
         // Lossless, not scaled: the bytes are exactly B, G, R, 255.
-        let img = solid(20, 10, [0x33, 0x66, 0x99]);
+        let img = solid(20, 20, [0x33, 0x66, 0x99]);
         let b = decode(&png_rgb(&img), 64).unwrap();
-        assert_eq!((b.w, b.h), (20, 10));
+        assert_eq!((b.w, b.h), (20, 20));
         for q in b.bgra.chunks_exact(4) {
             assert_eq!(q, [0x99, 0x66, 0x33, 255]);
         }
         assert_eq!(b.average_color(), Some(0x336699));
         // The picture is not mirrored or turned: the corners stay put.
-        let g = gradient(16, 8);
+        let g = gradient(16, 16);
         let b = decode(&png_rgb(&g), 64).unwrap();
         assert_eq!(pixel(&b, 0, 0), [0x40, 0, 0, 255]);
         assert_eq!(pixel(&b, 15, 0), [0x40, 0, 255, 255]);
-        assert_eq!(pixel(&b, 0, 7), [0x40, 255, 0, 255]);
-        assert_eq!(pixel(&b, 15, 7), [0x40, 255, 255, 255]);
+        assert_eq!(pixel(&b, 0, 15), [0x40, 255, 0, 255]);
+        assert_eq!(pixel(&b, 15, 15), [0x40, 255, 255, 255]);
     }
 
     #[test]
     fn downscaling_keeps_the_average_colour() {
-        let img = gradient(640, 480);
+        let img = gradient(600, 600);
         let want = true_average(&img);
         for (kind, bytes) in [("jpeg", jpeg(&img)), ("png", png_rgb(&img))] {
             for box_px in super::super::BUCKETS {
                 let b = decode(&bytes, box_px).unwrap();
-                assert_eq!((b.w, b.h), fit(640, 480, box_px));
+                assert_eq!((b.w, b.h), (box_px, box_px));
                 assert_colour_near(b.average_color(), want, 3, &format!("{kind} {box_px}"));
                 assert!(b.bgra.chunks_exact(4).all(|q| q[3] == 255));
             }
@@ -474,18 +477,18 @@ mod tests {
     #[test]
     fn other_pixel_formats_become_bgra() {
         // 8-bit grey.
-        let grey = ImageBuffer::from_fn(100, 50, |x, _| Luma([if x < 50 { 40u8 } else { 200 }]));
-        let b = decode(&png(grey.as_raw(), 100, 50, ExtendedColorType::L8), 32).unwrap();
-        assert_eq!((b.w, b.h), (32, 16));
+        let grey = ImageBuffer::from_fn(100, 100, |x, _| Luma([if x < 50 { 40u8 } else { 200 }]));
+        let b = decode(&png(grey.as_raw(), 100, 100, ExtendedColorType::L8), 32).unwrap();
+        assert_eq!((b.w, b.h), (32, 32));
         assert_eq!(pixel(&b, 2, 8), [40, 40, 40, 255]);
         assert_eq!(pixel(&b, 29, 8), [200, 200, 200, 255]);
         // A grey JPEG.
         let mut out = Vec::new();
         JpegEncoder::new_with_quality(&mut out, 95)
-            .encode(grey.as_raw(), 100, 50, ExtendedColorType::L8)
+            .encode(grey.as_raw(), 100, 100, ExtendedColorType::L8)
             .unwrap();
         let b = decode(&out, 512).unwrap();
-        assert_eq!((b.w, b.h), (100, 50));
+        assert_eq!((b.w, b.h), (100, 100));
         let q = pixel(&b, 10, 10);
         assert!(q[0] == q[1] && q[1] == q[2] && (38..=42).contains(&q[0]) && q[3] == 255);
         // 16-bit RGB, written big endian as PNG wants it.
@@ -495,7 +498,7 @@ mod tests {
         let b = decode(&png(&deep, 30, 20, ExtendedColorType::Rgb16), 512).unwrap();
         assert!(b.bgra.chunks_exact(4).all(|q| q == [0x99, 0x66, 0x33, 255]));
         let b = decode(&png(&deep, 30, 20, ExtendedColorType::Rgb16), 10).unwrap();
-        assert_eq!((b.w, b.h), (10, 7));
+        assert_eq!((b.w, b.h), (10, 10));
         assert!(b.bgra.chunks_exact(4).all(|q| q == [0x99, 0x66, 0x33, 255]));
         // 16-bit RGBA.
         let deep_a: Vec<u8> = (0..6 * 6)
@@ -508,17 +511,17 @@ mod tests {
     #[test]
     fn exif_orientation_is_not_applied() {
         // WIC returns the stored pixels whatever the Orientation tag says;
-        // so does this codec ("rotate 90" would give 20x40).
-        let img = gradient(40, 20);
+        // so does this codec ("rotate 90" would turn the gradient).
+        let img = gradient(40, 40);
         let mut out = Vec::new();
         let mut enc = JpegEncoder::new_with_quality(&mut out, 95);
         enc.set_exif_metadata(exif_orientation(6)).unwrap();
-        enc.encode(img.as_raw(), 40, 20, ExtendedColorType::Rgb8)
+        enc.encode(img.as_raw(), 40, 40, ExtendedColorType::Rgb8)
             .unwrap();
         assert!(out.windows(4).any(|w| w == b"Exif"));
         let b = decode(&out, 512).unwrap();
-        assert_eq!((b.w, b.h), (40, 20));
-        let (l, r) = (pixel(&b, 1, 10), pixel(&b, 38, 10));
+        assert_eq!((b.w, b.h), (40, 40));
+        let (l, r) = (pixel(&b, 1, 20), pixel(&b, 38, 20));
         assert!(l[2] < 30 && r[2] > 225, "{l:?} {r:?}");
     }
 
@@ -637,10 +640,10 @@ mod tests {
     #[test]
     fn thumbnails_are_jpeg_and_read_back() {
         let tmp = TempDir::new("soft_thumbs");
-        let img = gradient(900, 600);
+        let img = gradient(900, 900);
         let want = true_average(&img);
         let b = decode(&jpeg(&img), 256).unwrap();
-        assert_eq!((b.w, b.h), (256, 171));
+        assert_eq!((b.w, b.h), (256, 256));
         let file = tmp.path("t.jpg");
         assert!(Soft.write_thumbnail(&b, &file));
         let bytes = std::fs::read(&file).unwrap();
@@ -822,13 +825,25 @@ mod tests {
         wait(&c3, &rx3);
         match c3.get(&song, 128) {
             Cover::Ready { bitmap, .. } => {
-                assert_eq!((bitmap.w, bitmap.h), (128, 85));
+                assert_eq!((bitmap.w, bitmap.h), (128, 128));
                 assert_colour_near(bitmap.average_color(), 0xc81e1e, 2, "rebuilt");
             }
             other => panic!("{other:?}"),
         }
-        let rebuilt = decode(&std::fs::read(&t).unwrap(), 128).unwrap();
-        assert_eq!((rebuilt.w, rebuilt.h), (128, 85));
+        let size = |t: &str| jpeg_size(&std::fs::read(t).unwrap());
+        assert_eq!(size(&t), Some((128, 128)));
+        drop(c3);
+
+        // So is a wide one, as versions up to 2.1.12 made them.
+        std::fs::write(&t, jpeg(&solid(128, 85, [1, 2, 3]))).unwrap();
+        assert_eq!(size(&t), Some((128, 85)));
+        let (c4, rx4) = cache(Some(paths::parent(&t).to_owned()));
+        let _ = c4.get(&song, 128);
+        wait(&c4, &rx4);
+        assert_colour_near(c4.average_color(&song), 0xc81e1e, 2, "square again");
+        assert_eq!(size(&t), Some((128, 128)));
+        assert_eq!(jpeg_size(b""), None);
+        assert_eq!(jpeg_size(b"\xFF\xD8\xFF\xE0\xFF\xFF"), None);
     }
 
     /// A cover this codec cannot read (or a broken one) is "no cover", and

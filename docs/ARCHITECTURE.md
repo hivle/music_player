@@ -44,6 +44,12 @@ being written: `cargo test -p wp-core --no-default-features --features lrc`.
 
 All C++ paths are relative to the removed `winplayer/` folder.
 
+Tags are read by lofty. `wp_core::ogg` is a second look at Ogg files for what
+lofty misses there: FLAC in Ogg, files with a video stream beside the audio,
+pictures in base64 with line breaks or without padding. A cover that ffmpeg
+stored as a Theora video cannot be shown. Covers are cut to their middle square
+(`covers::middle_square`) when they are decoded; no picture is squeezed.
+
 Sorting (`wp_core::text::natural_key`, `natural_compare`) knows numbers and
 pinyin: `wp_core::pinyin` has a reading for each Chinese character (42 KB in
 `pinyin.bin`), one per character, whatever word it is in.

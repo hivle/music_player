@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod formats;
+mod ogg;
 pub mod paths;
 mod pinyin;
 pub mod settings;

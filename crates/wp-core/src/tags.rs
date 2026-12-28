@@ -49,6 +49,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use lofty::aac::AacFile;
 use lofty::ape::{ApeFile, ApeTag};
@@ -73,6 +74,7 @@ use lofty::tag::{Accessor, ItemValue};
 use lofty::wavpack::WavPackFile;
 use lofty::TextEncoding;
 
+use crate::ogg;
 use crate::paths::{self, FileStat};
 use crate::text::{self, Encoding};
 use crate::track::TagFields;
@@ -311,6 +313,8 @@ enum Parsed {
     Ape(ApeFile),
     WavPack(WavPackFile),
     Mpc(MpcFile),
+    /// An Ogg file whose tags [`crate::ogg`] read.
+    Ogg(VorbisComments, FileProperties),
 }
 
 impl Parsed {
@@ -354,6 +358,7 @@ impl Parsed {
             Parsed::Vorbis(f) => Some(f.vorbis_comments()),
             Parsed::Opus(f) => Some(f.vorbis_comments()),
             Parsed::Speex(f) => Some(f.vorbis_comments()),
+            Parsed::Ogg(tags, _) => Some(tags),
             _ => None,
         }
     }
@@ -388,7 +393,40 @@ impl Parsed {
             Parsed::Ape(f) => f.properties().clone().into(),
             Parsed::WavPack(f) => (*f.properties()).into(),
             Parsed::Mpc(f) => f.properties().clone().into(),
+            Parsed::Ogg(_, p) => p.clone(),
         }
+    }
+
+    /// `r` is an Ogg file that lofty does not know (`known` is `None`) or
+    /// found no tags in: what [`crate::ogg`] reads, with the properties that
+    /// are known.
+    fn ogg<R: Read + Seek>(r: &mut R, known: Option<&Parsed>) -> Option<Parsed> {
+        if !ogg::is_ogg(r) {
+            return None;
+        }
+        let t = ogg::read(r)?;
+        let properties = known.map_or_else(
+            || {
+                let duration = Duration::from_secs_f64(t.duration);
+                let some = |n: u32| (n > 0).then_some(n);
+                let channels = (t.channels > 0).then_some(t.channels);
+                FileProperties::new(
+                    duration,
+                    None,
+                    None,
+                    some(t.sample_rate),
+                    None,
+                    channels,
+                    None,
+                )
+            },
+            Parsed::properties,
+        );
+        let mut tags = VorbisComments::default();
+        for (k, v) in t.comments {
+            tags.push(k, v);
+        }
+        Some(Parsed::Ogg(tags, properties))
     }
 }
 
@@ -453,20 +491,29 @@ fn open(path: &str, want: Want) -> Result<Opened, ReadError> {
     }
     // Content first, extension as the fallback.
     let probe = probe.guess_file_type().map_err(|_| ReadError::Io)?;
-    let file_type = probe.file_type().ok_or(ReadError::Unsupported)?;
+    let file_type = probe.file_type();
     let mut reader = probe.into_inner();
 
     if reader.seek(SeekFrom::Start(0)).is_err() {
         return Err(ReadError::Io);
     }
     let mut salvaged = None;
-    let parsed = match parse_as(file_type, &mut reader, options) {
-        Some(p) => p,
+    let parsed = file_type.and_then(|t| parse_as(t, &mut reader, options));
+    let untagged = |p: &Parsed| p.xiph().is_some_and(|x| x.items().len() == 0);
+    let parsed = match parsed {
+        Some(p) if want.tags && untagged(&p) => {
+            Some(Parsed::ogg(&mut reader, Some(&p)).unwrap_or(p))
+        }
+        None => Parsed::ogg(&mut reader, None),
+        p => p,
+    };
+    let parsed = match (parsed, file_type) {
+        (Some(p), _) => p,
         // lofty rejects the whole file when one tag item is malformed (a
         // frame declared UTF-8 holding GBK, a bad encoding byte, UTF-16
         // without a BOM). Read the audio without tags and salvage the
         // ID3 text frames here.
-        None if want.properties && want.tags => {
+        (None, Some(file_type)) if want.properties && want.tags => {
             if reader.seek(SeekFrom::Start(0)).is_err() {
                 return Err(ReadError::Io);
             }
@@ -475,7 +522,7 @@ fn open(path: &str, want: Want) -> Result<Opened, ReadError> {
             salvaged = Some(salvage_id3(&mut reader));
             p
         }
-        None => return Err(ReadError::Unsupported),
+        (None, _) => return Err(ReadError::Unsupported),
     };
 
     let riff_info = if want.tags && matches!(parsed, Parsed::Wav(_)) {
@@ -1281,7 +1328,25 @@ fn offer_ape_cover<'a>(pick: &mut CoverPick<'a>, ape: &'a ApeTag, key: &str, kin
     }
 }
 
+/// The pictures of an Ogg file, read by [`crate::ogg`].
+fn ogg_cover(path: &str) -> Option<Cover> {
+    let mut r = BufReader::new(File::open(Path::new(path)).ok()?);
+    if !ogg::is_ogg(&mut r) {
+        return None;
+    }
+    let t = ogg::read(&mut r)?;
+    let mut pick = CoverPick::default();
+    for (kind, data) in &t.pictures {
+        pick.offer(data, PictureType::from_u8(*kind), None);
+    }
+    pick.take()
+}
+
 fn embedded_cover(path: &str) -> Option<Cover> {
+    lofty_cover(path).or_else(|| ogg_cover(path))
+}
+
+fn lofty_cover(path: &str) -> Option<Cover> {
     let o = open(
         path,
         Want {
@@ -1806,6 +1871,18 @@ fn push_record(out: &mut String, path: &str, e: &CacheEntry) {
     let _ = writeln!(out, "\t{}\t{}", t.year.max(0), t.disc_no.max(0));
 }
 
+/// An Ogg file in which nothing was found. Versions up to 2.1.12 overlooked
+/// the tags of some ([`crate::ogg`]): such a file is read again. There are
+/// few, and it takes no time.
+fn untagged_ogg(path: &str, tags: &Option<TagFields>) -> bool {
+    let nothing = |t: &TagFields| t.title.is_empty() && t.artist.is_empty();
+    tags.as_ref().is_none_or(nothing)
+        && matches!(
+            paths::extension_lower(path).as_str(),
+            ".ogg" | ".oga" | ".opus"
+        )
+}
+
 impl TagCache {
     /// An empty cache with no file.
     pub fn new() -> TagCache {
@@ -1843,6 +1920,9 @@ impl TagCache {
                 continue;
             };
             if let Some((path, entry)) = parse_record(line) {
+                if untagged_ogg(&path, &entry.tags) {
+                    continue;
+                }
                 st.map.entry(path).or_insert(entry);
             }
         }
