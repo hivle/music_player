@@ -774,7 +774,9 @@ impl MainWin {
         let w = ab.preferred_width();
         ab.base.rect = c(8.0, 221.0, w, 22.0);
         ids.album_back = Some(ui.add(ab));
-        ids.search = Some(ui.add(SearchBox::new(c(131.0, 221.0, 199.0, 22.0), "")));
+        let mut search = SearchBox::new(c(131.0, 221.0, 199.0, 22.0), "");
+        search.clear_tip = tr("Clear", "清除").into();
+        ids.search = Some(ui.add(search));
 
         let mut list = List::new(self.sh.clone(), c(0.0, 246.0, 338.0, 368.0));
         list.scale = ui.scale();
@@ -1515,12 +1517,13 @@ impl MainWin {
             return;
         }
         if self.edit.is_none() {
-            let r = ui
+            // (The box's own text: it may just have been emptied.)
+            let (r, text) = ui
                 .get::<SearchBox>(sid)
-                .map(|s| s.edit_rect())
+                .map(|s| (s.edit_rect(), s.text.clone()))
                 .unwrap_or_default();
             let s = self.snap();
-            self.edit = Input::create(ui, InputKind::Search, r, &s.view.search);
+            self.edit = Input::create(ui, InputKind::Search, r, &text);
             if let Some(ed) = &self.edit {
                 ed.set_placeholder(ui, &search_placeholder(&s));
             }
@@ -1529,6 +1532,17 @@ impl MainWin {
         if let Some(ed) = &self.edit {
             ed.focus_select_all(ui);
         }
+    }
+
+    /// Empties the search box and shows the whole list again.
+    fn clear_search(&mut self, ui: &mut Ui) {
+        if let Some(ed) = &self.edit {
+            ed.set_text(ui, "");
+        }
+        if let Some(id) = self.ids.search {
+            ui.update::<SearchBox, _>(id, |s| s.text.clear());
+        }
+        self.sh.cmd(Command::Search(String::new()));
     }
 
     /// The search box has the keyboard.
@@ -2023,6 +2037,10 @@ impl Handler for MainWin {
             }
             EventKind::Clicked if is(ids.album_back) => self.sh.cmd(Command::CloseAlbum),
             EventKind::Clicked if is(ids.search) => self.focus_search(ui),
+            EventKind::Custom(SEARCH_CLEAR) if is(ids.search) => {
+                self.clear_search(ui);
+                self.focus_search(ui); // to type anew
+            }
             EventKind::Clicked if is(ids.add) || is(ids.empty_add) => {
                 self.sh.cmd(Command::AddMusicFolder);
             }

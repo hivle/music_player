@@ -1497,9 +1497,9 @@ mod drawn {
     #[test]
     fn a_long_text_scrolls_with_the_caret() {
         let mut f = field();
-        let tr = f.text_rect();
         let long = "Search all songs by title, artist or album — 按标题、歌手或专辑搜索";
         type_text(&mut f, long);
+        let tr = f.text_rect(); // (with text: it ends at the ×)
         assert!(width(&f, long) > tr.w() * 2.0);
         // Caret at the end: at the right edge of the text area.
         let a = f.ime_cursor_area();
@@ -1797,7 +1797,12 @@ mod drawn {
             assert!(last as f32 > tr.l + w + 20.0, "{tname}");
             let plain = TextField::search(get("1-empty").base.rect, "");
             let bare = render(&plain, theme);
-            let cols = changed_columns(&bare, &text, top, bottom);
+            let mut cols = changed_columns(&bare, &text, top, bottom);
+            // The ×, at the end of the field, comes with the text.
+            let cross = clear_box(f.base.rect);
+            let n = cols.len();
+            cols.retain(|&x| (x as f32) < cross.l);
+            assert!(cols.len() < n, "{tname}: no ×");
             assert!(*cols.first().unwrap() as f32 >= tr.l - 1.0, "{tname}");
             assert!(*cols.last().unwrap() as f32 <= tr.l + w + 1.0, "{tname}");
 
@@ -1840,6 +1845,7 @@ mod drawn {
             // nothing is drawn outside the text area.
             let f = get("6-overflow-scrolled");
             let over = render(f, theme);
+            let tr = f.text_rect();
             assert!(f.scroll.get() > 50.0);
             let a = f.ime_cursor_area();
             assert!(a.l >= tr.r - 2.0 && a.l <= tr.r, "{tname}: {a:?}");
@@ -1854,7 +1860,10 @@ mod drawn {
                 render(&g, theme)
             };
             let cols = changed_columns(&focused_bare, &over, 0, H);
-            let cols: Vec<u32> = cols.into_iter().filter(|&x| x != tr.l as u32).collect();
+            let cols: Vec<u32> = cols
+                .into_iter()
+                .filter(|&x| x != tr.l as u32 && (x as f32) < cross.l)
+                .collect();
             assert!(*cols.first().unwrap() as f32 >= tr.l, "{tname}: {cols:?}");
             assert!(*cols.last().unwrap() as f32 <= tr.r, "{tname}: {cols:?}");
             // The text is cut at the left edge, not trimmed with "…":
@@ -2000,4 +2009,31 @@ mod drawn {
             }
         }
     }
+}
+
+#[test]
+fn the_cross_of_a_search_field_empties_it() {
+    let r = Rect::xywh(8.0, 4.0, 322.0, 22.0);
+    let press = |f: &mut TextField, x: f32| {
+        let mut events = Vec::new();
+        let mut cx = Cx::for_test(&mut events);
+        f.mouse_down(&mut cx, x, 15.0);
+        f.mouse_up(&mut cx, x, 15.0, true);
+        events.into_iter().map(|e| e.kind).collect::<Vec<_>>()
+    };
+    let at = clear_box(r).cx();
+    let changed = [FieldEvent::Changed.kind()];
+    let mut f = TextField::search(r, "Search");
+    assert!(press(&mut f, at).is_empty(), "nothing to empty");
+    f.set_text("lanterns");
+    assert!(f.text_rect().r <= clear_box(r).l);
+    assert!(press(&mut f, 60.0).is_empty());
+    assert_eq!(f.text(), "lanterns");
+    assert_eq!(press(&mut f, at), changed);
+    assert_eq!(f.text(), "");
+    // The name prompt has none.
+    let mut f = TextField::new(r);
+    f.set_text("Mix");
+    press(&mut f, at);
+    assert_eq!(f.text(), "Mix");
 }

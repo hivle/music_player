@@ -42,6 +42,7 @@ use crate::skin;
 use crate::text_style::TextStyle;
 use crate::theme::{Font, C, G};
 use crate::widget::{Cx, EventKind, Key, Widget, WidgetBase};
+use crate::widgets::{clear_box, draw_clear};
 
 /// Insert (no constant in [`crate::keys`]).
 const VK_INSERT: u16 = 0x2D;
@@ -1139,6 +1140,8 @@ pub struct TextField {
     repaint_all: bool,
     /// The focus state at that answer.
     shown_focus: bool,
+    /// The pointer is on the × of a search field.
+    on_clear: bool,
 }
 
 impl TextField {
@@ -1162,6 +1165,7 @@ impl TextField {
             last_double: None,
             repaint_all: true,
             shown_focus: false,
+            on_clear: false,
         }
     }
 
@@ -1280,9 +1284,25 @@ impl TextField {
         let r = self.base.rect;
         match self.icon {
             // As `widgets::SearchBox`: border 1, padding 6, icon 14, gap 5.
-            Some(_) => Rect::new(r.l + 26.0, r.t + 1.0, r.r - 7.0, r.b - 1.0),
+            // With text there is a × at the end.
+            Some(_) => {
+                let end = if self.state.text().is_empty() {
+                    7.0
+                } else {
+                    21.0
+                };
+                Rect::new(r.l + 26.0, r.t + 1.0, r.r - end, r.b - 1.0)
+            }
             None => Rect::new(r.l + 6.0, r.t + 1.0, r.r - 6.0, r.b - 1.0),
         }
+    }
+
+    /// The × of a search field is at this place.
+    fn at_clear(&self, x: f32, y: f32) -> bool {
+        self.icon.is_some()
+            && self.base.enabled
+            && !self.state.text().is_empty()
+            && clear_box(self.base.rect).contains(x, y)
     }
 
     /// The caret is in its "on" half of the blink and would be drawn (the
@@ -1510,6 +1530,9 @@ impl Widget for TextField {
                     t.c(C::Text3)
                 },
             );
+            if !self.state.text().is_empty() {
+                draw_clear(p, r, self.on_clear);
+            }
         }
         let tr = self.text_rect();
         if tr.w() <= 0.0 || tr.h() <= 0.0 {
@@ -1586,6 +1609,15 @@ impl Widget for TextField {
         if !self.base.enabled {
             return;
         }
+        if self.at_clear(x, y) {
+            // (At the press: the field keeps the keyboard, to type anew.)
+            self.end_composition(cx);
+            let before = self.ends();
+            self.set_text("");
+            self.drag = Drag::Hold;
+            self.after(cx, true, before);
+            return;
+        }
         self.end_composition(cx);
         let before = self.ends();
         let third = self.last_double.take().is_some_and(|(at, dx, dy)| {
@@ -1609,7 +1641,12 @@ impl Widget for TextField {
         self.restart_blink();
     }
 
-    fn mouse_move(&mut self, cx: &mut Cx, x: f32, _y: f32) {
+    fn mouse_move(&mut self, cx: &mut Cx, x: f32, y: f32) {
+        let on = self.at_clear(x, y);
+        if std::mem::replace(&mut self.on_clear, on) != on {
+            self.repaint_all = true;
+            cx.invalidate();
+        }
         if self.drag != Drag::Select || !self.base.pressed {
             return;
         }
@@ -1621,6 +1658,13 @@ impl Widget for TextField {
 
     fn mouse_up(&mut self, _cx: &mut Cx, _x: f32, _y: f32, _inside: bool) {
         self.drag = Drag::None;
+    }
+
+    fn mouse_leave(&mut self, cx: &mut Cx) {
+        if std::mem::take(&mut self.on_clear) {
+            self.repaint_all = true;
+            cx.invalidate();
+        }
     }
 
     fn double_click(&mut self, cx: &mut Cx, x: f32, y: f32) {

@@ -1463,3 +1463,27 @@ fn a_step_of_the_bars_repaints_all_that_changed_on_gfx() {
     }
     assert!(painted >= 60, "{painted} {still}");
 }
+
+#[test]
+fn the_cross_of_a_search_box_is_there_only_with_text() {
+    let mut s = SearchBox::new(Rect::xywh(10.0, 4.0, 200.0, 22.0), "Search");
+    s.clear_tip = "Clear".into();
+    let click = |s: &mut SearchBox, x: f32| {
+        let mut events = Vec::new();
+        let mut cx = Cx::for_test(&mut events);
+        s.mouse_move(&mut cx, x, 15.0);
+        s.mouse_up(&mut cx, x, 15.0, true);
+        events.into_iter().map(|e| e.kind).collect::<Vec<_>>()
+    };
+    assert_eq!(click(&mut s, 199.0), [EventKind::Clicked]);
+    assert_eq!(s.tooltip(), None);
+    s.text = "a".into();
+    assert_eq!(click(&mut s, 199.0), [EventKind::Custom(SEARCH_CLEAR)]);
+    assert_eq!(s.tooltip().as_deref(), Some("Clear"));
+    assert_eq!(click(&mut s, 100.0), [EventKind::Clicked]);
+    assert_eq!(s.tooltip(), None);
+    // The native control does not cover it.
+    assert!(s.edit_rect().r <= clear_box(s.base.rect).l);
+    s.base.enabled = false;
+    assert_eq!(click(&mut s, 199.0), [EventKind::Clicked]);
+}

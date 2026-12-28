@@ -1993,6 +1993,7 @@ impl Widget for LyricLine {
 
 /// The search field frame with the magnifier and its placeholder. Typing
 /// goes to a native EDIT the app places over [`SearchBox::edit_rect`] (IME).
+/// With text in it there is a × at its end: `Custom(`[`SEARCH_CLEAR`]`)`.
 pub struct SearchBox {
     /// Shared widget state.
     pub base: WidgetBase,
@@ -2002,6 +2003,30 @@ pub struct SearchBox {
     pub text: String,
     /// The EDIT has focus (blue border).
     pub focused_edit: bool,
+    /// The tooltip of the ×.
+    pub clear_tip: String,
+    /// The pointer is on the ×.
+    on_clear: bool,
+}
+
+/// Event of a search field's ×.
+pub const SEARCH_CLEAR: u32 = 1;
+
+/// Where the × of a search field is (its hover box).
+pub(crate) fn clear_box(field: Rect) -> Rect {
+    Rect::xywh(field.r - 19.0, (field.cy() - 8.0).round(), 16.0, 16.0)
+}
+
+/// Draws that ×.
+pub(crate) fn draw_clear(p: &mut Painter, field: Rect, hover: bool) {
+    let b = clear_box(field);
+    let t = p.theme;
+    if hover {
+        p.fill_round(b, 2.0, t.c(C::Text).with_alpha(0.12));
+    }
+    let color = t.c(if hover { C::Text } else { C::Text2 });
+    let cross = Rect::xywh(b.l + 4.0, b.t + 4.0, 8.0, 8.0);
+    icons::draw(p, Icon::Remove, cross, color);
 }
 
 impl SearchBox {
@@ -2012,16 +2037,22 @@ impl SearchBox {
             placeholder: placeholder.into(),
             text: String::new(),
             focused_edit: false,
+            clear_tip: String::new(),
+            on_clear: false,
         }
     }
 
-    /// Where the native EDIT goes (DIPs).
+    fn at_clear(&self, x: f32, y: f32) -> bool {
+        !self.text.is_empty() && self.base.enabled && clear_box(self.base.rect).contains(x, y)
+    }
+
+    /// Where the native EDIT goes (DIPs): it leaves the × free.
     pub fn edit_rect(&self) -> Rect {
         let r = self.base.rect;
         Rect::new(
             r.l + 1.0 + 6.0 + 14.0 + 5.0,
             r.t + 3.0,
-            r.r - 6.0,
+            r.r - 21.0,
             r.b - 3.0,
         )
     }
@@ -2056,14 +2087,43 @@ impl Widget for SearchBox {
                 },
             );
         } else {
+            let tr = Rect::new(tr.l, tr.t, clear_box(r).l - 2.0, tr.b);
             p.text(&self.text, tr, &st, t.c(C::Text));
+            draw_clear(p, r, self.on_clear);
         }
     }
 
-    fn mouse_up(&mut self, cx: &mut Cx, _x: f32, _y: f32, inside: bool) {
-        if inside {
-            cx.emit(EventKind::Clicked);
+    fn mouse_move(&mut self, cx: &mut Cx, x: f32, y: f32) {
+        let on = self.at_clear(x, y);
+        if std::mem::replace(&mut self.on_clear, on) != on {
+            cx.invalidate();
+            cx.tooltip_changed();
         }
+    }
+
+    fn mouse_leave(&mut self, cx: &mut Cx) {
+        if std::mem::take(&mut self.on_clear) {
+            cx.invalidate();
+        }
+    }
+
+    fn mouse_up(&mut self, cx: &mut Cx, x: f32, y: f32, inside: bool) {
+        if inside {
+            cx.emit(if self.at_clear(x, y) {
+                EventKind::Custom(SEARCH_CLEAR)
+            } else {
+                EventKind::Clicked
+            });
+        }
+    }
+
+    fn tooltip(&self) -> Option<String> {
+        Some(if self.on_clear && !self.text.is_empty() {
+            self.clear_tip.clone()
+        } else {
+            self.base.tooltip.clone()
+        })
+        .filter(|t| !t.is_empty())
     }
 }
 

@@ -324,11 +324,11 @@ mod portable {
     /// The whole field around the text area `r` (what `SearchBox::edit_rect`
     /// and the name prompt take off it for the native control).
     fn frame(kind: InputKind, r: Rect) -> Rect {
-        let left = match kind {
-            InputKind::Search => 26.0, // with the magnifier
-            InputKind::Prompt => 6.0,
+        let (left, right) = match kind {
+            InputKind::Search => (26.0, 21.0), // with the magnifier and the ×
+            InputKind::Prompt => (6.0, 6.0),
         };
-        Rect::new(r.l - left, r.t - 3.0, r.r + 6.0, r.b + 3.0)
+        Rect::new(r.l - left, r.t - 3.0, r.r + right, r.b + 3.0)
     }
 
     impl Input {
