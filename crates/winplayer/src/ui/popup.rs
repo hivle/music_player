@@ -2464,7 +2464,10 @@ mod tests {
 
     #[test]
     fn the_buttons_and_the_size_of_messages() {
-        let _fonts = super::super::FONTS.lock();
+        super::super::on_text_thread(the_buttons_and_the_size_of_messages_body);
+    }
+
+    fn the_buttons_and_the_size_of_messages_body() {
         let m = message(MessageKind::Question, "Delete it?");
         assert_eq!(m.labels().len(), 2);
         assert_eq!(m.focus, 1);

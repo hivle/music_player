@@ -157,35 +157,39 @@ fn chosen_too_late_the_next_song_is_paused_as_it_starts() {
 }
 
 #[test]
-fn repeat_one_ends_too_and_a_song_that_fails_does_not_count() {
-    let tmp = TempDir::new("sleep_modes");
+fn repeat_one_ends_too() {
+    let tmp = TempDir::new("sleep_repeat");
     let mut h = playing(&tmp, 3.0);
     h.app.set_repeat(Repeat::One);
     h.app.sleep_at_song_end();
     h.render(3.5);
     h.pump_until("the end", |a, _| a.sleep().is_none());
     assert_eq!(song(&h), "a Stopped");
+}
 
-    h.app.set_repeat(Repeat::Off);
-    std::fs::remove_file(tmp.path("b.wav")).unwrap();
+#[test]
+fn a_song_that_fails_is_not_the_last_one() {
+    let tmp = TempDir::new("sleep_fails");
+    let mut h = playing(&tmp, 3.0);
+    // (Not one deleted now: Windows keeps a file that is being measured.)
+    let mut list = h.app.queue().items().to_vec();
+    list[1].path = tmp.path("gone.wav");
+    h.app.play_tracks(&list, 0, QueueSource::Files);
     h.app.sleep_at_song_end();
-    h.app.next();
-    h.pump_until("the song after the one that is gone", |a, _| {
-        a.now_playing().is_some_and(|t| t.path.ends_with("c.wav"))
-            && a.state() == PlayState::Playing
-    });
-    assert_eq!(h.app.sleep(), Some(Sleep::SongEnd));
-    // The one that is gone once more: again the song after it plays.
     let gone = h.app.queue()[1].id;
-    h.app.play_id(gone, 0.0);
-    h.pump_until("the song after it", |a, _| {
-        // (c was playing: the output has to run to see that nothing follows.)
-        let mut buf = [0f32; 80];
-        a.engine.as_ref().unwrap().render_offline(&mut buf);
-        a.now_playing().is_some_and(|t| t.path.ends_with("c.wav"))
-            && a.state() == PlayState::Playing
-    });
-    assert_eq!(h.app.sleep(), Some(Sleep::SongEnd));
+    // Also when it is known to fail.
+    for _ in 0..2 {
+        h.app.play_id(gone, 0.0);
+        h.pump_until("the song after it", |a, _| {
+            // (Something plays: the output has to run to see that nothing
+            // follows.)
+            let mut buf = [0f32; 80];
+            a.engine.as_ref().unwrap().render_offline(&mut buf);
+            a.now_playing().is_some_and(|t| t.path.ends_with("c.wav"))
+                && a.state() == PlayState::Playing
+        });
+        assert_eq!(h.app.sleep(), Some(Sleep::SongEnd));
+    }
 }
 
 #[test]

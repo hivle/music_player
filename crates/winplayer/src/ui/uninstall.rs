@@ -605,7 +605,10 @@ mod tests {
 
     #[test]
     fn the_question() {
-        let _fonts = super::super::FONTS.lock();
+        super::super::on_text_thread(the_question_body);
+    }
+
+    fn the_question_body() {
         let mut b = UninstallBody::new(&plan(Program::Trash("/opt/x/WinPlayer".into())));
         // Return and Esc change nothing, from the start and from the tick.
         assert_eq!(b.key(key(VK_RETURN, false)), Answer::Cancel);

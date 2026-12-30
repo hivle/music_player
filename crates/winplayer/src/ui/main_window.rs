@@ -2312,6 +2312,10 @@ mod tests {
 
     #[test]
     fn what_the_banner_offers() {
+        super::super::on_text_thread(what_the_banner_offers_body);
+    }
+
+    fn what_the_banner_offers_body() {
         use UpdateStep::*;
         let (b, text, link) = banner(true, Offer);
         assert_eq!(text, "Version 2.2.0 is available");
@@ -2346,6 +2350,10 @@ mod tests {
     /// first.
     #[test]
     fn a_banner_that_changed_rests() {
+        super::super::on_text_thread(a_banner_that_changed_rests_body);
+    }
+
+    fn a_banner_that_changed_rests_body() {
         let (mut b, ..) = banner(true, UpdateStep::Offer);
         assert!(b.changed.is_none());
         let mut u = b.info.clone().unwrap();
