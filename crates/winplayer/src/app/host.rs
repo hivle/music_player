@@ -130,6 +130,8 @@ pub enum Timer {
     Settled,
     /// One-shot: "You have the newest version" has been read.
     UpdateNote,
+    /// One-shot: the sleep timer's minutes are over.
+    Sleep,
 }
 
 impl Timer {
@@ -143,6 +145,7 @@ impl Timer {
             Timer::UpdateCheck => 0x5705,
             Timer::Settled => 0x5706,
             Timer::UpdateNote => 0x5707,
+            Timer::Sleep => 0x5708,
         }
     }
 
@@ -155,6 +158,7 @@ impl Timer {
             Timer::UpdateCheck,
             Timer::Settled,
             Timer::UpdateNote,
+            Timer::Sleep,
         ]
         .into_iter()
         .find(|t| t.id() == id)

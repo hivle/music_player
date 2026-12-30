@@ -142,9 +142,10 @@ pub struct Album {
 }
 
 /// Orders for [`Library::sorted_albums`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AlbumSort {
     /// Artist (natural order), then year, oldest first.
+    #[default]
     Artist,
     /// Title (natural order).
     Title,

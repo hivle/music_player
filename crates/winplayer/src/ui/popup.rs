@@ -69,6 +69,23 @@ pub(super) enum PromptFor {
     Rename(u64, String),
 }
 
+const ALBUM_SORTS: [AlbumSort; 4] = [
+    AlbumSort::Artist,
+    AlbumSort::Title,
+    AlbumSort::Year,
+    AlbumSort::RecentlyAdded,
+];
+
+/// An order of the Albums tab, in the menu and on the button that opens it.
+pub(super) fn album_sort_label(s: AlbumSort) -> &'static str {
+    match s {
+        AlbumSort::Artist => tr("Artist", "歌手"),
+        AlbumSort::Title => tr("Title", "标题"),
+        AlbumSort::Year => tr("Year", "年份"),
+        AlbumSort::RecentlyAdded => tr("Last added", "最近添加"),
+    }
+}
+
 /// A popup to open.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum PopupReq {
@@ -97,6 +114,10 @@ pub(super) enum PopupReq {
     Options,
     /// Submenu: sort a playlist.
     SortBy(u64),
+    /// The order of the Albums tab (in the place of the playlist picker).
+    AlbumSort,
+    /// Submenu: the sleep timer.
+    Sleep,
     /// Right click on the jumping bars.
     Bars,
     /// The name prompt.
@@ -116,16 +137,18 @@ impl PopupReq {
     pub fn kind(&self) -> Kind {
         match self {
             PopupReq::Settings => Kind::Settings,
-            PopupReq::Picker => Kind::Picker,
+            PopupReq::Picker | PopupReq::AlbumSort => Kind::Picker,
             PopupReq::UpNext => Kind::UpNext,
             PopupReq::Songs => Kind::Songs,
             PopupReq::Context { .. }
             | PopupReq::PlaylistMenu(_)
             | PopupReq::Bars
             | PopupReq::Tray => Kind::Context,
-            PopupReq::AddTo(_) | PopupReq::Folders | PopupReq::Options | PopupReq::SortBy(_) => {
-                Kind::Sub
-            }
+            PopupReq::AddTo(_)
+            | PopupReq::Folders
+            | PopupReq::Options
+            | PopupReq::Sleep
+            | PopupReq::SortBy(_) => Kind::Sub,
             PopupReq::Prompt(_)
             | PopupReq::AskClose
             | PopupReq::Message(_)
@@ -681,6 +704,18 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     |e| e.mark = Mark::Icon(Icon::Folder),
                 ),
                 entry(tr("Options", "选项"), Act::Sub(PopupReq::Options)),
+                with(
+                    entry(tr("Sleep timer", "睡眠定时"), Act::Sub(PopupReq::Sleep)),
+                    |e| {
+                        e.hint = match s.settings.sleep {
+                            Some(t) => t.minutes_left().map_or_else(
+                                || tr("this song", "播完本曲").into(),
+                                |m| format!("{m} {}", tr("min left", "分钟后")),
+                            ),
+                            None => String::new(),
+                        }
+                    },
+                ),
             ];
             // Only in a build that has an update address.
             if s.settings.update_check.is_some() {
@@ -992,6 +1027,43 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 Act::Cmd(Command::SetBars(false)),
             )];
             menu(items, 150.0, true)
+        }
+        PopupReq::AlbumSort => {
+            let now = s.settings.album_sort;
+            let items = ALBUM_SORTS.map(|sort| {
+                with(
+                    entry(
+                        album_sort_label(sort),
+                        Act::Cmd(Command::SetAlbumSort(sort)),
+                    ),
+                    |e| e.mark = if now == sort { Mark::Radio } else { Mark::None },
+                )
+            });
+            let mut all = vec![Item::Header(tr("Sort albums by", "专辑排序").into())];
+            all.extend(items);
+            menu(all, 176.0, false)
+        }
+        PopupReq::Sleep => {
+            let now = s.settings.sleep;
+            let radio = |on: bool| if on { Mark::Radio } else { Mark::None };
+            let mut items = vec![with(
+                entry(tr("Off", "关闭"), Act::Cmd(Command::SleepOff)),
+                |e| e.mark = radio(now.is_none()),
+            )];
+            items.extend(Sleep::MINUTES.map(|m| {
+                let label = format!("{m} {}", tr("minutes", "分钟"));
+                with(entry(&label, Act::Cmd(Command::SleepIn(m))), |e| {
+                    e.mark = radio(matches!(now, Some(Sleep::At(set, _)) if set == m))
+                })
+            }));
+            items.push(with(
+                entry(
+                    tr("End of this song", "播完本曲"),
+                    Act::Cmd(Command::SleepAtSongEnd),
+                ),
+                |e| e.mark = radio(now == Some(Sleep::SongEnd)),
+            ));
+            menu(items, 190.0, true)
         }
         PopupReq::SortBy(id) => {
             let Some(p) = s.playlists.iter().find(|p| p.id == *id) else {

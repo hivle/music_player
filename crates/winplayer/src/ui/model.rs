@@ -17,9 +17,10 @@
 //! * When state changes for any other reason (engine events, scan results,
 //!   a decoded cover), call [`super::Screens::refresh`].
 
-pub use crate::app::{PlaylistSort, PlaylistView};
+pub use crate::app::{PlaylistSort, PlaylistView, Sleep};
 pub use crate::update::{Failure as UpdateFailure, Step as UpdateStep};
 use std::rc::Rc;
+pub use wp_core::library::AlbumSort;
 
 pub use wp_core::lrc::Lyrics;
 
@@ -436,6 +437,10 @@ pub struct SettingsState {
     pub bars: bool,
     /// Every song plays equally loud.
     pub same_loudness: bool,
+    /// The sleep timer, while it is on.
+    pub sleep: Option<Sleep>,
+    /// The order of the Albums tab.
+    pub album_sort: AlbumSort,
     /// Resume the last song on start.
     pub resume: bool,
     /// UI language.
@@ -628,6 +633,14 @@ pub enum Command {
     Locate,
     /// How a playlist is shown.
     SetPlaylistView(u64, PlaylistView),
+    /// The order of the Albums tab.
+    SetAlbumSort(AlbumSort),
+    /// Pause the music in so many minutes.
+    SleepIn(u32),
+    /// Stop the music at the end of the song.
+    SleepAtSongEnd,
+    /// Sleep timer off.
+    SleepOff,
     /// Resume the last song on start.
     SetResume(bool),
     /// Tray notification on track change on / off.

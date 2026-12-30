@@ -53,7 +53,7 @@ use super::list::{List, ListOut};
 use super::lyrics::{Content, LyricsView};
 use super::metrics;
 use super::model::*;
-use super::popup::{Anchor, Kind, PopupReq};
+use super::popup::{album_sort_label, Anchor, Kind, PopupReq};
 use super::screens::{Demo, Do, Owner, Shared, Snap};
 use super::text::{self, tr};
 
@@ -646,7 +646,7 @@ fn search_placeholder(s: &Snap) -> String {
             format!("{} {name}", tr("Search in", "搜索"))
         }
         (Tab::Albums, Some(a)) => format!("{} {a}", tr("Search in", "搜索")),
-        (Tab::Albums, None) => tr("Search albums by title or artist", "按专辑名或歌手搜索").into(),
+        (Tab::Albums, None) => tr("Search albums", "搜索专辑").into(),
         (Tab::Songs, _) => tr(
             "Search all songs by title, artist or album",
             "按歌名、歌手或专辑搜索全部歌曲",
@@ -758,12 +758,8 @@ impl MainWin {
         let back = Button::new(c(8.0, 197.0, 0.0, 24.0), Some(Icon::Back), "");
         ids.back = Some(ui.add(back));
 
-        let mut picker = Combo::new(c(8.0, 221.0, 118.0, 22.0), "");
-        picker.base.tooltip = tr(
-            "Playlists (right-click: rename, sort, export…)",
-            "歌单（右键：重命名、排序、导出…）",
-        )
-        .into();
+        // (Its tooltip is set with its text.)
+        let picker = Combo::new(c(8.0, 221.0, 118.0, 22.0), "");
         ids.picker = Some(ui.add(picker));
         let mut ab = Button::new(
             c(8.0, 221.0, 0.0, 22.0),
@@ -1055,15 +1051,30 @@ impl MainWin {
 
         // Toolbar.
         let toolbar = !v.lyrics;
-        let picker = toolbar && v.tab == Tab::Playlist;
         let album_page = toolbar && v.tab == Tab::Albums && v.album.is_some();
+        // The playlist, or the order of the albums.
+        let albums = v.tab == Tab::Albums && !album_page;
+        let picker = toolbar && (v.tab == Tab::Playlist || albums);
         if let Some(id) = ids.picker {
             ui.set_visible(id, picker);
             ui.set_enabled(id, !v.empty_library);
-            let (name, playing) = s
-                .shown_playlist()
-                .map_or((String::new(), false), |p| (p.name.clone(), p.playing));
+            let (name, playing) = if albums {
+                (album_sort_label(s.settings.album_sort).to_owned(), false)
+            } else {
+                s.shown_playlist()
+                    .map_or((String::new(), false), |p| (p.name.clone(), p.playing))
+            };
             ui.update::<Combo, _>(id, |cb| {
+                cb.icon = if albums { Icon::Albums } else { Icon::Playlist };
+                cb.base.tooltip = if albums {
+                    tr("The order of the albums", "专辑的排列顺序")
+                } else {
+                    tr(
+                        "Playlists (right-click: rename, sort, export…)",
+                        "歌单（右键：重命名、排序、导出…）",
+                    )
+                }
+                .into();
                 cb.text = name;
                 cb.playing = playing;
             });
@@ -1114,12 +1125,14 @@ impl MainWin {
             let empty_text = empty_list_text(v);
             let located = old.as_ref().is_some_and(|o| o.view.located != v.located);
             let playlist_changed = old.as_ref().is_some_and(|o| o.view.playlist != v.playlist);
+            let sort = s.settings.album_sort;
+            let sorted = old.as_ref().is_some_and(|o| o.settings.album_sort != sort);
             let scale = ui.scale();
             ui.update::<List, _>(id, |l| {
                 l.scale = scale;
                 l.empty_text = empty_text.into();
                 l.set_data(list);
-                if tab_changed || playlist_changed {
+                if tab_changed || playlist_changed || sorted {
                     l.set_scroll_pos(0.0);
                 }
                 if let Some(i) = l.playing().filter(|_| located) {
@@ -2033,7 +2046,11 @@ impl Handler for MainWin {
                 self.sh.cmd(Command::SetTab(Tab::ALL[i.min(3)]));
             }
             EventKind::Clicked if is(ids.picker) => {
-                self.toggle_popup(Kind::Picker, PopupReq::Picker, Anchor::picker(self.top));
+                let req = match self.snap().view.tab {
+                    Tab::Albums => PopupReq::AlbumSort,
+                    _ => PopupReq::Picker,
+                };
+                self.toggle_popup(Kind::Picker, req, Anchor::picker(self.top));
             }
             EventKind::Clicked if is(ids.album_back) => self.sh.cmd(Command::CloseAlbum),
             EventKind::Clicked if is(ids.search) => self.focus_search(ui),
@@ -2073,10 +2090,13 @@ impl Handler for MainWin {
         if widget.is_some() && widget == self.ids.list {
             self.context_menu_at(ui, x, y);
         } else if widget.is_some() && widget == self.ids.picker {
-            let id = self.snap().view.playlist;
+            let v = &self.snap().view;
+            let req = match v.tab {
+                Tab::Albums => PopupReq::AlbumSort,
+                _ => PopupReq::PlaylistMenu(v.playlist),
+            };
             let anchor = Anchor::at(Owner::Main, x, y);
-            self.sh
-                .send(Do::Open(PopupReq::PlaylistMenu(id), anchor, 0));
+            self.sh.send(Do::Open(req, anchor, 0));
         } else if at.is_some() && self.over_bars(ui, x, y) {
             let anchor = Anchor::at(Owner::Main, x, y);
             self.sh.send(Do::Open(PopupReq::Bars, anchor, 0));

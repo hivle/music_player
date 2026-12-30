@@ -41,6 +41,7 @@ mod notices;
 mod playlists;
 mod queue;
 mod session;
+mod sleep;
 mod types;
 mod updating;
 
@@ -94,6 +95,7 @@ pub(crate) use playlists::FIRST_VIEW;
 pub use playlists::{PlaylistSort, PlaylistView, Playlists, UserList};
 pub use queue::Queue;
 pub use session::QUEUE_FILE_NAME;
+pub use sleep::Sleep;
 pub use types::*;
 
 /// Re-exported for the UI: the engine's transport state.
@@ -438,6 +440,11 @@ pub struct App {
     queue: Queue,
     modes: PlayModes,
     covers: CoverCache,
+    /// The sleep timer.
+    sleep: Option<Sleep>,
+    /// "End of this song" was taken back, maybe after the engine was told
+    /// that nothing follows.
+    sleep_undone: bool,
     loudness: loudness::LoudnessKeeper,
     /// The library as it was last given to `loudness`.
     loudness_version: Option<u64>,
@@ -645,6 +652,8 @@ impl App {
             engine_last: 0,
             engine_failed: 0,
             engine_awaited: 0,
+            sleep: None,
+            sleep_undone: false,
             lyrics: None,
             lyrics_gen: 0,
             lyrics_loading: false,
@@ -755,6 +764,7 @@ impl App {
         self.host.set_timer(Timer::SavePlaylists, None);
         self.host.set_timer(Timer::Settled, None);
         self.host.set_timer(Timer::UpdateNote, None);
+        self.host.set_timer(Timer::Sleep, None);
         self.position_timer = false;
         self.save_timer = false;
         self.cancel_track_notice();
@@ -875,6 +885,7 @@ impl App {
             Timer::UpdateCheck => self.on_update_timer(),
             Timer::Settled => self.on_settled_timer(),
             Timer::UpdateNote => self.hide_check_answer(),
+            Timer::Sleep => self.on_sleep_timer(),
         }
     }
 
@@ -1627,7 +1638,9 @@ impl App {
             return;
         }
         self.settings.set(keys::ALBUM_SORT, album_sort_setting(s));
+        let _ = self.settings.save();
         self.emit(AppEvent::LibraryChanged);
+        self.emit(AppEvent::SettingsChanged);
     }
 
     /// How the window can go and the music stay, now ([`Host::background`]).
@@ -1827,7 +1840,7 @@ impl App {
 
     fn update_upcoming(&self) {
         let cur = self.queue.current_id();
-        let next = if cur != 0 {
+        let next = if cur != 0 && self.sleep != Some(Sleep::SongEnd) {
             self.queue.next_auto(self.modes)
         } else {
             None
@@ -2245,8 +2258,13 @@ impl App {
                 if self.engine_awaited != 0 && self.engine_awaited != id {
                     return; // sent before the user skipped on
                 }
+                let asked_for = self.engine_awaited == id;
                 self.engine_awaited = 0;
                 self.engine_last = id;
+                self.sleep_undone = false;
+                if !asked_for {
+                    self.sleep_at_next_song();
+                }
                 if self.queue.list().find(id).is_some() {
                     self.resume = None;
                     if id != self.queue.current_id() {
@@ -2304,7 +2322,14 @@ impl App {
                     .is_some_and(|e| e.state() == PlayState::Stopped);
                 if stopped {
                     self.engine_awaited = 0;
-                    if let Some(from) = self.continue_from(stalled) {
+                    if self.sleep_at_end() {
+                        return;
+                    }
+                    let undone = std::mem::take(&mut self.sleep_undone);
+                    let from = self
+                        .continue_from(stalled)
+                        .or_else(|| undone.then(|| self.queue.current_id()));
+                    if let Some(from) = from {
                         self.queue.set_current(from);
                         if let Some(nx) = self.queue.advance(self.modes, false) {
                             if nx != from {

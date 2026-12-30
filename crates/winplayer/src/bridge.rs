@@ -1322,6 +1322,8 @@ impl ViewModel for Bridge {
             less_motion: a.less_motion(),
             bars: a.bars(),
             same_loudness: a.same_loudness(),
+            sleep: a.sleep(),
+            album_sort: a.album_sort(),
             resume: a.resume_on_start(),
             language: match a.language() {
                 app::Language::Auto => Language::Auto,
@@ -1584,6 +1586,10 @@ impl ViewModel for Bridge {
                 }
             }
             Command::SetSameLoudness(on) => self.call(|a| a.set_same_loudness(on)),
+            Command::SetAlbumSort(s) => self.call(|a| a.set_album_sort(s)),
+            Command::SleepIn(minutes) => self.call(|a| a.sleep_in(minutes)),
+            Command::SleepAtSongEnd => self.call(App::sleep_at_song_end),
+            Command::SleepOff => self.call(App::sleep_off),
             Command::SetResume(on) => self.call(|a| a.set_resume_on_start(on)),
             Command::SetNotify(on) => self.call(|a| a.set_notify_on_track_change(on)),
             Command::SetUpdateCheck(on) => self.call(|a| a.set_update_check(on)),

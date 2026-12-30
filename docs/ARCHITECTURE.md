@@ -146,6 +146,14 @@ stereo after the downmix, so its values are those of ffmpeg's
   Shuffle does not change the song that plays. While some of the album is not
   measured yet, the songs that are speak for it.
 
+### Sleep timer
+
+`app::sleep`, for once and not kept in the settings. Minutes: the one-shot
+`Timer::Sleep` pauses. End of the song: `App::update_upcoming` tells the engine
+of no next song, so it plays out and stops, and the next song is made the
+current one without playing it. If the engine had the next song already, that
+one is paused when it starts.
+
 ### Mini mode's song list
 
 `ui::songs::SongList` is the content of a popup (`PopupReq::Songs`); placing,

@@ -9,7 +9,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::model::*;
 use super::text::{title_starts, tr};
@@ -455,6 +455,8 @@ impl FakeModel {
                 less_motion: false,
                 bars: true,
                 same_loudness: true,
+                sleep: None,
+                album_sort: AlbumSort::Artist,
                 resume: true,
                 language: Language::Auto,
                 theme: wp_ui::theme::Mode::FollowWindows,
@@ -1345,6 +1347,13 @@ impl ViewModel for FakeModel {
                 self.invalidate_list();
             }
             Command::SetSameLoudness(on) => self.settings.same_loudness = on,
+            Command::SetAlbumSort(s) => self.settings.album_sort = s,
+            Command::SleepIn(min) => {
+                let end = Instant::now() + Duration::from_secs(u64::from(min) * 60);
+                self.settings.sleep = Some(Sleep::At(min, end));
+            }
+            Command::SleepAtSongEnd => self.settings.sleep = Some(Sleep::SongEnd),
+            Command::SleepOff => self.settings.sleep = None,
             Command::SetResume(on) => self.settings.resume = on,
             Command::SetNotify(on) => self.settings.notify = on,
             Command::SetUpdateCheck(on) => {

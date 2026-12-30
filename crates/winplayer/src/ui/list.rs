@@ -214,6 +214,12 @@ impl List {
                 played_at,
                 ..
             } => Some((title.clone(), artist.clone(), played_at.clone())),
+            Row::Album {
+                title,
+                artist,
+                year,
+                ..
+            } => Some((title.clone(), artist.clone(), year.to_string())),
             _ => None,
         };
         (0..self.sel.len())
@@ -1188,5 +1194,18 @@ mod tests {
         l.focus_row = Some(2);
         set(&mut l, [line("A", "now", 3), line("B", "12:01", 2), c()]);
         assert!(l.focus_or_selection().rows.is_empty());
+        // Albums in another order.
+        let album = |title: &str, year| Row::Album {
+            title: title.into(),
+            artist: "Artist".into(),
+            year,
+            songs: 9,
+            cover: CoverId::NONE,
+        };
+        let (a, b) = (|| album("A", 2001), || album("B", 2009));
+        set(&mut l, [a(), b(), album("C", 2005)]);
+        l.select(&[2]);
+        assert_eq!(set(&mut l, [a(), b(), album("D", 2005)]), [2]);
+        assert!(set(&mut l, [b(), a(), album("D", 2005)]).is_empty());
     }
 }

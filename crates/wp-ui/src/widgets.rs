@@ -2132,6 +2132,8 @@ impl Widget for SearchBox {
 pub struct Combo {
     /// Shared widget state.
     pub base: WidgetBase,
+    /// The icon before it.
+    pub icon: Icon,
     /// Shown name.
     pub text: String,
     /// The shown playlist is the one playing (accent note mark).
@@ -2147,6 +2149,7 @@ impl Combo {
         base.tooltip = "Choose a playlist (or New playlist…)".into();
         Combo {
             base,
+            icon: Icon::Playlist,
             text: text.into(),
             playing: false,
             open: false,
@@ -2167,7 +2170,7 @@ impl Widget for Combo {
         let mut x = r.l + 1.0 + 5.0;
         icons::draw(
             p,
-            Icon::Playlist,
+            self.icon,
             Rect::xywh(x, (r.cy() - 7.0).round(), 14.0, 14.0),
             Rgba::WHITE,
         );
