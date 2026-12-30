@@ -2332,7 +2332,8 @@ impl App {
                     if let Some(from) = from {
                         self.queue.set_current(from);
                         if let Some(nx) = self.queue.advance(self.modes, false) {
-                            if nx != from {
+                            // (The same song again: only if it was played.)
+                            if nx != from || undone {
                                 self.play_id(nx, 0.0);
                                 return;
                             }

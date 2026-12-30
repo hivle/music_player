@@ -112,6 +112,19 @@ fn taken_back_at_the_last_moment_the_music_goes_on() {
     h.pump_until("the next song", |a, _| {
         a.state() == PlayState::Playing && a.now_playing().unwrap().path.ends_with("b.wav")
     });
+    // The same with Repeat one.
+    h.app.set_repeat(Repeat::One);
+    h.app.sleep_at_song_end();
+    let left = 3.0 - h.app.position();
+    h.render(left - 0.3);
+    assert_eq!(song(&h), "b Playing");
+    h.app.sleep_off();
+    h.render(0.6);
+    h.pump_until("the same song", |a, _| {
+        a.state() == PlayState::Playing && a.position() < 1.0
+    });
+    assert_eq!(song(&h), "b Playing");
+    h.app.set_repeat(Repeat::Off);
     // Long before the end it makes no difference.
     let last = h.app.queue()[2].id;
     h.app.play_id(last, 0.0);
