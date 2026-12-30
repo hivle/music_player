@@ -2669,10 +2669,18 @@ impl Worker {
     /// reported, yet the seek continues in the track before it; and an
     /// activation can be lost to a full queue in pathological playlists of
     /// tiny files.)
+    ///
+    /// A track that became audible as another was asked for with `play()` is
+    /// not reported: the app has left it, and the report could come after
+    /// the `TrackFailed` of the new one.
     fn drain_activations(&mut self) {
+        let asked = self.last_play.as_ref().map_or(0, |p| p.gen);
         while let Ok(a) = self.acts.pop() {
             if a.kind == SegKind::Eos {
                 self.finish_gen = Some(a.gen);
+                continue;
+            }
+            if a.gen < asked {
                 continue;
             }
             let id = {

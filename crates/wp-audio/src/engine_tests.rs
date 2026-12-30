@@ -1049,6 +1049,39 @@ fn corrupt_and_missing_files_are_skipped() {
     }
 }
 
+/// A song starts just as another one, which fails, is chosen: its start
+/// must not be told after the failure, as if it came after it.
+#[test]
+fn a_song_left_as_it_starts_does_not_start_after_the_one_that_fails() {
+    let dir = TempDir::new("late_start");
+    let good = index_file(&dir, "good.wav", 48000, 0, RATE);
+    let gone = dir.path("gone.wav");
+    let h = Harness::new();
+    for i in 0..400u64 {
+        lock(&h.st).events.clear();
+        h.eng.play(trk(1, &good), 0.0);
+        // Its first samples, and at once the other one.
+        h.eng.render_offline(&mut [0f32; 8]);
+        h.eng.play(trk(2, &gone), 0.0);
+        let end = Instant::now() + Duration::from_secs(10);
+        while h.finished() == 0 {
+            assert!(Instant::now() < end, "round {i}: {:?}", h.events());
+            h.eng.render_offline(&mut [0f32; 256]);
+        }
+        let ev = h.events();
+        let failed = ev
+            .iter()
+            .position(|e| matches!(e, EngineEvent::TrackFailed { .. }))
+            .expect("the file is not there");
+        assert!(
+            !ev[failed..]
+                .iter()
+                .any(|e| matches!(e, EngineEvent::TrackStarted { .. })),
+            "round {i}: {ev:?}"
+        );
+    }
+}
+
 #[test]
 fn stops_after_25_consecutive_failures() {
     let dir = TempDir::new("25_failures");

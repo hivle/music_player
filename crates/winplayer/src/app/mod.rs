@@ -2262,6 +2262,9 @@ impl App {
                 self.engine_awaited = 0;
                 self.engine_last = id;
                 self.sleep_undone = false;
+                if self.engine_failed == id {
+                    self.engine_failed = 0; // it plays this time
+                }
                 if !asked_for {
                     self.sleep_at_next_song();
                 }
@@ -2382,7 +2385,12 @@ impl App {
         }
         self.queue
             .current()
-            .filter(|t| t.state == TrackState::Unplayable && t.id == self.engine_last)
+            // (The tags of a song that failed may be read after that: then it
+            // is not marked `Unplayable` any more.)
+            .filter(|t| {
+                t.id == self.engine_last
+                    && (t.state == TrackState::Unplayable || t.id == self.engine_failed)
+            })
             .map(|t| t.id)
     }
 
