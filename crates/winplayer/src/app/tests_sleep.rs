@@ -166,6 +166,9 @@ fn repeat_one_ends_too_and_a_song_that_fails_does_not_count() {
     let gone = h.app.queue()[1].id;
     h.app.play_id(gone, 0.0);
     h.pump_until("the song after it", |a, _| {
+        // (c was playing: the output has to run to see that nothing follows.)
+        let mut buf = [0f32; 80];
+        a.engine.as_ref().unwrap().render_offline(&mut buf);
         a.now_playing().is_some_and(|t| t.path.ends_with("c.wav"))
             && a.state() == PlayState::Playing
     });
