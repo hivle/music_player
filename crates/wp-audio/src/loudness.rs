@@ -65,6 +65,44 @@ impl Loudness {
         db.clamp(*GAIN_DB.start(), *GAIN_DB.end())
     }
 
+    /// Several songs as one: their loudness (with their lengths in seconds;
+    /// 0 = unknown, counted as an average one) and their highest peak. A song
+    /// more than 10 LU below the others does not count, as in a measurement
+    /// of all of it. The gain of the result fits every one of them.
+    pub fn together(songs: &[(Loudness, f64)]) -> Loudness {
+        let known = |s: &f64| s.is_finite() && *s > 0.0;
+        let lengths: Vec<f64> = songs.iter().map(|s| s.1).filter(known).collect();
+        let usual = if lengths.is_empty() {
+            1.0
+        } else {
+            lengths.iter().sum::<f64>() / lengths.len() as f64
+        };
+        let powers: Vec<(f64, f64)> = songs
+            .iter()
+            .filter_map(|(l, secs)| {
+                let lufs = f64::from(l.lufs.filter(|l| l.is_finite())?);
+                let secs = if known(secs) { *secs } else { usual };
+                Some((10f64.powf(lufs / 10.0), secs))
+            })
+            .collect();
+        let mean = |above: f64| {
+            let (sum, secs) = powers
+                .iter()
+                .filter(|(p, _)| *p >= above)
+                .fold((0.0, 0.0), |(sum, all), (p, secs)| {
+                    (sum + p * secs, all + secs)
+                });
+            sum / secs
+        };
+        Loudness {
+            lufs: (!powers.is_empty()).then(|| {
+                let gate = mean(0.0) * 10f64.powf(RELATIVE_GATE_LU / 10.0);
+                (10.0 * mean(gate).log10()) as f32
+            }),
+            peak: songs.iter().fold(0.0, |p, (l, _)| p.max(l.peak)),
+        }
+    }
+
     /// [`gain_db`](Self::gain_db) as a factor.
     pub fn gain(&self) -> f32 {
         db_to_gain(self.gain_db())

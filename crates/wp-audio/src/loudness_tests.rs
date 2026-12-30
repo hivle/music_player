@@ -249,3 +249,56 @@ const FFMPEG: [(&str, f32); 11] = [
     ("tone_48k_mono.mp3", -9.9),
     ("tone_48k_mono.ogg", -9.3),
 ];
+
+#[test]
+fn songs_together_are_as_loud_as_one_recording_of_them() {
+    let l = |lufs: f32, peak| Loudness {
+        lufs: Some(lufs),
+        peak,
+    };
+    let near = |got: Loudness, lufs: f32, peak: f32| {
+        assert!((got.lufs.unwrap() - lufs).abs() < 0.01, "{got:?} {lufs}");
+        assert_eq!(got.peak, peak);
+    };
+    near(Loudness::together(&[(l(-9.0, 0.5), 200.0)]), -9.0, 0.5);
+    let both = [(l(-10.0, 0.5), 100.0), (l(-16.0, 1.0), 100.0)];
+    near(Loudness::together(&both), -12.04, 1.0);
+    // By length; one without a length counts as an average one.
+    let long = [(l(-10.0, 0.5), 300.0), (l(-16.0, 1.0), 100.0)];
+    near(Loudness::together(&long), -10.90, 1.0);
+    let unknown = [(l(-10.0, 0.5), 100.0), (l(-16.0, 1.0), 0.0)];
+    near(Loudness::together(&unknown), -12.04, 1.0);
+    let odd = [(l(-10.0, 0.5), f64::NAN), (l(-16.0, 1.0), -1.0)];
+    near(Loudness::together(&odd), -12.04, 1.0);
+    // Silence and what is hardly there do not count, but their peaks do.
+    let quiet = [
+        (l(-10.0, 0.5), 100.0),
+        (l(-40.0, 0.7), 900.0),
+        (Loudness::default(), 900.0),
+    ];
+    near(Loudness::together(&quiet), -10.0, 0.7);
+    let silent = Loudness::together(&[(Loudness::default(), 1.0); 2]);
+    assert_eq!((silent.lufs, silent.gain()), (None, 1.0));
+    assert_eq!(Loudness::together(&[]), Loudness::default());
+
+    // Against the meter itself, over both signals in one go.
+    let rate = 48_000;
+    let tone = |amp: f32, secs: usize| -> Vec<f32> {
+        (0..rate as usize * secs)
+            .flat_map(|i| {
+                let v = amp * (i as f32 * 997.0 * std::f32::consts::TAU / rate as f32).sin();
+                [v, v]
+            })
+            .collect()
+    };
+    let of = |parts: &[&[f32]]| {
+        let mut m = Meter::new(rate);
+        parts.iter().for_each(|p| m.add(p));
+        m.finish()
+    };
+    let (a, b) = (tone(0.5, 20), tone(0.25, 10));
+    let whole = of(&[&a, &b]);
+    let parts = Loudness::together(&[(of(&[&a]), 20.0), (of(&[&b]), 10.0)]);
+    assert!((whole.lufs.unwrap() - parts.lufs.unwrap()).abs() < 0.1);
+    assert_eq!(whole.peak, parts.peak);
+}

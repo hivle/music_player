@@ -133,9 +133,12 @@ pub fn load(data_dir: &str, settings: &Settings, playlist_count: usize) -> Optio
         0.0
     };
     let source = match settings.get_int("session.source.kind", KIND_NONE) {
-        KIND_ALBUM => SavedSource::Source(QueueSource::Album(
-            settings.get_or("session.source.album", "").to_owned(),
-        )),
+        KIND_ALBUM => {
+            let key = settings.get_or("session.source.album", "");
+            SavedSource::Source(QueueSource::Album(
+                wp_core::library::Library::stored_album_key(key),
+            ))
+        }
         KIND_SONGS => SavedSource::Source(QueueSource::Songs),
         KIND_PLAYLIST => match settings.get_int("session.source.playlist", -1) {
             HISTORY_INDEX => SavedSource::Source(QueueSource::List(ListRef::History)),

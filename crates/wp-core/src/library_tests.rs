@@ -509,6 +509,104 @@ fn album_key_edge_cases() {
 }
 
 #[test]
+fn guests_do_not_split_an_album() {
+    let own = key("/m/x.mp3", "Loud", "", "Rihanna");
+    for aa in [
+        "Rihanna feat. Drake",
+        "RIHANNA Feat Drake",
+        "Rihanna ft. Drake & Jay-Z",
+        "Rihanna Ft Drake",
+        "Rihanna featuring Drake",
+        "Rihanna (feat. Drake)",
+        "Rihanna [Ft. Drake]",
+        "Rihanna, feat. Drake",
+        " Rihanna\u{3000}（ｆｅａｔ．Drake）",
+    ] {
+        assert_eq!(key("/m/y.mp3", "Loud", "", aa), own, "{aa}");
+    }
+    for aa in [
+        "Rihanna & Drake",
+        "Rihanna with Drake",
+        "Rihanna Feather",
+        "Rihanna Ftx",
+        "Rihannafeat. Drake",
+        "Rihanna feat",
+    ] {
+        assert_ne!(key("/m/y.mp3", "Loud", "", aa), own, "{aa}");
+    }
+    // Another album, or nothing but a guest.
+    assert_ne!(key("/m/y.mp3", "Anti", "", "Rihanna feat. Drake"), own);
+    assert_eq!(without_guests("feat. Drake"), "feat. Drake");
+    assert_eq!(without_guests("(feat. Drake)"), "(feat. Drake)");
+    assert_eq!(without_guests(" 周杰伦 (feat. 林) "), "周杰伦");
+    assert_eq!(without_guests("Lil' F feat. é"), "Lil' F");
+    assert_eq!(without_guests(""), "");
+    // In what fullwidth forms the tag has it.
+    assert_eq!(without_guests("林俊杰（feat. 蔡依林）"), "林俊杰");
+    assert_eq!(without_guests("林俊杰\u{3000}ｆｔ．蔡依林"), "林俊杰");
+    assert_eq!(main_name(&["林俊杰（feat. 蔡依林）", "林俊杰"]), "林俊杰");
+    // A band's own name.
+    assert_eq!(without_guests("Little Feat"), "Little Feat");
+    assert_eq!(without_guests("Little Feat feat. Bob"), "Little Feat");
+    assert_eq!(without_guests("Little Feat (ft. Bob)"), "Little Feat");
+    // Keys from before.
+    let stored = Library::stored_album_key;
+    assert_eq!(stored("rihanna feat. drake\x1floud"), own);
+    for same in [
+        own.as_str(),
+        "dir:/m/a feat. b\x1fx",
+        "folder:/m/a feat. b",
+        "",
+    ] {
+        assert_eq!(stored(same), same);
+    }
+
+    assert_eq!(main_name(&["A feat. B", "A ", "A ft. C"]), "A");
+    assert_eq!(main_name(&["A feat. B", "A feat. B "]), "A feat. B");
+    assert_eq!(main_name(&["A feat. B", "A feat. C"]), "A");
+    assert_eq!(main_name(&[]), "");
+}
+
+#[test]
+fn an_album_with_guests_is_one_album_of_the_artist() {
+    let d = TempDir::new("guests");
+    let song = |file: &str, artist, aa, track| {
+        let tag = Tag {
+            track,
+            album_artist: aa,
+            ..t(file, artist, "Alb")
+        };
+        mp3(&d, &format!("m/{file}.mp3"), 0, tag);
+    };
+    song("D1/1", "Ann feat. Bo", "Ann feat. Bo", 1);
+    song("D2/2", "Ann", "Ann", 2);
+    song("D3/3", "Ann ft. Cy", "Ann ft. Cy", 3);
+    // By the artists of the songs: more than half are Dee's.
+    song("E/1", "Dee feat. Bo", "", 1);
+    song("E/2", "Dee (ft. Cy)", "", 2);
+    song("E/3", "Eve", "", 3);
+    let mut lib = Library::new();
+    lib.set_folders(vec![d.path("m")]);
+    scan_and_apply(&mut lib, None);
+    check_consistent(&lib);
+    let albums = lib.albums().iter();
+    let got: Vec<_> = albums
+        .map(|a| (a.artist.as_str(), a.tracks.len()))
+        .collect();
+    assert_eq!(got, [("Ann", 3), ("Dee", 3)]);
+    // The songs keep their artists.
+    assert_eq!(lib.tracks()[0].artist, "Ann feat. Bo");
+    // An album is found by its guests too.
+    assert_eq!(lib.search_albums("alb cy"), [0]);
+    let off = tr("/x/1.mp3", "Alb", "Bo", "Ann feat. Bo");
+    assert_eq!(Library::album_artist(&off), "Ann");
+    assert_eq!(
+        Library::album_artist(&tr("/x/1.mp3", "Alb", "Bo", " ")),
+        "Bo"
+    );
+}
+
+#[test]
 fn disc_folder_names() {
     for n in [
         "CD1",

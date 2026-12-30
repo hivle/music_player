@@ -136,7 +136,15 @@ stereo after the downmix, so its values are those of ffmpeg's
   deleted files go after a scan, unless the music folder is not there or empty
   (a disconnected drive).
 
-Songs are levelled one by one, also those of an album played in order.
+* **Albums**: songs of one album (`Library::album_key`) that follow each other
+  in the queue in the album's order (disc and track rising) share one gain, so
+  that music running on over a boundary has no step and quiet songs stay quiet
+  beside the loud ones. `loudness::albums` finds these runs around the songs up
+  next; `Loudness::together` makes one value of them (mean power by length, the
+  highest peak). There is no option for it. In Shuffle, and between picks that
+  do not follow the album's order, every song has its own gain. Switching to
+  Shuffle does not change the song that plays. While some of the album is not
+  measured yet, the songs that are speak for it.
 
 ### Mini mode's song list
 

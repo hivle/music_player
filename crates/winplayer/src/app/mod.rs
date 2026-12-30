@@ -1572,7 +1572,23 @@ impl App {
         let mut songs = vec![loudness::Song::of(current)];
         let ahead = self.queue.up_next(self.modes, loudness::AHEAD);
         songs.extend(ahead.rows.iter().map(|&row| loudness::Song::of(&list[row])));
-        self.loudness.playing(songs);
+        // Songs of an album played in its order are equally loud together.
+        // Shuffled, each is a song like any other.
+        let albums = if self.modes.shuffle {
+            Vec::new()
+        } else {
+            let order = self.queue.play_order(self.modes);
+            let row = list.index_of(self.queue.current_id());
+            let next = row.into_iter().chain(ahead.rows.iter().copied());
+            let mut place = vec![usize::MAX; list.len()];
+            for (at, &row) in order.iter().enumerate() {
+                place[row as usize] = at;
+            }
+            let places = next.map(|row| place[row]);
+            loudness::albums(order.len(), |at| &list[order[at] as usize], places)
+        };
+        self.loudness
+            .playing(songs, self.queue.current_id(), albums);
     }
 
     /// The library as the scan has left it, to measure what is new in it.
@@ -1802,6 +1818,8 @@ impl App {
             self.update_upcoming();
             self.emit(AppEvent::TrackChanged);
             self.refresh_shell();
+        } else if queue_changed {
+            self.measure_queue(); // (their albums)
         }
     }
 

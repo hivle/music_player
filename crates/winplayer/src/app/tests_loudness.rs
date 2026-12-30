@@ -215,6 +215,144 @@ fn songs_play_at_the_same_level_and_off_leaves_them_alone() {
     near(heard(&h, 0.5), amp(10.0));
 }
 
+fn of_album(path: &str, album: &str, track_no: i32) -> TrackInfo {
+    TrackInfo {
+        album: album.to_owned(),
+        album_artist: "Band".to_owned(),
+        track_no,
+        ..track(path)
+    }
+}
+
+/// The places of the albums found in `list`, as "from-to".
+fn runs(list: &[TrackInfo], places: &[usize]) -> Vec<String> {
+    let at = |s: &Song| list.iter().position(|t| Song::of(t) == *s).unwrap();
+    albums(list.len(), |i| &list[i], places.iter().copied())
+        .iter()
+        .map(|a| format!("{}-{}", at(&a[0].0), at(&a[a.len() - 1].0)))
+        .collect()
+}
+
+#[test]
+fn an_album_is_a_run_of_its_songs_in_order() {
+    let song = |i: usize, album: &str, no| of_album(&format!("/m/{i}.flac"), album, no);
+    let list = [
+        song(0, "A", 1),
+        song(1, "A", 2),
+        song(2, "a", 4), // (3 is not there)
+        song(3, "B", 5),
+        song(4, "B", 5), // the same number: not in order
+        song(5, "B", 2),
+        song(6, "", 3),
+        song(7, "", 4),
+    ];
+    assert_eq!(runs(&list, &[1]), ["0-2"]);
+    assert_eq!(runs(&list, &[2, 3, 4, 5, 6, 7]), ["0-2"]);
+    assert!(runs(&list, &[3, 4, 5, 6, 7, 99]).is_empty());
+    // Discs.
+    let mut discs = [song(0, "A", 1), song(1, "A", 9), song(2, "A", 1)];
+    assert_eq!(runs(&discs, &[0, 2]), ["0-1"]);
+    discs[2].disc_no = 2;
+    assert_eq!(runs(&discs, &[2]), ["0-2"]);
+    // Other artists, the same title.
+    let mut two = [song(0, "Hits", 1), song(1, "Hits", 2)];
+    two[1].album_artist = "Other".into();
+    assert!(runs(&two, &[0, 1]).is_empty());
+    // Without numbers: by name, and of one artist.
+    let mut names = [song(1, "A", 0), song(2, "A", 0), song(10, "A", 0)];
+    assert_eq!(runs(&names, &[0]), ["0-2"]);
+    names[1].artist = "Other".into();
+    assert!(runs(&names, &[0, 1, 2]).is_empty());
+    names.swap(0, 2);
+    names[1].artist.clear();
+    assert!(runs(&names, &[0, 1, 2]).is_empty());
+    // Very many are no album.
+    let many = |n: usize| -> Vec<TrackInfo> { (1..=n).map(|i| song(i, "A", i as i32)).collect() };
+    assert_eq!(runs(&many(MAX_ALBUM), &[7]), ["0-199"]);
+    assert!(runs(&many(MAX_ALBUM + 1), &[7, 200]).is_empty());
+}
+
+#[test]
+fn an_album_in_order_is_played_at_one_gain() {
+    let tmp = TempDir::new("loud_album");
+    let files = ["1", "2", "3", "x"].map(|n| tmp.path(&format!("{n}.wav")));
+    for (f, by) in files.iter().zip([1.0, 10.0, 3.0, 5.0]) {
+        write_wav(f, 20.0, 8000);
+        scale(f, by);
+    }
+    let amp = |by: f32, g: f32| 3000.0 * by * g / 32768.0;
+    let near = |a: f32, b: f32| assert!((a / b - 1.0).abs() < 0.02, "{a} {b}");
+    let mut h = Harness::new(&tmp.path("data"), None);
+    h.app.start(&[]);
+    h.app.set_volume(1.0);
+    let mut list: Vec<TrackInfo> = (0..3)
+        .map(|i| of_album(&files[i], "A", i as i32 + 1))
+        .collect();
+    list.push(track(&files[3]));
+    // The last of the album: the others are measured for it, before.
+    h.app.play_tracks(&list, 2, Default::default());
+    wait_idle(&mut h);
+    assert_eq!(names(&h.app.loudness.log()), "3x12");
+    let gains = |h: &Harness| {
+        let mut gain = h.app.loudness.gain();
+        [0, 1, 2, 3].map(|i| gain(&EngineTrack::new(1, files[i].clone())))
+    };
+    let own = |h: &Harness, i: usize| {
+        let st = lock(&h.app.loudness.shared.state);
+        st.known[&Song::new(&files[i], 0.0, 0.0)].loudness.gain()
+    };
+    let g = gains(&h);
+    assert!(g[0] == g[1] && g[1] == g[2] && g[2] < own(&h, 2) && g[2] > own(&h, 1));
+    assert_eq!(g[3], own(&h, 3));
+    h.render(3.5);
+    near(heard(&h, 0.5), amp(3.0, g[2]));
+    h.app.play_tracks(&list, 0, Default::default());
+    h.render(0.1);
+    near(heard(&h, 0.5), amp(1.0, g[2]));
+    // Shuffle: the song playing stays, the others are on their own.
+    h.app.command(Command::ToggleShuffle);
+    let s = gains(&h);
+    assert_eq!((s[0], s[1], s[2]), (g[0], own(&h, 1), own(&h, 2)));
+    h.app.command(Command::ToggleShuffle);
+    assert_eq!(gains(&h), g);
+    // Another song goes in between: nothing of the album changes.
+    let x = [track(&files[3])];
+    h.app.play_tracks(&list[..3], 1, Default::default());
+    assert_eq!(gains(&h)[..3], g[..3]);
+    h.app.play_next(&x);
+    assert_eq!(h.app.queue.list()[2].path, files[3]);
+    assert_eq!(gains(&h)[..2], g[..2]);
+    // Out of order, or alone: on its own, also the one that was playing.
+    let mixed = [2, 0, 3, 1].map(|i| list[i].clone());
+    h.app.play_tracks(&mixed, 1, Default::default());
+    assert_eq!(gains(&h), [0, 1, 2, 3].map(|i| own(&h, i)));
+    // Nothing was measured twice, and off is off.
+    wait_idle(&mut h);
+    assert_eq!(h.app.loudness.log().len(), 4);
+    h.app.play_tracks(&list, 0, Default::default());
+    h.app.set_same_loudness(false);
+    assert_eq!(gains(&h), [1.0; 4]);
+    h.app.set_same_loudness(true);
+    assert_eq!(gains(&h), g);
+}
+
+/// A song of the album that cannot be measured holds nothing up, and is
+/// itself no louder than any unknown one.
+#[test]
+fn an_album_with_a_song_that_is_gone() {
+    let tmp = TempDir::new("loud_album_gone");
+    let (a, gone) = (tmp.path("a.wav"), tmp.path("b.wav"));
+    write_wav(&a, 2.0, 8000);
+    let mut h = Harness::new(&tmp.path("data"), None);
+    let list = [of_album(&a, "A", 1), of_album(&gone, "A", 2)];
+    h.app.play_tracks(&list, 0, Default::default());
+    let mut gain = h.app.loudness.gain();
+    let mut of = |f: &str| gain(&EngineTrack::new(1, f));
+    wait_idle(&mut h);
+    assert!(of(&a) > 1.0);
+    assert_eq!(of(&gone), db_to_gain(UNKNOWN_DB));
+}
+
 /// Played before it is known, a song starts quieter, whatever it is.
 #[test]
 fn an_unknown_song_starts_with_a_cut_and_glides() {
@@ -225,7 +363,7 @@ fn an_unknown_song_starts_with_a_cut_and_glides() {
     let mut gain = keeper.gain();
     let t = EngineTrack::new(1, file.clone());
     assert_eq!(gain(&t), db_to_gain(UNKNOWN_DB));
-    keeper.playing(vec![Song::new(&file, 0.0, 0.0)]);
+    keeper.playing(vec![Song::new(&file, 0.0, 0.0)], 1, Vec::new());
     let end = Instant::now() + Duration::from_secs(10);
     while gain(&t) == db_to_gain(UNKNOWN_DB) && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(5));

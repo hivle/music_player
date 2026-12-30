@@ -43,7 +43,9 @@
 //!   case-insensitive with either separator on Windows, written lower-case
 //!   with `\` there as the C++ app did; exact elsewhere). The album title is
 //!   that folder's name.
-//! * Album artist set: folded album artist + `'\x1f'` + folded album. Track
+//! * Album artist set: folded album artist + `'\x1f'` + folded album. Guests
+//!   in it ("A feat. B", "A (ft. B)", "A featuring B") are left out, so that
+//!   the songs of A's album with guests stay in it. Track
 //!   artists ("feat." tracks, compilations with an album artist) and folders
 //!   do not matter.
 //! * Album artist empty: `"dir:"` + album folder + `'\x1f'` + folded album.
@@ -55,7 +57,8 @@
 //! fullwidth forms and katakana / hiragana do not split an album.
 //!
 //! The album's artist is its album artist tag; else the track artist of more
-//! than half of the tracks that have one; else [`VARIOUS_ARTISTS`] (or `""`
+//! than half of the tracks that have one (both without guests, unless all have
+//! the same); else [`VARIOUS_ARTISTS`] (or `""`
 //! when no track has an artist).
 //!
 //! # Snapshot order
@@ -437,6 +440,62 @@ fn album_folder(path: &str) -> &str {
 
 fn fold(s: &str) -> String {
     text::fold_case(text::trim(s))
+}
+
+/// The words between an artist and the guests.
+const GUEST_WORDS: [&str; 3] = ["featuring", "feat", "ft"];
+
+/// `name` without its guests: what comes before "feat.", "ft." or
+/// "featuring" (a word of its own, also after a bracket; fullwidth ones too).
+/// All of it if there are none, or nothing before them.
+fn without_guests(name: &str) -> &str {
+    let name = text::trim(name);
+    // Every character as a plain small one.
+    let plain = |c: char| match c {
+        '\u{FF01}'..='\u{FF5E}' => (c as u32 - 0xFEE0) as u8 as char,
+        '\u{3000}' => ' ',
+        c => c,
+    };
+    let chars: Vec<(usize, char)> = name
+        .char_indices()
+        .map(|(at, c)| (at, plain(c).to_ascii_lowercase()))
+        .collect();
+    // What follows a guest word at `i`.
+    let after = |i: usize| {
+        GUEST_WORDS.iter().find_map(|word| {
+            let end = i + word.len();
+            let here = chars.get(i..end)?.iter().map(|c| c.1).eq(word.chars());
+            (here && matches!(chars.get(end)?.1, '.' | ' ')).then_some(end)
+        })
+    };
+    for i in 1..chars.len() {
+        if !matches!(chars[i - 1].1, ' ' | '(' | '[') {
+            continue;
+        }
+        let Some(end) = after(i) else { continue };
+        // "Little Feat feat. ...": the first one is of the name.
+        let next = (end..chars.len()).find(|&k| !matches!(chars[k].1, '.' | ' ' | '(' | '['));
+        if next.is_some_and(|k| after(k).is_some()) {
+            continue;
+        }
+        let main =
+            name[..chars[i].0].trim_end_matches(|c| matches!(plain(c), '(' | '[' | ' ' | ','));
+        return if has_text(main) { main } else { name };
+    }
+    name
+}
+
+/// The one name for spellings that differ in their guests only: one that has
+/// none, else the one they all are, else what they share.
+fn main_name<'a>(names: &[&'a str]) -> &'a str {
+    let first = names.first().map_or("", |n| text::trim(n));
+    if let Some(n) = names.iter().find(|n| without_guests(n) == text::trim(n)) {
+        return text::trim(n);
+    }
+    if names.iter().all(|n| text::trim(n) == first) {
+        return first;
+    }
+    without_guests(first)
 }
 
 fn has_text(s: &str) -> bool {
@@ -1196,7 +1255,7 @@ impl Library {
     }
 
     /// Album indices matching `query` (as [`search_tracks`](Self::search_tracks))
-    /// in the album title, album artist or any of its track titles.
+    /// in the album title, any album artist (with guests) or track title.
     pub fn search_albums(&self, query: &str) -> Vec<usize> {
         let terms = query_terms(query);
         if terms.is_empty() {
@@ -1214,8 +1273,14 @@ impl Library {
                 s.push('\x1f');
                 s.push_str(&a.artist);
                 for &ti in &a.tracks {
+                    let t = &self.tracks[ti];
+                    // (With the guests that the album's artist lacks.)
+                    if has_text(&t.album_artist) && text::trim(&t.album_artist) != a.artist {
+                        s.push('\x1f');
+                        s.push_str(&t.album_artist);
+                    }
                     s.push('\x1f');
-                    s.push_str(&self.tracks[ti].title);
+                    s.push_str(&t.title);
                 }
                 hay.text.push_str(&text::fold_case(&s));
                 hay.ends.push(hay.text.len());
@@ -1237,7 +1302,8 @@ impl Library {
             push_path_key(&mut key, dir);
             return key;
         }
-        let artist = fold(&t.album_artist);
+        let artist = text::fold_case(&t.album_artist);
+        let artist = without_guests(&artist).to_owned();
         let mut key;
         if artist.is_empty() {
             key = String::with_capacity(5 + dir.len() + album.len());
@@ -1249,6 +1315,27 @@ impl Library {
         key.push('\x1f');
         key.push_str(&album);
         key
+    }
+
+    /// The artist to show for the album of `t` when the library has no such
+    /// album: its album artist without guests, as in the key; else the artist.
+    pub fn album_artist(t: &TrackInfo) -> &str {
+        if has_text(&t.album_artist) {
+            without_guests(&t.album_artist)
+        } else {
+            &t.artist
+        }
+    }
+
+    /// An [`album_key`](Self::album_key) that was stored by a version up to
+    /// 2.1.14, which had guests in it, as it is now.
+    pub fn stored_album_key(key: &str) -> String {
+        match key.split_once('\x1f') {
+            Some((artist, album)) if !artist.starts_with("dir:") => {
+                format!("{}\x1f{album}", without_guests(artist))
+            }
+            _ => key.to_owned(),
+        }
     }
 
     // ---- scanning -----------------------------------------------------------
@@ -1507,23 +1594,25 @@ impl Library {
         if al.title.is_empty() {
             al.title = name_of(album_folder(&first.path)).to_owned();
         }
-        let mut album_artist: Option<&str> = None;
+        let mut album_artists: Vec<&str> = Vec::new();
         for &ti in mem {
             let t = &tracks[ti];
-            if album_artist.is_none() && has_text(&t.album_artist) {
-                album_artist = Some(text::trim(&t.album_artist));
+            let aa = t.album_artist.as_str();
+            if has_text(aa) && !album_artists.contains(&aa) {
+                album_artists.push(aa);
             }
             al.year = al.year.max(t.year);
             al.duration += t.duration;
             al.added = al.added.max(self.meta[ti].mtime);
         }
-        if let Some(aa) = album_artist {
-            aa.clone_into(&mut al.artist);
+        if !album_artists.is_empty() {
+            main_name(&album_artists).clone_into(&mut al.artist);
             return al;
         }
         // Majority track artist, else "Various Artists". Count exact
         // spellings first (usually one or two per album), then merge
-        // spellings that fold to the same text; the first spelling wins.
+        // spellings that fold to the same text without their guests; the first
+        // spelling wins.
         let mut with_artist = 0usize;
         let mut spellings: Vec<(&str, usize)> = Vec::new();
         for &ti in mem {
@@ -1540,12 +1629,16 @@ impl Library {
         if with_artist == 0 {
             return al;
         }
-        let mut folded: Vec<(String, usize, &str)> = Vec::with_capacity(spellings.len());
+        let mut folded: Vec<(String, usize, Vec<&str>)> = Vec::with_capacity(spellings.len());
         for (ar, count) in spellings {
-            let f = fold(ar);
+            let f = text::fold_case(ar);
+            let f = without_guests(&f);
             match folded.iter_mut().find(|x| x.0 == f) {
-                Some(x) => x.1 += count,
-                None => folded.push((f, count, ar)),
+                Some(x) => {
+                    x.1 += count;
+                    x.2.push(ar);
+                }
+                None => folded.push((f.to_owned(), count, vec![ar])),
             }
         }
         let mut best = 0;
@@ -1555,7 +1648,7 @@ impl Library {
             }
         }
         al.artist = if folded[best].1 * 2 > with_artist {
-            text::trim(folded[best].2).to_owned()
+            main_name(&folded[best].2).to_owned()
         } else {
             VARIOUS_ARTISTS.to_owned()
         };

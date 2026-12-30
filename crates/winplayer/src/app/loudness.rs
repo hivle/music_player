@@ -18,6 +18,10 @@
 //!   modern songs turn out to need it, and glides to its gain when the
 //!   measurement arrives. Nothing waits for a measurement: not the start of
 //!   a song, and not the end of the app.
+//! * **An album** played in its own order has one gain for all its songs
+//!   ([`albums`] finds them in the queue): it often runs on from one to the
+//!   next, and its quiet songs are meant to be quiet. Until all of them are
+//!   measured, those that are speak for it.
 //! * **A song is known** by its path, size, modification time and, in a CUE
 //!   sheet, its place in the file. The worker looks at the file of every song
 //!   that comes up to play, and the library scan tells of the others, so a
@@ -33,8 +37,9 @@ use std::time::{Duration, Instant};
 use wp_audio::decoder::DecodeError;
 use wp_audio::engine::{EngineTrack, GainSignal};
 use wp_audio::loudness::{db_to_gain, measure, Loudness, MeasureError};
-use wp_core::paths;
+use wp_core::library::Library;
 use wp_core::track::TrackInfo;
+use wp_core::{paths, text};
 
 /// The file in the data directory with the measurements.
 pub const FILE_NAME: &str = "loudness.txt";
@@ -46,6 +51,8 @@ const READ_LIMIT: u64 = 64 << 20;
 pub const UNKNOWN_DB: f32 = -6.0;
 /// How many songs after the current one are measured ahead.
 pub const AHEAD: usize = 8;
+/// A longer run of songs is no album, but a collection or an audio book.
+const MAX_ALBUM: usize = 200;
 /// Songs at the head of the list measured without rests: the one playing
 /// and the next.
 const URGENT: usize = 2;
@@ -97,6 +104,56 @@ impl Song {
     }
 }
 
+/// The songs of an album that play one after the other, with their lengths in
+/// seconds.
+pub type Album = Arc<[(Song, f64)]>;
+
+/// `b`, playing right after `a`, goes on with the same album: a later track
+/// of it. (Without track numbers: the next one by name, of the same artist.)
+fn goes_on(a: &TrackInfo, b: &TrackInfo) -> bool {
+    if a.album.trim().is_empty() || b.album.trim().is_empty() {
+        return false;
+    }
+    let place = |t: &TrackInfo| (t.disc_no.max(1), t.track_no);
+    let later = if a.track_no > 0 && b.track_no > 0 {
+        place(a) < place(b)
+    } else {
+        a.track_no <= 0
+            && b.track_no <= 0
+            && text::fold_case(&a.artist) == text::fold_case(&b.artist)
+            && text::natural_compare(&a.path, &b.path).is_lt()
+    };
+    later && Library::album_key(a) == Library::album_key(b)
+}
+
+/// The albums that the songs at `places` play in, of a queue of `len` songs
+/// in the order they play. A song alone is in none.
+pub fn albums<'a>(
+    len: usize,
+    song: impl Fn(usize) -> &'a TrackInfo,
+    places: impl Iterator<Item = usize>,
+) -> Vec<Album> {
+    let mut found: Vec<(std::ops::Range<usize>, Option<Album>)> = Vec::new();
+    for at in places.filter(|&at| at < len) {
+        if found.iter().any(|(r, _)| r.contains(&at)) {
+            continue;
+        }
+        let (mut from, mut to) = (at, at + 1);
+        while from > 0 && to - from <= MAX_ALBUM && goes_on(song(from - 1), song(from)) {
+            from -= 1;
+        }
+        while to < len && to - from <= MAX_ALBUM && goes_on(song(to - 1), song(to)) {
+            to += 1;
+        }
+        let album = (2..=MAX_ALBUM).contains(&(to - from)).then(|| {
+            let songs = (from..to).map(|i| (Song::of(song(i)), song(i).duration));
+            songs.collect::<Album>()
+        });
+        found.push((from..to, album));
+    }
+    found.into_iter().filter_map(|(_, album)| album).collect()
+}
+
 /// A measurement and the state of the file it was made of.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Known {
@@ -116,8 +173,12 @@ struct State {
     dirty: bool,
     saved: Option<Instant>,
 
-    /// The current song and those after it.
+    /// The current song and those after it, then the others of their albums.
     playing: Vec<Song>,
+    /// The entry of the queue the first of them is.
+    entry: u64,
+    /// The albums that some of them play in.
+    albums: HashMap<Song, Album>,
     /// Those of them whose file was looked at since they came into the list.
     checked: HashSet<Song>,
     /// The ones still to look at.
@@ -138,6 +199,29 @@ struct State {
     /// Tests: what was measured, in this order.
     #[cfg(test)]
     log: Vec<Song>,
+}
+
+impl State {
+    /// How a song is played, when this is on.
+    fn gain(&self, song: &Song) -> f32 {
+        let own = self.known.get(song).map(|k| k.loudness);
+        let Some(album) = self.albums.get(song) else {
+            return own.map_or(db_to_gain(UNKNOWN_DB), |l| l.gain());
+        };
+        let known: Vec<(Loudness, f64)> = album
+            .iter()
+            .filter_map(|(s, secs)| Some((self.known.get(s)?.loudness, *secs)))
+            .collect();
+        if known.is_empty() {
+            return db_to_gain(UNKNOWN_DB);
+        }
+        let gain = Loudness::together(&known).gain();
+        // Its own peak is not known: no louder than any unknown song.
+        if own.is_none() {
+            return gain.min(db_to_gain(UNKNOWN_DB));
+        }
+        gain
+    }
 }
 
 struct Shared {
@@ -190,10 +274,7 @@ impl LoudnessKeeper {
             if !st.on {
                 return 1.0;
             }
-            match st.known.get(&song) {
-                Some(k) => k.loudness.gain(),
-                None => db_to_gain(UNKNOWN_DB),
-            }
+            st.gain(&song)
         }
     }
 
@@ -212,6 +293,8 @@ impl LoudnessKeeper {
             }
             st.on = on;
             st.playing.clear();
+            st.entry = 0;
+            st.albums.clear();
             st.checked.clear();
             st.urgent.clear();
             st.rest.clear();
@@ -222,21 +305,63 @@ impl LoudnessKeeper {
         self.shared.tell_engine();
     }
 
-    /// The song playing (or about to) and the ones after it, in order.
-    pub fn playing(&self, songs: Vec<Song>) {
+    /// The song playing (or about to) and the ones after it, in order, and
+    /// the [`albums`] they play in. `entry` is the current one's place in the
+    /// queue ([`TrackInfo::id`]).
+    pub fn playing(&self, mut songs: Vec<Song>, entry: u64, albums: Vec<Album>) {
         let mut st = lock(&self.shared.state);
         if !st.on || st.stop {
             return;
         }
         let st = &mut *st;
+        let mut of: HashMap<Song, Album> = HashMap::new();
+        for run in albums {
+            // What is left of an album after a change of the queue (or is
+            // played of it now) stays as loud as it is.
+            let part_of = |old: &&Album| {
+                let old: HashSet<&Song> = old.iter().map(|(s, _)| s).collect();
+                run.iter().all(|(s, _)| old.contains(s))
+            };
+            let album = st.albums.get(&run[0].0).filter(part_of).unwrap_or(&run);
+            for (s, _) in run.iter() {
+                // (Twice in the queue: as it plays first.)
+                of.entry(s.clone()).or_insert_with(|| Arc::clone(album));
+            }
+        }
+        // Shuffled now, or taken out of its album: so does the song playing.
+        if let Some(first) = songs
+            .first()
+            .filter(|s| entry == st.entry && !of.contains_key(s))
+        {
+            if let Some(album) = st.albums.get(first) {
+                of.insert(first.clone(), Arc::clone(album));
+            }
+        }
+        st.entry = entry;
+        let mut listed: HashSet<Song> = songs.iter().cloned().collect();
+        for i in 0..songs.len() {
+            let Some(album) = of.get(&songs[i]) else {
+                continue;
+            };
+            let new = album.iter().map(|(s, _)| s);
+            let new: Vec<Song> = new
+                .filter(|s| listed.insert((*s).clone()))
+                .cloned()
+                .collect();
+            songs.extend(new);
+        }
+        if st.albums != of {
+            st.albums = of;
+            self.shared.tell_engine();
+        }
         if let Some(first) = songs.first().filter(|s| st.playing.first() != Some(s)) {
             // Its file may have changed since it was looked at.
             st.checked.remove(first);
         }
-        st.checked.retain(|s| songs.contains(s));
+        st.checked.retain(|s| listed.contains(s));
         st.urgent.clear();
         for s in &songs {
-            if !st.checked.contains(s) && !st.urgent.contains(s) {
+            if !st.checked.contains(s) && listed.remove(s) {
                 st.urgent.push_back(s.clone());
             }
         }

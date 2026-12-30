@@ -329,15 +329,10 @@ fn group_of(lib: &Library, t: &TrackInfo) -> GroupInfo {
     } else {
         t.album.trim().to_owned()
     };
-    let artist = if t.album_artist.trim().is_empty() {
-        t.artist.clone()
-    } else {
-        t.album_artist.clone()
-    };
     GroupInfo {
         key: Library::album_key(t),
         title,
-        artist,
+        artist: Library::album_artist(t).to_owned(),
         year: t.year,
         cover_path: t.path.clone(),
     }
