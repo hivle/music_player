@@ -888,6 +888,13 @@ impl MainWin {
                         it.tooltip = tip.into();
                     }
                 }
+                let skin = skin_tooltip();
+                let of = |it: &&mut CapItem| it.kind == CapKind::Skin;
+                if let Some(it) = cb.items.iter_mut().find(of) {
+                    if it.tooltip != skin {
+                        it.tooltip = skin;
+                    }
+                }
                 let min = |it: &&mut CapItem| it.kind == CapKind::Minimize;
                 if let Some(it) = cb.items.iter_mut().find(min) {
                     if it.tooltip != min_tip {

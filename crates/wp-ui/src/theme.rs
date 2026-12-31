@@ -301,10 +301,11 @@ impl Mode {
     }
 
     /// The choice after "Follow Windows" was switched, while `v` is shown.
-    pub fn follow_switched(self, v: Variant) -> Mode {
+    /// `kept` are the skins last chosen for light and dark ([`kept`]).
+    pub fn follow_switched(self, v: Variant, kept: (Variant, Variant)) -> Mode {
         match self.pair() {
             Some(_) => Mode::fixed(v),
-            None => Mode::FollowWindows.picked(v),
+            None => Mode::follow(kept.0, kept.1).picked(v),
         }
     }
 
@@ -554,6 +555,8 @@ fn hc_stops(c: Rgba) -> &'static [GradientStop] {
 #[derive(Clone, Copy)]
 struct State {
     mode: Mode,
+    /// The skins last chosen for light and for dark.
+    kept: (Variant, Variant),
     system_dark: bool,
     high_contrast: Option<HighContrast>,
     generation: u32,
@@ -561,7 +564,7 @@ struct State {
 
 thread_local! {
     static STATE: Cell<State> = const {
-        Cell::new(State { mode: Mode::FollowWindows, system_dark: false, high_contrast: None, generation: 0 })
+        Cell::new(State { mode: Mode::FollowWindows, kept: (Variant::Light, Variant::Dark), system_dark: false, high_contrast: None, generation: 0 })
     };
 }
 
@@ -617,7 +620,25 @@ pub fn generation() -> u32 {
 
 /// Sets the user's choice. Returns true if the visible theme changed.
 pub fn set_mode(mode: Mode) -> bool {
-    update(|s| s.mode = mode)
+    update(|s| {
+        s.mode = mode;
+        s.kept = match mode.pair() {
+            Some(pair) => pair,
+            None => {
+                let v = resolve(s).variant;
+                if v.is_dark() {
+                    (s.kept.0, v)
+                } else {
+                    (v, s.kept.1)
+                }
+            }
+        };
+    })
+}
+
+/// The skins last chosen for light and for dark (since the start).
+pub fn kept() -> (Variant, Variant) {
+    STATE.with(|c| c.get().kept)
 }
 
 /// Records the system state (AppsUseLightTheme, High Contrast). Returns true
@@ -629,10 +650,17 @@ pub fn set_system(dark: bool, high_contrast: Option<HighContrast>) -> bool {
     })
 }
 
-/// The skin (T-shirt) button: flips the visible variant and stores that as
-/// an explicit choice, leaving Follow Windows. Returns the new mode.
+/// Ctrl+T: from light to dark or back, to the skin last chosen there, and
+/// stores that as an explicit choice, leaving Follow Windows. Returns the
+/// new mode.
 pub fn flip() -> Mode {
-    let next = Mode::fixed(current().variant.other());
+    let (light, dark) = kept();
+    let to = if current().variant.is_dark() {
+        light
+    } else {
+        dark
+    };
+    let next = Mode::fixed(to);
     set_mode(next);
     next
 }
@@ -699,6 +727,7 @@ mod tests {
         let at = |m: Mode, dark: bool| {
             let s = State {
                 mode: m,
+                kept: (Light, Dark),
                 system_dark: dark,
                 high_contrast: None,
                 generation: 0,
@@ -706,15 +735,98 @@ mod tests {
             resolve(&s).variant
         };
         // Alone: whatever the system does.
-        let forest = Mode::FollowWindows.follow_switched(Light).picked(Forest);
+        let forest = Mode::FollowWindows
+            .follow_switched(Light, (Light, Dark))
+            .picked(Forest);
         assert_eq!((at(forest, false), at(forest, true)), (Forest, Forest));
         assert_eq!(forest.picked(Black), Mode::fixed(Black));
         // Each for its half; the first one is kept.
-        let both = forest.follow_switched(Forest).picked(Black);
+        let both = forest.follow_switched(Forest, (Forest, Dark)).picked(Black);
         assert_eq!((at(both, false), at(both, true)), (Forest, Black));
         assert_eq!(both.picked(Sakura), Mode::Follow(Sakura, Black));
-        assert_eq!(both.follow_switched(Black), Mode::fixed(Black));
+        assert_eq!(
+            both.follow_switched(Black, (Forest, Black)),
+            Mode::fixed(Black)
+        );
         assert_eq!(both.picked(Light).picked(Dark), Mode::FollowWindows);
+        // Off and on again: the pair is as it was.
+        set_mode(both);
+        set_mode(both.follow_switched(Forest, kept()));
+        assert_eq!(mode(), Mode::fixed(Forest));
+        assert_eq!(mode().follow_switched(Forest, kept()), both);
+        // Ctrl+T goes between the two, not to Chrome and Midnight.
+        assert_eq!(flip(), Mode::fixed(Black));
+        assert_eq!(flip(), Mode::fixed(Forest));
+        set_mode(Mode::fixed(Walnut));
+        assert_eq!((flip(), flip()), (Mode::fixed(Forest), Mode::fixed(Walnut)));
+        set_mode(Mode::FollowWindows);
+    }
+
+    #[test]
+    fn every_skin_can_be_read() {
+        fn light(c: Rgba) -> f32 {
+            let f = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+        }
+        // `c` as it looks on `on`.
+        fn over(c: Rgba, on: Rgba) -> Rgba {
+            let m = |a: f32, b: f32| a * c.a + b * (1.0 - c.a);
+            Rgba {
+                r: m(c.r, on.r),
+                g: m(c.g, on.g),
+                b: m(c.b, on.b),
+                a: 1.0,
+            }
+        }
+        let mut bad = Vec::new();
+        for v in Variant::ALL {
+            let t = Theme {
+                variant: v,
+                high_contrast: None,
+            };
+            let list = t.c(C::ListBg);
+            let (lyrics, lcd) = (t.g(G::LyricsBg), t.g(G::Lcd));
+            let mut check = |what: &str, c: C, on: Rgba, least: f32| {
+                let (a, b) = (light(over(t.c(c), on)), light(on));
+                let got = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                if got < least {
+                    bad.push(format!("{v:?}: {c:?} on {what}: {got:.2} < {least}"));
+                }
+            };
+            for c in [C::Text, C::RowText] {
+                check("the list", c, list, 7.0);
+            }
+            for c in [C::PlayingText, C::Text2] {
+                check("the list", c, list, 4.0);
+            }
+            for at in [0.0, 0.5, 1.0] {
+                for c in [C::LcdSegOn, C::LcdText, C::LcdTotal] {
+                    check("the display", c, lcd.at(at), 4.5);
+                }
+                for c in [C::LcdLabel, C::LcdText2] {
+                    check("the display", c, lcd.at(at), 3.0);
+                }
+                // (Faded on purpose, but there.)
+                for c in [C::LyricFar2, C::LyricFar2Tr, C::LyricFarTr] {
+                    check("the lyrics", c, lyrics.at(at), 1.9);
+                }
+                check(
+                    "a button",
+                    C::TransportGlyphOff,
+                    t.g(G::RoundFace).at(at),
+                    1.5,
+                );
+                check("the play bar", C::Speaker, t.g(G::PlayBar).at(at), 3.0);
+                check("a button", C::BtnText, t.g(G::Btn).at(at), 4.5);
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]

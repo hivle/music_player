@@ -842,6 +842,14 @@ impl Shared {
         }
         if let Some(wa) = window::work_area_at(x, y) {
             x = popup::across(x, wpx, anchor.flip, (wa.left, wa.right));
+            // The skins never lie over the strip they change.
+            let strip = matches!(req, PopupReq::Skins) && anchor.owner == Owner::Mini;
+            if let Some(r) = owner
+                .rect()
+                .filter(|r| strip && y + hpx > wa.bottom && r.top - hpx >= wa.top)
+            {
+                y = r.top - hpx;
+            }
             if y + hpx > wa.bottom {
                 y = (wa.bottom - hpx).max(wa.top);
             }

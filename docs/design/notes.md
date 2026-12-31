@@ -84,7 +84,7 @@ The text drop flips: a white emboss in light, a black etch in dark. Colour icons
 Contrast was checked: body and meta text are at least 4.2:1 in both themes. Only the deliberately faded lyric lines go below 4:1.
 
 ## Switching
-- **Skin button (换肤)**: a T-shirt, half light and half dark, is left of the gear (the pin, added later, is left of it). QQ Music 2010 and 千千静听 had a skin button in the same place.
+- **Skin button (换肤)**: a T-shirt is left of the gear (the pin, added later, is left of it). QQ Music 2010 and 千千静听 had a skin button in the same place.
   It is a plain shirt in the skin's own colour, and opens the list of skins (in mini mode too; the settings menu has the same list under "Skin").
 - **The skins** (`tokens.json`, `skins`): for light mode Chrome (`light`), Evergreen (`forest`) and Cherry Blossom (`sakura`); for dark mode Midnight (`dark`), Obsidian (`black`) and Old Radio (`walnut`).
   A skin is the light or the dark column below with its blues recoloured by a rule for the frame, the accent and the display (`crates/wp-ui/src/recolor.rs`), and a few values of its own. What it draws besides (hills, petals, stars, wood, slider knobs, its logo) is in `skin_art.rs`.

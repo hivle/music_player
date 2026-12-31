@@ -1079,7 +1079,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     e.bold = v == shown;
                 })
             };
-            let follow = Act::Theme(mode.follow_switched(shown));
+            let follow = Act::Theme(mode.follow_switched(shown, theme::kept()));
             let mut items = vec![
                 with(entry(text::skin_name(Mode::FollowWindows), follow), |e| {
                     e.mark = Mark::Logo(Mode::FollowWindows);

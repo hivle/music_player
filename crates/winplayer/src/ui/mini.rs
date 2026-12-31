@@ -385,6 +385,13 @@ impl MiniWin {
                 if let Some(it) = cb.items.last_mut().filter(|it| it.tooltip != tip) {
                     it.tooltip = tip.into();
                 }
+                let skin = skin_tooltip();
+                let of = |it: &&mut wp_ui::widgets::CapItem| it.kind == CapKind::Skin;
+                if let Some(it) = cb.items.iter_mut().find(of) {
+                    if it.tooltip != skin {
+                        it.tooltip = skin;
+                    }
+                }
             });
         }
         self.secs = -1;

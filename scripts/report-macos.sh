@@ -399,7 +399,7 @@ switch_buttons() {
     sleep 1; press 60 11
     sleep 0.5
     press 224 11; sleep 1
-    for _ in 1 2 3 4 5; do key 125; done # Down: three themes, Music folders, Options
+    for _ in 1 2 3; do key 125; done # Down: Skin, Music folders, Options
     key 124; sleep 0.5 # Right
     while [ "$n" -gt 0 ]; do key 125; n=$((n - 1)); done
     key 36; sleep 0.5 # Return
