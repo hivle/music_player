@@ -2958,6 +2958,8 @@ mod tooltip {
         size: (i32, i32),
         /// Where it was last put and the shape of its window.
         shown: TipShown,
+        /// The work area it must stay in, since it became visible.
+        area: Option<PxRect>,
     }
 
     thread_local! {
@@ -2985,6 +2987,7 @@ mod tooltip {
             exposed: false,
             size: (0, 0),
             shown: TipShown::default(),
+            area: None,
         })
     }
 
@@ -2998,6 +3001,12 @@ mod tooltip {
             }
             let Some(t) = t.as_mut() else { return };
             let changed = t.text != text || t.dpi != dpi || !t.visible;
+            if !t.visible {
+                // (Asks the server: not at every move of the pointer.)
+                let (px, py) = anchor.point(dpi);
+                t.area = super::work_area_at(px, py);
+            }
+            let tb = tb.within(t.area, anchor, dpi);
             if t.text != text {
                 t.text.clear();
                 t.text.push_str(text);

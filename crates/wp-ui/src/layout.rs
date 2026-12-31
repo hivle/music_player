@@ -5,6 +5,7 @@
 //! builds and is unit-tested on every platform.
 
 use crate::geom::Rect;
+use crate::ui::PxRect;
 
 // ---------------------------------------------------------------------------
 // Slider and seek bar
@@ -297,6 +298,39 @@ pub fn tip_box(text_w: f32, anchor: TipAnchor, dpi: u32) -> TipBox {
     };
     let corner = ((3.0 * s).round() as i32 * 2).max(2);
     TipBox { x, y, w, h, corner }
+}
+
+impl TipBox {
+    /// All of it in the work area `area` it was made for by `anchor`: moved
+    /// in from the sides; at the bottom above the pointer instead of below,
+    /// at the top below it instead of above, so that it never covers what
+    /// is pointed at.
+    pub fn within(mut self, area: Option<PxRect>, anchor: TipAnchor, dpi: u32) -> TipBox {
+        let Some(a) = area else { return self };
+        let px = |d: f32| (d * dpi as f32 / 96.0).round() as i32;
+        match anchor {
+            // (`y` is 20 under the pointer.)
+            TipAnchor::Below { y, .. } if y + self.h > a.bottom => self.y = y - px(26.0) - self.h,
+            TipAnchor::Above { bottom, .. } if bottom - self.h < a.top => {
+                self.y = bottom + px(30.0);
+            }
+            _ => {}
+        }
+        self.x = self.x.min(a.right - self.w).max(a.left);
+        self.y = self.y.min(a.bottom - self.h).max(a.top);
+        self
+    }
+}
+
+impl TipAnchor {
+    /// The point that says which monitor is meant.
+    pub fn point(self, dpi: u32) -> (i32, i32) {
+        let px = |d: f32| (d * dpi as f32 / 96.0).round() as i32;
+        match self {
+            TipAnchor::Below { x, y } => (x - px(12.0), y - px(20.0)),
+            TipAnchor::Above { cx, bottom } => (cx, bottom + px(3.0)),
+        }
+    }
 }
 
 /// What the tooltip popup was last given, to skip window calls that would

@@ -933,6 +933,51 @@ fn tooltip_anchors() {
 }
 
 #[test]
+fn tooltip_stays_on_the_screen_and_off_the_pointer() {
+    let area = PxRect {
+        left: -800,
+        top: 30,
+        right: 1920,
+        bottom: 1040,
+    };
+    let mut g = Rng::new(23);
+    for _ in 0..4000 {
+        let dpi = [96, 120, 144, 192][g.below(4)];
+        let px = |d: f32| (d * dpi as f32 / 96.0).round() as i32;
+        let (mx, my) = (g.below(2720) as i32 - 800, g.below(1010) as i32 + 30);
+        let below = TipAnchor::Below {
+            x: mx + px(12.0),
+            y: my + px(20.0),
+        };
+        assert_eq!(below.point(dpi), (mx, my));
+        // (Over a slider: up to 18 high, the pointer in it.)
+        let above = TipAnchor::Above {
+            cx: mx,
+            bottom: my - px(6.0) - px(3.0),
+        };
+        for anchor in [below, above] {
+            let was = tip_box(g.range(0.0, 500.0), anchor, dpi);
+            let b = was.within(Some(area), anchor, dpi);
+            assert_eq!((b.w, b.h), (was.w, was.h));
+            assert!(b.x >= area.left && b.x + b.w <= area.right, "{b:?}");
+            assert!(b.y >= area.top && b.y + b.h <= area.bottom, "{b:?}");
+            assert!(b.y > my || b.y + b.h <= my, "over the pointer: {b:?} {my}");
+            // Where there is room it is where it was.
+            if was.x >= area.left && was.x + was.w <= area.right {
+                assert_eq!(b.x, was.x);
+            }
+            if was.y >= area.top && was.y + was.h <= area.bottom {
+                assert_eq!(b.y, was.y);
+            }
+            assert_eq!(was.within(None, anchor, dpi), was);
+        }
+    }
+    // Wider than the screen: its beginning is what is seen.
+    let at = TipAnchor::Below { x: 100, y: 100 };
+    assert_eq!(tip_box(5000.0, at, 96).within(Some(area), at, 96).x, -800);
+}
+
+#[test]
 fn tooltip_is_positioned_only_when_something_changed() {
     let at = |x: i32, y: i32| tip_box(50.0, TipAnchor::Below { x, y }, 96);
     let mut shown = TipShown::default();

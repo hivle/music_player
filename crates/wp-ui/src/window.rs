@@ -2476,7 +2476,9 @@ mod tooltip {
     pub(super) fn show(owner: HWND, text: &str, anchor: TipAnchor, dpi: u32) {
         let Some(hwnd) = ensure() else { return };
         let (tw, _) = gfx::measure(text, &style());
-        let tb = layout::tip_box(tw, anchor, dpi);
+        let (px, py) = anchor.point(dpi);
+        let area = super::work_area_at(px, py);
+        let tb = layout::tip_box(tw, anchor, dpi).within(area, anchor, dpi);
         let (x, y, w, h, d) = (tb.x, tb.y, tb.w, tb.h, tb.corner);
         // (repaint, move, reshape): a tip following the pointer is mostly
         // only moved, and pointer moves along the other axis change nothing.
