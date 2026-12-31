@@ -147,6 +147,10 @@ pub mod keys {
     pub const BARS: &str = "window.bars";
     /// The Artists tab is there.
     pub const ARTISTS_TAB: &str = "window.artists_tab";
+    /// Alt+J / K / L work in any application (Windows).
+    pub const GLOBAL_KEYS: &str = "keys.global";
+    /// Playlists and albums beside their songs.
+    pub const SIDE_LIST: &str = "window.side_list";
     /// The desktop asked for less motion when it last told (Linux, where
     /// the answer comes after the window).
     pub const LESS_MOTION: &str = "desktop.less_motion";
@@ -430,6 +434,8 @@ pub struct App {
     data_dir: String,
     system_chinese: bool,
     less_motion: bool,
+    /// What came of "Alt+J/K/L in any app".
+    global_keys: GlobalKeys,
     settings: Settings,
     engine: Option<AudioEngine>,
     engine_error: Option<String>,
@@ -639,6 +645,7 @@ impl App {
             data_dir,
             system_chinese: cfg.system_chinese,
             less_motion: cfg.less_motion,
+            global_keys: GlobalKeys::Off,
             settings,
             engine,
             engine_error,
@@ -1571,6 +1578,36 @@ impl App {
         if !on && self.nav.tab == Tab::Artists && self.nav.artist.is_none() {
             self.set_tab(Tab::Albums);
         }
+    }
+
+    /// "Alt+J/K/L in any app" (off by default: other programs may want
+    /// them).
+    pub fn global_keys(&self) -> GlobalKeys {
+        self.global_keys
+    }
+
+    /// Sets "Alt+J/K/L in any app".
+    pub fn set_global_keys(&mut self, on: bool) {
+        self.global_keys = self.host.global_keys(on);
+        self.set_flag(keys::GLOBAL_KEYS, false, on);
+        self.emit(AppEvent::SettingsChanged);
+    }
+
+    /// The platform can listen now: does so if it is switched on.
+    pub fn start_global_keys(&mut self) {
+        if self.settings.get_bool(keys::GLOBAL_KEYS, false) {
+            self.global_keys = self.host.global_keys(true);
+        }
+    }
+
+    /// "Side list" (off by default).
+    pub fn side_list(&self) -> bool {
+        self.settings.get_bool(keys::SIDE_LIST, false)
+    }
+
+    /// Sets "Side list".
+    pub fn set_side_list(&mut self, on: bool) {
+        self.set_flag(keys::SIDE_LIST, false, on);
     }
 
     /// The system asks for less motion.

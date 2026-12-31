@@ -24,6 +24,17 @@ const LCD_BARS_MAX: usize = 20;
 /// Widest box of a line in the Lyrics view.
 const LYRIC_MAX_W: f32 = 520.0;
 
+/// The side list is there in a window at least this wide, DIPs.
+pub const SIDE_MIN_W: f32 = 540.0;
+/// What a narrower window becomes when the side list is switched on.
+pub const SIDE_START_W: f32 = 600.0;
+
+/// Width of the side list (with the line at its right) in a window `w` wide:
+/// a third, but no less and no more than names need.
+pub fn side_width(w: f32) -> f32 {
+    (w / 3.0).round().clamp(180.0, 280.0)
+}
+
 /// Height of the update banner (the info bar under the title bar), DIPs,
 /// with its top and bottom lines.
 pub const BANNER_H: f32 = 24.0;
@@ -208,6 +219,17 @@ mod tests {
             let (bars, x) = (lcd_bars(x as f32), x as f32);
             let more = wp_ui::bars::width(bars) - wp_ui::bars::width(11);
             assert!(more <= x * 0.25, "NEXT gets three quarters: {x} {more}");
+        }
+    }
+
+    #[test]
+    fn the_side_list_leaves_room_for_the_songs() {
+        assert_eq!(side_width(SIDE_START_W), 200.0);
+        for w in SIDE_MIN_W as i32..3000 {
+            let w = w as f32;
+            // The toolbar and the rows keep what the narrowest window has.
+            assert!(w - side_width(w) >= MIN_W, "{w}");
+            assert!((180.0..=280.0).contains(&side_width(w)), "{w}");
         }
     }
 

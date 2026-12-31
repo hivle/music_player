@@ -89,6 +89,17 @@ pub mod media_keys {
     /// Hotkey ids on the sink window: `HOTKEY_BASE + index into KEYS`.
     pub const HOTKEY_BASE: i32 = 0x5750;
 
+    /// "Alt+J/K/L in any app": keys under the typing hand, the way video
+    /// players have them (`MOD_ALT` hotkeys on the sink window).
+    pub const GLOBAL: [(u8, Command); 3] = [
+        (b'J', Command::Prev),
+        (b'K', Command::PlayPause),
+        (b'L', Command::Next),
+    ];
+
+    /// Their ids: `GLOBAL_BASE + index into GLOBAL`.
+    pub const GLOBAL_BASE: i32 = 0x5760;
+
     /// The command of a `WM_APPCOMMAND` (`GET_APPCOMMAND_LPARAM(lParam)`:
     /// `(HIWORD(lParam) & !0xF000)`). Volume keys are left to the system.
     pub fn from_appcommand(lparam: isize) -> Option<Command> {

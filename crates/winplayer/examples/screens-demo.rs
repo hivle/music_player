@@ -77,6 +77,9 @@ mod demo {
         fn list(&self) -> Rc<ListData> {
             self.fake.list()
         }
+        fn side(&self) -> Rc<ListData> {
+            self.fake.side()
+        }
         fn up_next(&self) -> UpNext {
             self.fake.up_next()
         }
@@ -284,6 +287,9 @@ mod demo {
         fake.apply(Command::SetBars(!args.iter().any(|a| a == "--no-bars")));
         if args.iter().any(|a| a == "--paused") {
             fake.apply(Command::PlayPause);
+        }
+        if args.iter().any(|a| a == "--side") {
+            fake.apply(Command::SetSideList(true));
         }
         match screen.as_str() {
             "albums" => fake.apply(Command::SetTab(Tab::Albums)),

@@ -409,9 +409,9 @@ impl MiniWin {
                     Transport::Play
                 };
                 b.base.tooltip = if playing {
-                    tr("Pause", "暂停").into()
+                    tr("Pause (Space)", "暂停 (空格)").into()
                 } else {
-                    tr("Play", "播放").into()
+                    tr("Play (Space)", "播放 (空格)").into()
                 };
             });
         }

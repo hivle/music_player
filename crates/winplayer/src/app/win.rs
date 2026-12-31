@@ -67,7 +67,10 @@ use std::sync::Arc;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VIRTUAL_KEY,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
     GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
@@ -82,7 +85,7 @@ use wp_audio::engine::PlayState;
 use wp_core::track::TrackInfo;
 
 use super::{
-    App, AppEvent, Background, Command, Host, Notice, Timer, Wake, Waker, WM_APP_OPEN,
+    App, AppEvent, Background, Command, GlobalKeys, Host, Notice, Timer, Wake, Waker, WM_APP_OPEN,
     WM_APP_RETRY, WM_APP_SMTC, WM_APP_TRAY, WM_APP_TRAY_WHEEL,
 };
 use crate::shell::{self, dialogs, media_keys, smtc::Smtc, tray::Tray};
@@ -142,6 +145,8 @@ struct Inner {
     tray: RefCell<Option<Tray>>,
     smtc: RefCell<Option<Smtc>>,
     hotkeys: Cell<bool>,
+    /// [`media_keys::GLOBAL`] are ours.
+    global: Cell<bool>,
     taskbar_created: Cell<u32>,
     open_paths: RefCell<Vec<String>>,
     shell_up: Cell<bool>,
@@ -155,7 +160,60 @@ fn hwnd(h: isize) -> HWND {
     HWND(h as *mut _)
 }
 
+/// The application with the keyboard sees Alt go down and up, but not the key
+/// between, and would open its menu; it sees a key that means nothing.
+fn keep_menus_closed() {
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0xE8), // unassigned
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let keys = [key(Default::default()), key(KEYEVENTF_KEYUP)];
+    // SAFETY: a correctly sized array of keyboard inputs.
+    unsafe { SendInput(&keys, std::mem::size_of::<INPUT>() as i32) };
+}
+
 impl Host for Inner {
+    fn global_keys(&self, on: bool) -> GlobalKeys {
+        let sink = Some(hwnd(self.hwnd.get()));
+        let id = |i: usize| media_keys::GLOBAL_BASE + i as i32;
+        let release = |n: usize| {
+            for i in 0..n {
+                // SAFETY: hotkeys we registered on our window.
+                let _ = unsafe { UnregisterHotKey(sink, id(i)) };
+            }
+        };
+        if self.global.replace(false) {
+            release(media_keys::GLOBAL.len());
+        }
+        if !on {
+            return GlobalKeys::Off;
+        }
+        // All three with the same keys held, or none.
+        for (mods, got) in [
+            (MOD_ALT, GlobalKeys::Alt),
+            (MOD_CONTROL | MOD_ALT, GlobalKeys::CtrlAlt),
+        ] {
+            let refused = media_keys::GLOBAL.iter().enumerate().position(|(i, k)| {
+                // SAFETY: a hotkey on our own window; it may be taken.
+                unsafe { RegisterHotKey(sink, id(i), mods | MOD_NOREPEAT, u32::from(k.0)) }.is_err()
+            });
+            match refused {
+                None => {
+                    self.global.set(true);
+                    return got;
+                }
+                Some(n) => release(n),
+            }
+        }
+        GlobalKeys::Taken
+    }
+
     fn waker(&self) -> Arc<dyn Waker> {
         Arc::clone(&self.waker) as Arc<dyn Waker>
     }
@@ -343,6 +401,7 @@ impl Inner {
                 }
             }
         }
+        self.global_keys(false);
         let inst = self.instance.replace(0);
         if inst != 0 {
             // SAFETY: our own window.
@@ -553,6 +612,11 @@ extern "system" fn sink_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             if inner.hotkeys.get() && (0..media_keys::KEYS.len() as i32).contains(&i) {
                 inner.deliver(Pending::Command(media_keys::KEYS[i as usize].1));
             }
+            let i = wp.0 as i32 - media_keys::GLOBAL_BASE;
+            if inner.global.get() && (0..media_keys::GLOBAL.len() as i32).contains(&i) {
+                keep_menus_closed();
+                inner.deliver(Pending::Command(media_keys::GLOBAL[i as usize].1));
+            }
             LRESULT(0)
         }
         WM_APP_OPEN => {
@@ -703,6 +767,7 @@ impl Sink {
             tray: RefCell::new(None),
             smtc: RefCell::new(None),
             hotkeys: Cell::new(false),
+            global: Cell::new(false),
             taskbar_created: Cell::new(0),
             open_paths: RefCell::new(Vec::new()),
             shell_up: Cell::new(false),
@@ -804,7 +869,10 @@ impl Sink {
                 self.inner.hotkeys.set(true);
             }
         }
-        self.inner.with_app(|a| a.refresh_shell());
+        self.inner.with_app(|a| {
+            a.refresh_shell();
+            a.start_global_keys();
+        });
         if self.inner.has_tray() != expected {
             // The window was made for the other case.
             self.inner.tray_changed();
@@ -1354,6 +1422,45 @@ mod tests {
         f.post(WM_HOTKEY, media_keys::HOTKEY_BASE as usize + 1);
         f.pump_for(30);
         assert_eq!(title(&f).as_deref(), Some("01 Dawn"));
+
+        // Alt+J / K / L: only while switched on, and given back after.
+        let next = media_keys::GLOBAL_BASE as usize + 2;
+        f.post(WM_HOTKEY, next);
+        f.pump_for(30);
+        assert_eq!(title(&f).as_deref(), Some("01 Dawn"));
+        // Another program's key, for as long as it is wanted.
+        // SAFETY: hotkeys of this thread.
+        let take = |id: i32, mods| unsafe { RegisterHotKey(None, id, mods, u32::from(b'L')) };
+        let give = |id: i32| {
+            // SAFETY: as above.
+            let _ = unsafe { UnregisterHotKey(None, id) };
+        };
+        let set = |on| {
+            let mut a = f.app.borrow_mut();
+            a.set_global_keys(on);
+            a.global_keys()
+        };
+        assert_eq!(set(true), GlobalKeys::Alt);
+        assert!(take(1, MOD_ALT).is_err());
+        f.post(WM_HOTKEY, next);
+        f.pump_until("next by key", |f| title(f).as_deref() == Some("02 Noon"));
+        f.post(WM_HOTKEY, media_keys::GLOBAL_BASE as usize);
+        f.pump_until("back by key", |f| title(f).as_deref() == Some("01 Dawn"));
+        assert_eq!(set(false), GlobalKeys::Off);
+        // Taken: with Ctrl; those taken too: none, and none is kept.
+        assert!(take(1, MOD_ALT).is_ok());
+        assert_eq!(set(true), GlobalKeys::CtrlAlt);
+        assert!(take(2, MOD_CONTROL | MOD_ALT).is_err());
+        assert_eq!(set(false), GlobalKeys::Off);
+        assert!(take(2, MOD_CONTROL | MOD_ALT).is_ok());
+        assert_eq!(set(true), GlobalKeys::Taken);
+        f.post(WM_HOTKEY, next);
+        f.pump_for(30);
+        assert_eq!(title(&f).as_deref(), Some("01 Dawn"));
+        give(1);
+        give(2);
+        assert_eq!(set(true), GlobalKeys::Alt);
+        assert_eq!(set(false), GlobalKeys::Off);
 
         // Windows asks to end the session: everything is saved and the
         // answer is "go ahead"; the app keeps running if it is cancelled.

@@ -10,7 +10,7 @@ use std::cell::Cell;
 use wp_ui::keys::{VK_LEFT, VK_RIGHT};
 use wp_ui::window::Key;
 
-use super::model::{Command, UpdateFailure};
+use super::model::{Command, GlobalKeys, UpdateFailure};
 
 thread_local! {
     static ZH: Cell<bool> = const { Cell::new(false) };
@@ -63,6 +63,18 @@ pub(super) fn skip_tip(next: bool) -> String {
         "Ctrl+"
     };
     format!("{name} ({key}{arrow})")
+}
+
+/// The option of the keys that work in any application, by those in use.
+pub(super) fn global_keys(k: GlobalKeys) -> &'static str {
+    match k {
+        GlobalKeys::Off | GlobalKeys::Alt => tr("Alt+J/K/L in any app", "Alt+J/K/L 全局快捷键"),
+        GlobalKeys::CtrlAlt => tr("Ctrl+Alt+J/K/L in any app", "Ctrl+Alt+J/K/L 全局快捷键"),
+        GlobalKeys::Taken => tr(
+            "Alt+J/K/L are used by other apps",
+            "Alt+J/K/L 已被其他程序占用",
+        ),
+    }
 }
 
 thread_local! {

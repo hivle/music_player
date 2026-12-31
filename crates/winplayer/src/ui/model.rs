@@ -99,7 +99,7 @@ impl Tab {
     }
 }
 
-pub use crate::app::Background;
+pub use crate::app::{Background, GlobalKeys};
 
 /// UI language setting (`ui.language`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -140,6 +140,9 @@ pub struct ViewState {
     pub artist: Option<String>,
     /// The playlist shown on the Playlist tab ([`PlaylistEntry::id`]).
     pub playlist: u64,
+    /// The side list is there ([`ViewModel::side`]): the playlists, albums
+    /// or artists beside the songs of the one that is shown.
+    pub side: bool,
     /// Search text of the list on screen ("" = none).
     pub search: String,
     /// Mini mode is on.
@@ -264,6 +267,21 @@ pub enum Row {
         /// Cover.
         cover: CoverId,
     },
+    /// A playlist (side list).
+    Playlist(SideEntry),
+}
+
+/// A line of the side list on the Playlist tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SideEntry {
+    /// The playlist; 0: "New playlist…".
+    pub id: u64,
+    /// Name.
+    pub name: String,
+    /// Number of songs.
+    pub songs: usize,
+    /// The queue was started from it.
+    pub playing: bool,
 }
 
 impl Row {
@@ -283,6 +301,8 @@ pub enum ListKind {
     Albums,
     /// Library artists (rows as those of the albums).
     Artists,
+    /// Playlists (side list only).
+    Playlists,
     /// An opened album: one group, numbers.
     Album,
     /// Every song, or those of an artist: cover, title, artist, time.
@@ -349,6 +369,8 @@ pub struct ListData {
     pub rows: Vec<Row>,
     /// The row of the song playing now (a `Track`, or the `Album` holding it).
     pub playing: Option<usize>,
+    /// Side list: the row whose songs are shown.
+    pub shown: Option<usize>,
     /// Bottom-strip counts.
     pub summary: Summary,
 }
@@ -471,6 +493,10 @@ pub struct SettingsState {
     pub same_loudness: bool,
     /// "Artists tab".
     pub artists_tab: bool,
+    /// "Side list".
+    pub side_list: bool,
+    /// "Alt+J/K/L in any app".
+    pub global_keys: GlobalKeys,
     /// The sleep timer, while it is on.
     pub sleep: Option<Sleep>,
     /// The order of the Albums tab.
@@ -663,6 +689,12 @@ pub enum Command {
     SetMenuBarTitle(bool),
     /// "Show only in the tray" on / off.
     SetTrayOnly(bool),
+    /// "Alt+J/K/L in any app" on / off.
+    SetGlobalKeys(bool),
+    /// "Side list" on / off.
+    SetSideList(bool),
+    /// The window has room for the side list and it is switched on, or not.
+    SideRoom(bool),
     /// "Artists tab" on / off.
     SetArtistsTab(bool),
     /// "Jumping bars" on / off.
@@ -741,6 +773,8 @@ pub trait ViewModel: SongSource {
     fn lyrics(&self) -> Option<Rc<Lyrics>>;
     /// The rows of the list on screen for [`ViewModel::view`].
     fn list(&self) -> Rc<ListData>;
+    /// The side list for [`ViewState::side`] (empty without).
+    fn side(&self) -> Rc<ListData>;
     /// The songs after the current one.
     fn up_next(&self) -> UpNext;
     /// User playlists, in the user's order.

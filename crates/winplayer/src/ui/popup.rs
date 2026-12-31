@@ -263,8 +263,9 @@ impl Anchor {
 
     /// The picker drop-down: under the picker (`top`: the height of the
     /// update banner, which moves the picker down).
-    pub fn picker(top: f32) -> Anchor {
-        Anchor::at(Owner::Main, 9.0, 244.0 + top)
+    /// (`side`: the width of the side list, left of it.)
+    pub fn picker(top: f32, side: f32) -> Anchor {
+        Anchor::at(Owner::Main, 9.0 + side, 244.0 + top)
     }
 
     /// Up next: under the LCD (`top` as for [`Anchor::picker`]).
@@ -897,6 +898,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
             };
             let (top_works, over_works) = front::on_top_support();
             let edge_works = edge::supported();
+            let has_keys = matches!(st.global_keys, GlobalKeys::Alt | GlobalKeys::CtrlAlt);
             let mut items = vec![
                 with(
                     entry(
@@ -935,6 +937,20 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                         Act::Cmd(Command::SetArtistsTab(!st.artists_tab)),
                     ),
                     |e| e.mark = check(st.artists_tab),
+                ),
+                with(
+                    entry(
+                        tr("Side list", "侧边列表"),
+                        Act::Cmd(Command::SetSideList(!st.side_list)),
+                    ),
+                    |e| e.mark = check(st.side_list),
+                ),
+                with(
+                    entry(
+                        text::global_keys(st.global_keys),
+                        Act::Cmd(Command::SetGlobalKeys(!has_keys)),
+                    ),
+                    |e| e.mark = check(has_keys),
                 ),
                 Item::Sep,
                 with(
@@ -983,6 +999,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     Act::Cmd(Command::SetEdgeHide(_)) => edge_works,
                     Act::Cmd(Command::SetCloseToTray(_)) => st.background.is_some(),
                     Act::Cmd(Command::SetTrayOnly(_)) => st.tray_icon,
+                    Act::Cmd(Command::SetGlobalKeys(_)) => cfg!(windows),
                     _ => true,
                 },
                 _ => true,

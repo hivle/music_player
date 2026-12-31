@@ -190,6 +190,20 @@ pub enum Background {
     Dock,
 }
 
+/// The state of "Alt+J/K/L in any app".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GlobalKeys {
+    /// Switched off.
+    #[default]
+    Off,
+    /// Alt+J / K / L.
+    Alt,
+    /// Ctrl+Alt+J / K / L: another program has one of the others.
+    CtrlAlt,
+    /// Switched on, but other programs have those too.
+    Taken,
+}
+
 /// UI-thread services. The controller calls these only on the UI thread.
 pub trait Host {
     /// A waker for worker threads (cloned into engine / scanner callbacks).
@@ -224,6 +238,11 @@ pub trait Host {
     /// shown.
     fn ui_hidden(&self) -> bool {
         false
+    }
+    /// Listens for Alt+J / K / L (else with Ctrl) whichever application has
+    /// the keyboard, or no more. Called from inside App calls.
+    fn global_keys(&self, _on: bool) -> GlobalKeys {
+        GlobalKeys::Off
     }
     /// Shows a tray notification (silently replaces the one on screen).
     /// Clicking it brings the window back.

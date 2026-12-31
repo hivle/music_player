@@ -215,9 +215,7 @@ impl PlatformWin {
     }
 
     pub(crate) fn show(&self, activate: bool) {
-        unsafe {
-            let _ = ShowWindow(self.0, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
-        }
+        show_drawn(self.0, activate);
     }
 
     pub(crate) fn hide(&self) {
@@ -1332,13 +1330,7 @@ impl Window {
     /// Shows the window.
     pub fn show(&self, activate: bool) {
         if self.alive() {
-            // SAFETY: plain call on our own window.
-            unsafe {
-                let _ = ShowWindow(
-                    self.hwnd(),
-                    if activate { SW_SHOW } else { SW_SHOWNOACTIVATE },
-                );
-            }
+            show_drawn(self.hwnd(), activate);
         }
     }
 
@@ -1396,6 +1388,36 @@ impl Window {
             unsafe {
                 let _ = DestroyWindow(self.hwnd());
             }
+        }
+    }
+}
+
+/// Shows a window with its picture. Windows would show it white until the
+/// first one is drawn, which can take a while, so it stays cloaked till then.
+fn show_drawn(hwnd: HWND, activate: bool) {
+    let cloak = |on: bool| {
+        let on = BOOL::from(on);
+        // SAFETY: a DWM call on our own window with local data of that size.
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK,
+                (&on as *const BOOL).cast(),
+                std::mem::size_of::<BOOL>() as u32,
+            )
+        }
+        .is_ok()
+    };
+    // SAFETY: plain calls on our own window.
+    unsafe {
+        let cloaked = !IsWindowVisible(hwnd).as_bool() && cloak(true);
+        let _ = ShowWindow(hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+        if cloaked {
+            let _ = UpdateWindow(hwnd);
+            let _ = DwmFlush();
+            cloak(false);
+            // (Should what was drawn unseen have been dropped.)
+            let _ = InvalidateRect(Some(hwnd), None, false);
         }
     }
 }
