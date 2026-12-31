@@ -970,7 +970,7 @@ impl ViewModel for FakeModel {
             artist: artist_of(s).into(),
             album: a.title.into(),
             album_page: true,
-            credits: vec![0..artist_of(s).len()],
+            credits: std::iter::once(0..artist_of(s).len()).collect(),
             year: a.year,
             cover: cover_of(s.0),
             lrc_name: format!("{title}.lrc"),

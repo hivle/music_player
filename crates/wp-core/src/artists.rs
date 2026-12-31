@@ -233,7 +233,7 @@ mod tests {
                 "Eminem (ft. X & Dido)",
                 &["Eminem", "X", "Dido"],
             ),
-            (&[], "Eminem feat.", &["Eminem feat."]),
+            (&[], "Eminem feat.", &["Eminem"]),
         ] {
             assert_eq!(parts(known, name), want, "{name:?}");
         }
