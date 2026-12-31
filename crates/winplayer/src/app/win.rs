@@ -68,8 +68,9 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VIRTUAL_KEY,
+    GetKeyboardLayoutList, MapVirtualKeyExW, RegisterHotKey, SendInput, ToUnicodeEx,
+    UnregisterHotKey, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    MAPVK_VK_TO_VSC, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VIRTUAL_KEY, VK_CONTROL, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
@@ -178,6 +179,30 @@ fn keep_menus_closed() {
     unsafe { SendInput(&keys, std::mem::size_of::<INPUT>() as i32) };
 }
 
+/// Ctrl+Alt is AltGr: on some keyboards (Polish, Hungarian, ...) it types a
+/// letter with J, K or L, which a hotkey would take away everywhere.
+fn ctrl_alt_types() -> bool {
+    let mut state = [0u8; 256];
+    state[usize::from(VK_CONTROL.0)] = 0x80;
+    state[usize::from(VK_MENU.0)] = 0x80;
+    // SAFETY: queries with local buffers; flag 4 leaves the keyboard's own
+    // state (dead keys) alone.
+    unsafe {
+        let mut layouts = vec![HKL::default(); GetKeyboardLayoutList(None).max(0) as usize];
+        let n = GetKeyboardLayoutList(Some(&mut layouts)).max(0) as usize;
+        layouts.iter().take(n).any(|&l| {
+            media_keys::GLOBAL.iter().any(|k| {
+                let vk = u32::from(k.0);
+                let scan = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, Some(l));
+                let mut out = [0u16; 8];
+                let n = ToUnicodeEx(vk, scan, &state, &mut out, 4, Some(l));
+                // (Below 0: a dead key. Control characters are not typed.)
+                n < 0 || out[..n as usize].iter().any(|&c| c >= 0x20)
+            })
+        })
+    }
+}
+
 impl Host for Inner {
     fn global_keys(&self, on: bool) -> GlobalKeys {
         let sink = Some(hwnd(self.hwnd.get()));
@@ -199,6 +224,9 @@ impl Host for Inner {
             (MOD_ALT, GlobalKeys::Alt),
             (MOD_CONTROL | MOD_ALT, GlobalKeys::CtrlAlt),
         ] {
+            if got == GlobalKeys::CtrlAlt && ctrl_alt_types() {
+                break;
+            }
             let refused = media_keys::GLOBAL.iter().enumerate().position(|(i, k)| {
                 // SAFETY: a hotkey on our own window; it may be taken.
                 unsafe { RegisterHotKey(sink, id(i), mods | MOD_NOREPEAT, u32::from(k.0)) }.is_err()

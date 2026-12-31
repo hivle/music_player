@@ -1464,7 +1464,9 @@ impl Ui {
         }
         if !used {
             if let Some(f) = self.focus {
-                if self.widgets[f.0 as usize].base().enabled {
+                // (Hidden, it keeps the focus for when it is back.)
+                let b = self.widgets[f.0 as usize].base();
+                if b.enabled && b.visible {
                     self.with_widget(f, |w, cx| used = w.key(cx, key));
                 }
             }

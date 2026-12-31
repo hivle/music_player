@@ -898,7 +898,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
             };
             let (top_works, over_works) = front::on_top_support();
             let edge_works = edge::supported();
-            let has_keys = matches!(st.global_keys, GlobalKeys::Alt | GlobalKeys::CtrlAlt);
+            let has_keys = st.global_keys != GlobalKeys::Off;
             let mut items = vec![
                 with(
                     entry(

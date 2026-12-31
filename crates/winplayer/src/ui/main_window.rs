@@ -1470,7 +1470,12 @@ impl MainWin {
             let there = v.side && !v.lyrics && !v.empty_library;
             (s.settings.side_list, there)
         });
-        let room = wanted && w >= metrics::SIDE_MIN_W;
+        // (Minimised, it has no size of its own.)
+        let room = if ui.is_minimized() {
+            self.side_room
+        } else {
+            wanted && w >= metrics::SIDE_MIN_W
+        };
         if room != self.side_room {
             self.side_room = room;
             self.sh.cmd(Command::SideRoom(room));
@@ -1863,6 +1868,12 @@ impl MainWin {
         }
     }
 
+    /// The search is for the side list, not for the songs beside it.
+    fn searches_side(&self) -> bool {
+        let s = self.snap();
+        s.view.side && s.view.tab != Tab::Playlist
+    }
+
     fn side_out(&mut self, ui: &mut Ui) {
         let Some(id) = self.ids.side else { return };
         let outs = ui.update::<List, _>(id, |l| std::mem::take(&mut l.out));
@@ -2129,15 +2140,24 @@ impl InputOwner for MainWin {
                     self.drop_edit(ui);
                     self.focus_list(ui);
                 } else if vk == VK_RETURN {
-                    // Play the first song shown.
-                    let first = self.snap().list.rows.iter().position(|r| !r.is_header());
-                    let id = self.snap().list.id;
+                    // Play the first song (album) found.
+                    let s = self.snap();
+                    let found = if self.searches_side() {
+                        &s.side
+                    } else {
+                        &s.list
+                    };
+                    let first = found.rows.iter().position(|r| !r.is_header());
+                    let id = found.id;
                     if let Some(i) = first {
                         self.sh.cmd(Command::Play(Rows {
                             list: id,
                             rows: vec![i],
                         }));
                     }
+                } else if self.searches_side() {
+                    ui.focus_window();
+                    ui.set_focus(self.ids.side);
                 } else {
                     self.focus_list(ui);
                 }

@@ -1169,7 +1169,7 @@ impl Widget for List {
                 return false;
             }
             if self.data.kind == ListKind::Playlists {
-                return false;
+                return true;
             }
             if !self.side && matches!(self.data.kind, ListKind::Albums | ListKind::Artists) {
                 self.out.push(ListOut::OpenAlbum(rows));
@@ -1179,7 +1179,8 @@ impl Widget for List {
             cx.emit(EventKind::Custom(0));
             return true;
         } else if self.side {
-            return false;
+            // (Not for the songs selected in the other list.)
+            return k.vk == VK_DELETE;
         } else if k.vk == VK_DELETE {
             let rows = self.focus_or_selection();
             if rows.rows.is_empty() {
