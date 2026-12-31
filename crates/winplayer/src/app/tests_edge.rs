@@ -1533,7 +1533,9 @@ fn history_through_the_app_dedups_persists_and_edits() {
     assert!(h.app.history().played_at(0).is_some());
     assert!(h.app.history().played_at(1).is_some());
     assert!(h.app.history().played_at(0) >= h.app.history().played_at(1));
-    // Pausing, resuming and seeking are not new plays.
+    // Pausing, resuming and seeking are not new plays. (The tags are read
+    // in the background, which changes the rows too.)
+    wait_tags(&mut h);
     let before = h.app.history().list().version();
     h.app.play_pause();
     h.render(0.05);
