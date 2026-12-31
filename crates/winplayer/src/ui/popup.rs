@@ -67,6 +67,8 @@ pub(super) enum PromptFor {
     NewWith(Rows),
     /// Rename a playlist (id, current name).
     Rename(u64, String),
+    /// The time of day the sleep timer is for.
+    SleepAt,
 }
 
 const ALBUM_SORTS: [AlbumSort; 4] = [
@@ -708,10 +710,13 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     entry(tr("Sleep timer", "睡眠定时"), Act::Sub(PopupReq::Sleep)),
                     |e| {
                         e.hint = match s.settings.sleep {
-                            Some(t) => t.minutes_left().map_or_else(
-                                || tr("this song", "播完本曲").into(),
-                                |m| format!("{m} {}", tr("min left", "分钟后")),
-                            ),
+                            Some(t) => match (t.clock(), t.minutes_left()) {
+                                (Some(clock), _) => format!("{} {clock}", tr("at", "在")),
+                                (_, Some(m)) => {
+                                    format!("{m} {}", tr("min left", "分钟后"))
+                                }
+                                _ => tr("this song", "播完本曲").into(),
+                            },
                             None => String::new(),
                         }
                     },
@@ -1056,6 +1061,17 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     e.mark = radio(matches!(now, Some(Sleep::At(set, _)) if set == m))
                 })
             }));
+            let clock = now.and_then(|t| t.clock());
+            items.push(with(
+                entry(
+                    tr("At a time…", "指定时间…"),
+                    Act::Prompt(PromptFor::SleepAt),
+                ),
+                |e| {
+                    e.mark = radio(clock.is_some());
+                    e.hint = clock.unwrap_or_default();
+                },
+            ));
             items.push(with(
                 entry(
                     tr("End of this song", "播完本曲"),
@@ -1143,6 +1159,10 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 PromptFor::Rename(_, name) => {
                     (tr("Rename playlist", "重命名歌单").into(), name.clone())
                 }
+                PromptFor::SleepAt => (
+                    tr("Stop the music at", "停止播放的时间").into(),
+                    (s.settings.sleep.and_then(|t| t.clock())).unwrap_or_else(Sleep::offered_clock),
+                ),
             };
             Body::Prompt(PromptBody {
                 title,
@@ -1583,19 +1603,34 @@ impl PopupWin {
         true
     }
 
-    fn commit(&mut self, ui: &Ui, ok: bool) {
+    fn commit(&mut self, ui: &mut Ui, ok: bool) {
         if self.done {
             return;
         }
-        self.done = true;
-        let Body::Prompt(p) = &self.body else { return };
+        let Body::Prompt(p) = &mut self.body else {
+            return;
+        };
         let name = self
             .edit
             .as_ref()
             .map(|e| e.text(ui).trim().to_string())
             .unwrap_or_default();
+        if ok && p.what == PromptFor::SleepAt {
+            let Some(time) = Sleep::next_clock(&name) else {
+                // Not a time: say how to write one, and let them.
+                p.title = tr("Like 23:30 or 11:30 pm", "例如 23:30 或 晚上11:30").into();
+                if let Some(edit) = &self.edit {
+                    edit.focus_select_all(ui);
+                }
+                ui.invalidate();
+                return;
+            };
+            self.sh.cmd(Command::SleepAt(time));
+        }
+        self.done = true;
         if ok && !name.is_empty() {
             match &p.what {
+                PromptFor::SleepAt => {}
                 PromptFor::NewPlaylist => self.sh.cmd(Command::NewPlaylist(name)),
                 PromptFor::NewWith(rows) => self
                     .sh

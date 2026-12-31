@@ -123,7 +123,7 @@ fn goes_on(a: &TrackInfo, b: &TrackInfo) -> bool {
             && text::fold_case(&a.artist) == text::fold_case(&b.artist)
             && text::natural_compare(&a.path, &b.path).is_lt()
     };
-    later && Library::album_key(a) == Library::album_key(b)
+    later && Library::same_album(a, b)
 }
 
 /// The albums that the songs at `places` play in, of a queue of `len` songs

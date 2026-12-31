@@ -1352,6 +1352,7 @@ impl ViewModel for FakeModel {
                 let end = Instant::now() + Duration::from_secs(u64::from(min) * 60);
                 self.settings.sleep = Some(Sleep::At(min, end));
             }
+            Command::SleepAt(time) => self.settings.sleep = Some(Sleep::Clock(time)),
             Command::SleepAtSongEnd => self.settings.sleep = Some(Sleep::SongEnd),
             Command::SleepOff => self.settings.sleep = None,
             Command::SetResume(on) => self.settings.resume = on,

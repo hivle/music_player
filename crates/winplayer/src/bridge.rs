@@ -1588,6 +1588,7 @@ impl ViewModel for Bridge {
             Command::SetSameLoudness(on) => self.call(|a| a.set_same_loudness(on)),
             Command::SetAlbumSort(s) => self.call(|a| a.set_album_sort(s)),
             Command::SleepIn(minutes) => self.call(|a| a.sleep_in(minutes)),
+            Command::SleepAt(time) => self.call(|a| a.sleep_at(time)),
             Command::SleepAtSongEnd => self.call(App::sleep_at_song_end),
             Command::SleepOff => self.call(App::sleep_off),
             Command::SetResume(on) => self.call(|a| a.set_resume_on_start(on)),

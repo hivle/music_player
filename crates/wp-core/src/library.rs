@@ -53,6 +53,12 @@
 //!   whatever their track artists (compilations without an album artist);
 //!   the same title in different folders gives different albums.
 //!
+//! * Then albums of the same title by "A" and "A, B" ("A; B", "A、B"), or by
+//!   "A, B" and "A, C", are joined to one of A, if the library has an artist A
+//!   without others. (So "Earth, Wind & Fire" stays one name. An album all by
+//!   "A, B" stays theirs.) [`Library::album_key`] does not know of this; look
+//!   the album up in the library.
+//!
 //! "Folded" is [`text::fold_case`] of the [`text::trim`]med tag, so case,
 //! fullwidth forms and katakana / hiragana do not split an album.
 //!
@@ -484,6 +490,46 @@ fn without_guests(name: &str) -> &str {
         return if has_text(main) { main } else { name };
     }
     name
+}
+
+/// The first of several artists in a folded name ("a, b", "a; b", "a、b"), or
+/// `None` if there is one only.
+fn first_of_several(folded: &str) -> Option<&str> {
+    let (first, rest) = folded.split_once([',', ';', '、'])?;
+    let first = text::trim(first);
+    (has_text(first) && has_text(rest)).then_some(first)
+}
+
+/// The first artists of the names in `tracks` that list several, if they are
+/// there on their own too: "a, b" is then a with b. (Nobody is called
+/// "earth" where "earth, wind & fire" is one name.) Folded.
+fn leaders(tracks: &[TrackInfo]) -> HashSet<String> {
+    let mut names: HashSet<&str> = HashSet::new();
+    for t in tracks {
+        names.insert(&t.artist);
+        names.insert(&t.album_artist);
+    }
+    let folded: HashSet<String> = names
+        .iter()
+        .map(|n| without_guests(&text::fold_case(n)).to_owned())
+        .collect();
+    folded
+        .iter()
+        .filter_map(|n| first_of_several(n))
+        .filter(|&n| folded.contains(n))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The first artist of the folded `name` if it is one of `leaders`.
+fn leader<'a>(name: &'a str, leaders: &HashSet<String>) -> Option<&'a str> {
+    first_of_several(name).filter(|&n| leaders.contains(n))
+}
+
+/// How the first of several artists is written in `name`.
+fn first_as_written(name: &str) -> &str {
+    let end = name.find([',', '，', ';', '；', '、', '､']);
+    text::trim(&name[..end.unwrap_or(name.len())])
 }
 
 /// The one name for spellings that differ in their guests only: one that has
@@ -1162,10 +1208,14 @@ impl Library {
         self.track_album.get(track_index).copied()
     }
 
-    /// The album with this [`key`](Album::key).
+    /// The album with this [`key`](Album::key), or with a song that has it as
+    /// its [`album_key`](Self::album_key).
     pub fn find_album(&self, key: &str) -> Option<usize> {
         let &i = self.album_index.get(&album_hash(key))?;
-        (self.albums.get(i)?.key == key).then_some(i)
+        let album = self.albums.get(i)?;
+        // (By the key of a song that was joined to it, too.)
+        let has = |&t: &usize| Library::album_key(&self.tracks[t]) == key;
+        (album.key == key || album.tracks.iter().any(has)).then_some(i)
     }
 
     /// The track of the file `path` (a CUE sub-track: the one starting at
@@ -1316,6 +1366,21 @@ impl Library {
         key.push('\x1f');
         key.push_str(&album);
         key
+    }
+
+    /// Whether two songs, one played after the other, are of one album: the
+    /// same key, or album artists that begin with the same of several.
+    pub fn same_album(a: &TrackInfo, b: &TrackInfo) -> bool {
+        if Library::album_key(a) == Library::album_key(b) {
+            return true;
+        }
+        let first = |t: &TrackInfo| {
+            let f = text::fold_case(&t.album_artist);
+            let f = without_guests(&f);
+            first_of_several(f).unwrap_or(f).to_owned()
+        };
+        let (p, q) = (first(a), first(b));
+        !p.is_empty() && p == q && has_text(&a.album) && fold(&a.album) == fold(&b.album)
     }
 
     /// The artist to show for the album of `t` when the library has no such
@@ -1520,6 +1585,53 @@ impl Library {
             members[a].push(i);
         }
 
+        // "A, B" and "A" (or "A, C"): one album of A, if there is such an A.
+        // The keys of the joined ones still find it.
+        let leaders = leaders(tracks);
+        let mut also: Vec<(u64, usize)> = Vec::new();
+        let mut joined: HashMap<usize, String> = HashMap::new();
+        if !leaders.is_empty() {
+            let mut of_leader: HashMap<String, usize> = HashMap::new();
+            // Those of A alone first, then the first of the others.
+            for several in [false, true] {
+                for a in 0..members.len() {
+                    let t = &tracks[members[a][0]];
+                    let artist = text::fold_case(&t.album_artist);
+                    let artist = without_guests(&artist);
+                    let album = fold(&t.album);
+                    let lead = leader(artist, &leaders);
+                    if album.is_empty() || lead.is_some() != several {
+                        continue;
+                    }
+                    let name = lead.unwrap_or(artist);
+                    if !leaders.contains(name) {
+                        continue;
+                    }
+                    let key = format!("{name}\x1f{album}");
+                    let into = *of_leader.entry(key.clone()).or_insert(a);
+                    if into != a {
+                        also.push((self.meta[members[into][0]].album, into));
+                        joined.insert(into, key);
+                        also.push((self.meta[members[a][0]].album, into));
+                        let more = std::mem::take(&mut members[a]);
+                        members[into].extend(more);
+                    }
+                }
+            }
+        }
+        // (Where each went, without the emptied ones.)
+        let mut place = vec![0; members.len()];
+        let mut full = 0;
+        for (a, mem) in members.iter().enumerate() {
+            place[a] = full;
+            full += usize::from(!mem.is_empty());
+        }
+        members.retain(|m| !m.is_empty());
+        for (_, a) in &mut also {
+            *a = place[*a];
+        }
+        let joined = joined.into_iter().map(|(a, key)| (place[a], key));
+
         // Per album: track order and fields.
         let mut albums: Vec<Album> = Vec::with_capacity(members.len());
         for mem in &mut members {
@@ -1532,7 +1644,10 @@ impl Library {
                     .then_with(|| p.path.cmp(&q.path))
                     .then_with(|| p.start.total_cmp(&q.start))
             });
-            albums.push(self.album_fields(mem));
+            albums.push(self.album_fields(mem, &leaders));
+        }
+        for (a, key) in joined {
+            albums[a].key = key;
         }
 
         // Album order: artist → title → key, on precomputed natural keys.
@@ -1576,13 +1691,22 @@ impl Library {
         for (i, a) in self.albums.iter().enumerate() {
             self.album_index.insert(album_hash(&a.key), i);
         }
+        if !also.is_empty() {
+            let mut now = vec![0; order.len()];
+            for (i, &a) in order.iter().enumerate() {
+                now[a] = i;
+            }
+            for (key, a) in also {
+                self.album_index.entry(key).or_insert(now[a]);
+            }
+        }
         self.track_hay = OnceLock::new();
         self.album_hay = OnceLock::new();
     }
 
     /// The fields of the album made of `mem` (track indices, album order);
     /// `tracks` stays empty.
-    fn album_fields(&self, mem: &[usize]) -> Album {
+    fn album_fields(&self, mem: &[usize], leaders: &HashSet<String>) -> Album {
         let tracks = &self.tracks;
         let first = &tracks[mem[0]];
         let mut al = Album {
@@ -1607,7 +1731,25 @@ impl Library {
             al.added = al.added.max(self.meta[ti].mtime);
         }
         if !album_artists.is_empty() {
-            main_name(&album_artists).clone_into(&mut al.artist);
+            // Joined ones: the one that is A's own, if there is one.
+            let own = |n: &&str| {
+                let f = text::fold_case(n);
+                leader(without_guests(&f), leaders).is_none()
+            };
+            let of_a: Vec<&str> = album_artists.iter().copied().filter(own).collect();
+            let one = album_artists
+                .iter()
+                .map(|n| without_guests(&text::fold_case(n)).to_owned())
+                .collect::<HashSet<_>>()
+                .len()
+                == 1;
+            al.artist = if one {
+                main_name(&album_artists).to_owned()
+            } else if of_a.is_empty() {
+                first_as_written(album_artists[0]).to_owned()
+            } else {
+                main_name(&of_a).to_owned()
+            };
             return al;
         }
         // Majority track artist, else "Various Artists". Count exact
@@ -1634,6 +1776,7 @@ impl Library {
         for (ar, count) in spellings {
             let f = text::fold_case(ar);
             let f = without_guests(&f);
+            let f = leader(f, leaders).unwrap_or(f);
             match folded.iter_mut().find(|x| x.0 == f) {
                 Some(x) => {
                     x.1 += count;
@@ -1649,7 +1792,21 @@ impl Library {
             }
         }
         al.artist = if folded[best].1 * 2 > with_artist {
-            main_name(&folded[best].2).to_owned()
+            let all = &folded[best].2;
+            // ("A, B" counts for A; it is shown so if all of them are.)
+            let of_a: Vec<&str> = (all.iter().copied())
+                .filter(|n| leader(without_guests(&text::fold_case(n)), leaders).is_none())
+                .collect();
+            if !of_a.is_empty() {
+                main_name(&of_a).to_owned()
+            } else if all
+                .iter()
+                .all(|n| text::fold_case(n) == text::fold_case(all[0]))
+            {
+                main_name(all).to_owned()
+            } else {
+                first_as_written(all[0]).to_owned()
+            }
         } else {
             VARIOUS_ARTISTS.to_owned()
         };

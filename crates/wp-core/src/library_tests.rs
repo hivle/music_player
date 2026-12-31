@@ -373,7 +373,7 @@ fn check_consistent(lib: &Library) {
             assert_eq!(i, next, "tracks laid out album by album");
             next += 1;
             assert_eq!(lib.album_of_track(i), Some(a));
-            assert_eq!(Library::album_key(&tracks[i]), al.key);
+            assert_eq!(lib.find_album(&Library::album_key(&tracks[i])), Some(a));
             assert_eq!(lib.find_track(&tracks[i].path, tracks[i].start), Some(i));
             dur += tracks[i].duration;
         }
@@ -604,6 +604,75 @@ fn an_album_with_guests_is_one_album_of_the_artist() {
         Library::album_artist(&tr("/x/1.mp3", "Alb", "Bo", " ")),
         "Bo"
     );
+}
+
+/// "A, B" is two artists where there is an A, and one name elsewhere.
+#[test]
+fn several_artists_do_not_split_an_album() {
+    let d = TempDir::new("several");
+    let song = |file: &str, artist, aa, album, track| {
+        let tag = Tag {
+            track,
+            album_artist: aa,
+            ..t(file, artist, album)
+        };
+        mp3(&d, &format!("m/{file}.mp3"), 0, tag);
+    };
+    song("D1/1", "Ann, Bo", "Ann, Bo", "Alb", 1);
+    song("D2/2", "Ann", "Ann", "Alb", 2);
+    song("D3/3", "Ann; Cy", "ANN; Cy", "alb", 3);
+    song("D4/4", "Ann", "Ann feat. Dee", "Alb", 4);
+    // All of it by both; and with different ones.
+    song("E/1", "Ann, Bo", "Ann, Bo", "Both", 1);
+    song("E/2", "Ann, Bo", "Ann, Bo", "Both", 2);
+    song("F/1", "Ann，Bo", "Ann，Bo", "Duets", 1);
+    song("F/2", "Ann、Cy", "Ann、Cy", "Duets", 2);
+    // One name, though there is another band that begins like it.
+    song("G/1", "Earth, Wind & Fire", "Earth, Wind & Fire", "Gold", 1);
+    song("G/2", "Earth, Wind", "Earth, Wind and Fire", "Gold", 2);
+    // By the artists of the songs.
+    song("H/1", "Ann, Bo", "", "Mix", 1);
+    song("H/2", "Ann, Cy", "", "Mix", 2);
+    song("H/3", "Ann", "", "Mix", 3);
+    song("H/4", "Eve", "", "Mix", 4);
+    let mut lib = Library::new();
+    lib.set_folders(vec![d.path("m")]);
+    scan_and_apply(&mut lib, None);
+    check_consistent(&lib);
+    let got: Vec<_> = (lib.albums().iter())
+        .map(|a| (a.artist.as_str(), a.title.as_str(), a.tracks.len()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Ann", "Alb", 4),
+            ("Ann", "Duets", 2),
+            ("Ann", "Mix", 4),
+            ("Ann, Bo", "Both", 2),
+            ("Earth, Wind & Fire", "Gold", 1),
+            ("Earth, Wind and Fire", "Gold", 1),
+        ]
+    );
+    assert_eq!(lib.albums()[0].key, "ann\x1falb");
+    assert_eq!(lib.albums()[1].key, "ann\x1fduets");
+    // In order, with their own artists, and found by all of them.
+    let album = &lib.albums()[0];
+    let artists: Vec<_> = (album.tracks.iter())
+        .map(|&i| lib.tracks()[i].artist.as_str())
+        .collect();
+    assert_eq!(artists, ["Ann, Bo", "Ann", "Ann; Cy", "Ann"]);
+    assert_eq!(lib.search_albums("alb cy"), [0]);
+    // Every song's own key finds the album it is in.
+    for (i, t) in lib.tracks().iter().enumerate() {
+        let found = lib.find_album(&Library::album_key(t));
+        assert_eq!(found, lib.album_of_track(i), "{}", t.path);
+    }
+    // Two songs one after the other.
+    let of = |aa, album| tr("/x/1.mp3", album, "", aa);
+    let same = |a, b| Library::same_album(&of(a, "Alb"), &of(b, "alb"));
+    assert!(same("Ann", "ann, Bo") && same("Ann, Bo", "Ann, Cy") && same("Ann", "Ann"));
+    assert!(!same("Bo", "Ann, Bo") && !same("Ann", "Anna, Bo"));
+    assert!(!Library::same_album(&of("Ann", "X"), &of("Ann, Bo", "Y")));
 }
 
 #[test]

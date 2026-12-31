@@ -637,6 +637,8 @@ pub enum Command {
     SetAlbumSort(AlbumSort),
     /// Pause the music in so many minutes.
     SleepIn(u32),
+    /// Pause the music at a time of day (Unix seconds).
+    SleepAt(i64),
     /// Stop the music at the end of the song.
     SleepAtSongEnd,
     /// Sleep timer off.
