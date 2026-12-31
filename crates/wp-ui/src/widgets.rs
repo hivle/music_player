@@ -739,7 +739,9 @@ impl Widget for SeekBar {
 // Tabs
 // ---------------------------------------------------------------------------
 
-/// The tab strip with equal-width tabs. Emits `Selected(index)`.
+/// The tab strip with equal-width tabs, or, where a label would not fit
+/// that way, as wide as they need. Where even that is too much there are no
+/// icons. Emits `Selected(index)`.
 pub struct Tabs {
     /// Shared widget state.
     pub base: WidgetBase,
@@ -763,11 +765,37 @@ impl Tabs {
 
     /// Border box of tab `i`.
     pub fn tab_rect(&self, i: usize) -> Rect {
-        layout::tab_rect(self.base.rect, self.items.len(), i, self.selected)
+        self.place().0[i]
+    }
+
+    /// The tabs, and whether there is room for their icons.
+    fn place(&self) -> (Vec<Rect>, bool) {
+        let (r, n) = (self.base.rect, self.items.len());
+        let equal = |i| layout::tab_rect(r, n, i, self.selected);
+        // (Bold as the selected one is: they do not move when it changes.)
+        let bold = TextStyle::role(Font::Tab).weight(Font::Tab.spec().alt_weight);
+        let width = |l: &(Icon, String)| 18.0 + 6.0 + gfx::measure(&l.1, &bold.no_ellipsis()).0;
+        let need: Vec<f32> = self.items.iter().map(width).collect();
+        let most = need.iter().copied().fold(0.0, f32::max);
+        let room = r.w() - 16.0 - 2.0 * (n.max(1) - 1) as f32;
+        let sum: f32 = need.iter().sum();
+        let even = most <= room / n.max(1) as f32;
+        if even || sum > room {
+            return ((0..n).map(equal).collect(), even);
+        }
+        let more = (room - sum) / n as f32;
+        let mut x = r.l + 8.0;
+        let tabs = need.iter().enumerate().map(|(i, w)| {
+            let l = x;
+            x += w + more + 2.0;
+            let own = equal(i);
+            Rect::new(l.round(), own.t, (l + w + more).round(), own.b)
+        });
+        (tabs.collect(), true)
     }
 
     fn index_at(&self, x: f32, y: f32) -> Option<usize> {
-        (0..self.items.len()).find(|&i| self.tab_rect(i).contains(x, y))
+        self.place().0.iter().position(|r| r.contains(x, y))
     }
 }
 
@@ -777,9 +805,11 @@ impl Widget for Tabs {
     fn paint(&self, p: &mut Painter) {
         skin::tab_strip(p, self.base.rect);
         let t = p.theme;
+        let (tabs, icons) = self.place();
+        let icon_w = if icons { 18.0 } else { 0.0 };
         for (i, (icon, label)) in self.items.iter().enumerate() {
             let sel = i == self.selected;
-            let r = self.tab_rect(i);
+            let r = tabs[i];
             let text = skin::tab(p, r, sel, self.hover == Some(i) && !sel);
             let font = if sel {
                 TextStyle::role(Font::Tab).weight(Font::Tab.spec().alt_weight)
@@ -788,7 +818,7 @@ impl Widget for Tabs {
             }
             .no_ellipsis();
             let (tw, _) = gfx::measure(label, &font);
-            let content = 14.0 + 4.0 + tw;
+            let content = icon_w + tw;
             let x = (r.cx() - content / 2.0).round();
             let (top, bottom) = if sel {
                 (r.t + 1.0, r.b - 2.0)
@@ -796,15 +826,13 @@ impl Widget for Tabs {
                 (r.t + 1.0, r.b)
             };
             let cy = (top + bottom) / 2.0;
-            icons::draw(
-                p,
-                *icon,
-                Rect::xywh(x, (cy - 7.0).round(), 14.0, 14.0),
-                text,
-            );
+            if icons {
+                let at = Rect::xywh(x, (cy - 7.0).round(), 14.0, 14.0);
+                icons::draw(p, *icon, at, text);
+            }
             p.text_drop(
                 label,
-                Rect::new(x + 18.0, cy - 10.0, r.r, cy + 10.0),
+                Rect::new(x + icon_w, cy - 10.0, r.r, cy + 10.0),
                 &font,
                 text,
                 t.c(C::TextDrop),

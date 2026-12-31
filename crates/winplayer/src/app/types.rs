@@ -192,6 +192,8 @@ pub enum Tab {
     Playlist,
     /// The album list.
     Albums,
+    /// The artist list.
+    Artists,
     /// Every track.
     Songs,
     /// Play history.
@@ -200,7 +202,13 @@ pub enum Tab {
 
 impl Tab {
     /// Every tab.
-    pub const ALL: [Tab; 4] = [Tab::Playlist, Tab::Albums, Tab::Songs, Tab::History];
+    pub const ALL: [Tab; 5] = [
+        Tab::Playlist,
+        Tab::Albums,
+        Tab::Artists,
+        Tab::Songs,
+        Tab::History,
+    ];
 
     pub(crate) fn index(self) -> usize {
         self as usize
@@ -429,6 +437,8 @@ pub struct Nav {
     pub tab: Tab,
     /// Albums tab: the opened album page ([`wp_core::library::Album::key`]).
     pub album: Option<String>,
+    /// Artists tab: the opened artist ([`wp_core::artists::Artist::key`]).
+    pub artist: Option<String>,
     /// The playlist shown on the Playlist tab.
     pub playlist: Option<PlaylistId>,
     /// The Lyrics view is open (it covers the tabs; "Back to `tab`").
@@ -442,6 +452,7 @@ impl Default for Nav {
         Nav {
             tab: Tab::Albums,
             album: None,
+            artist: None,
             playlist: None,
             lyrics: false,
             mini: false,

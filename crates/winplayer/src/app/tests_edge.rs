@@ -2228,7 +2228,7 @@ fn one_wake_per_kind_until_it_is_handled() {
     h.app.set_modes(h.app.modes());
     h.app.set_mini(false);
     h.app.set_lyrics_view(false);
-    h.app.close_album();
+    h.app.close_page();
     h.app.set_ui_visible(false);
     h.app.set_close_to_tray(false);
     h.app.set_resume_on_start(true);

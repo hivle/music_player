@@ -455,6 +455,7 @@ impl FakeModel {
                 less_motion: false,
                 bars: true,
                 same_loudness: true,
+                artists_tab: false,
                 sleep: None,
                 album_sort: AlbumSort::Artist,
                 resume: true,
@@ -748,6 +749,50 @@ impl FakeModel {
                     songs: 1204,
                 };
             }
+            (Tab::Artists, _) if self.view.artist.is_none() => {
+                d.kind = ListKind::Artists;
+                let mut names: Vec<&str> = ALBUMS.iter().map(|a| a.artist).collect();
+                names.sort_unstable();
+                names.dedup();
+                for name in names {
+                    let of: Vec<usize> = (0..ALBUMS.len())
+                        .filter(|&i| ALBUMS[i].artist == name)
+                        .collect();
+                    d.rows.push(Row::Album {
+                        title: name.into(),
+                        artist: super::text::albums(of.len()),
+                        year: 0,
+                        songs: of.iter().map(|&i| ALBUMS[i].tracks.len()).sum(),
+                        cover: cover_of(of[0]),
+                    });
+                    map.push(Some((of[0], 0)));
+                }
+                d.summary = Summary::Artists {
+                    artists: d.rows.len(),
+                    songs: 1204,
+                };
+            }
+            (Tab::Artists, _) => {
+                d.kind = ListKind::Songs;
+                let all = (0..ALBUMS.len())
+                    .flat_map(|a| (0..ALBUMS[a].tracks.len()).map(move |t| (a, t)))
+                    .filter(|&s| self.view.artist.as_deref() == Some(artist_of(s)));
+                for s in all.filter(|&s| self.matches(s)) {
+                    if self.playing == Some(s) {
+                        d.playing = Some(d.rows.len());
+                    }
+                    let mut row = self.track_row(s, 0, "");
+                    if let Row::Track { artist, .. } = &mut row {
+                        *artist = ALBUMS[s.0].title.into();
+                    }
+                    d.rows.push(row);
+                    map.push(Some(s));
+                }
+                d.summary = Summary::Songs {
+                    songs: d.rows.len(),
+                    seconds: 754,
+                };
+            }
             (Tab::Songs, _) => {
                 d.kind = ListKind::Songs;
                 for &s in SONGS_AZ.iter().filter(|s| self.matches(**s)) {
@@ -924,6 +969,8 @@ impl ViewModel for FakeModel {
             title: title.into(),
             artist: artist_of(s).into(),
             album: a.title.into(),
+            album_page: true,
+            credits: vec![0..artist_of(s).len()],
             year: a.year,
             cover: cover_of(s.0),
             lrc_name: format!("{title}.lrc"),
@@ -1111,10 +1158,34 @@ impl ViewModel for FakeModel {
                 self.view.tab = t;
                 self.view.lyrics = false;
                 self.view.album = None;
+                self.view.artist = None;
                 self.view.search.clear();
                 self.invalidate_list();
             }
             Command::SetLyrics(on) => self.view.lyrics = on,
+            Command::PlayingAlbum => {
+                if let Some(s) = self.playing {
+                    self.view.tab = Tab::Albums;
+                    self.view.lyrics = false;
+                    self.view.artist = None;
+                    self.view.album = Some(ALBUMS[s.0].title.into());
+                    self.view.search.clear();
+                    self.invalidate_list();
+                }
+            }
+            Command::OpenArtist(name) => {
+                self.view.tab = Tab::Artists;
+                self.view.lyrics = false;
+                self.view.album = None;
+                self.view.artist = Some(name);
+                self.view.search.clear();
+                self.invalidate_list();
+            }
+            Command::OpenAlbum(r) if self.view.tab == Tab::Artists => {
+                if let Some(&(a, _)) = self.songs_of(&r).first() {
+                    self.apply(Command::OpenArtist(ALBUMS[a].artist.into()));
+                }
+            }
             Command::OpenAlbum(r) => {
                 if let Some(&(a, _)) = self.songs_of(&r).first() {
                     self.view.album = Some(ALBUMS[a].title.into());
@@ -1124,6 +1195,7 @@ impl ViewModel for FakeModel {
             }
             Command::CloseAlbum => {
                 self.view.album = None;
+                self.view.artist = None;
                 self.invalidate_list();
             }
             Command::Search(s) => {
@@ -1340,6 +1412,7 @@ impl ViewModel for FakeModel {
                 }
             }
             Command::SetTrayOnly(on) => self.settings.tray_only = on,
+            Command::SetArtistsTab(on) => self.settings.artists_tab = on,
             Command::SetBars(on) => self.settings.bars = on,
             Command::SetPlaylistView(id, v) => {
                 self.views.retain(|x| x.0 != id);

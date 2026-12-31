@@ -41,6 +41,8 @@ pub enum Icon {
     Playlist,
     /// Albums tab (disc), 14.
     Albums,
+    /// Artists tab (head and shoulders), 14.
+    Artists,
     /// Songs tab (two notes), 14.
     Songs,
     /// History tab (clock), 14.
@@ -110,6 +112,7 @@ impl Icon {
             | Icon::Locate
             | Icon::Playlist
             | Icon::Albums
+            | Icon::Artists
             | Icon::Songs => (14.0, 14.0),
             Icon::History | Icon::Back | Icon::Disc => (14.0, 14.0),
             Icon::Repeat | Icon::RepeatOne => (18.0, 16.0),
@@ -157,6 +160,7 @@ const DD: &str = "M0 0 H7 L3.5 4 Z";
 const SB_UP: &str = "M0 4 H7 L3.5 0 Z";
 const LOGO_FLAG: &str = "M8.4 3.9 L13.4 5.3 V8.2 L9.8 7.1 V5.8 Z";
 const PLAYLIST_FLAG: &str = "M10.5 10.6 V4.8 L13.2 5.7 V7.5 L11.7 7 V10.6 Z";
+const ARTIST_BODY: &str = "M1.6 13 C1.6 9.6 4 8 7 8 C10 8 12.4 9.6 12.4 13 Z";
 const SONGS_BEAM: &str = "M4.9 2.5 L11.8 1.2 V3.9 L4.9 5.2 Z";
 const HISTORY_HANDS: &str = "M7 3.9 V7.2 L9.4 8.6";
 const SHUFFLE_A: &str = "M1 4.5 H3.6 L9.4 11.5 H12.5";
@@ -368,6 +372,14 @@ pub fn draw(p: &mut Painter, icon: Icon, dest: Rect, color: Rgba) {
             let bs = blue_stroke(p);
             stroke_ellipse_w(p, circle(7.0, 7.0, 2.7), bs, 0.6);
             p.fill_ellipse(circle(7.0, 7.0, 0.9), Rgba::WHITE);
+        }
+        Icon::Artists => {
+            let blue = Fill::Pair(t.icon(IconGrad::Blue));
+            let bs = blue_stroke(p);
+            p.fill_path(ARTIST_BODY, blue);
+            p.stroke_path(ARTIST_BODY, bs, 0.7, Stroke::Round);
+            p.fill_ellipse(circle(7.0, 4.2, 2.9), blue);
+            stroke_ellipse_w(p, circle(7.0, 4.2, 2.9), bs, 0.7);
         }
         Icon::Songs => {
             let blue = Fill::Pair(t.icon(IconGrad::Blue));

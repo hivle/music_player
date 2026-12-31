@@ -61,7 +61,7 @@ impl Repeat {
     }
 }
 
-/// The four tabs under the play bar.
+/// The five tabs under the play bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Tab {
     /// The playlist shown in the picker.
@@ -69,6 +69,8 @@ pub enum Tab {
     Playlist,
     /// Library albums (and an opened album).
     Albums,
+    /// Artists of the library (and an opened one).
+    Artists,
     /// Every song, A–Z.
     Songs,
     /// Play history, newest first, grouped by day.
@@ -77,15 +79,22 @@ pub enum Tab {
 
 impl Tab {
     /// All tabs in strip order.
-    pub const ALL: [Tab; 4] = [Tab::Playlist, Tab::Albums, Tab::Songs, Tab::History];
+    pub const ALL: [Tab; 5] = [
+        Tab::Playlist,
+        Tab::Albums,
+        Tab::Artists,
+        Tab::Songs,
+        Tab::History,
+    ];
 
     /// Position in the strip.
     pub fn index(self) -> usize {
         match self {
             Tab::Playlist => 0,
             Tab::Albums => 1,
-            Tab::Songs => 2,
-            Tab::History => 3,
+            Tab::Artists => 2,
+            Tab::Songs => 3,
+            Tab::History => 4,
         }
     }
 }
@@ -127,6 +136,8 @@ pub struct ViewState {
     pub lyrics: bool,
     /// Albums tab: the title of the opened album page (`None` = album list).
     pub album: Option<String>,
+    /// Artists tab: the name of the opened artist (`None` = artist list).
+    pub artist: Option<String>,
     /// The playlist shown on the Playlist tab ([`PlaylistEntry::id`]).
     pub playlist: u64,
     /// Search text of the list on screen ("" = none).
@@ -137,6 +148,13 @@ pub struct ViewState {
     pub located: u32,
     /// No music in the library and nothing playing: the empty state.
     pub empty_library: bool,
+}
+
+impl ViewState {
+    /// The title of the opened page of an album or artist.
+    pub fn page(&self) -> Option<&String> {
+        self.album.as_ref().or(self.artist.as_ref())
+    }
 }
 
 /// Transport, volume and modes; read on every tick while playing.
@@ -172,6 +190,10 @@ pub struct NowPlaying {
     pub artist: String,
     /// Album.
     pub album: String,
+    /// It is of an album of the library ([`Command::PlayingAlbum`]).
+    pub album_page: bool,
+    /// Where the artists of the library are in `artist` (byte ranges).
+    pub credits: Vec<std::ops::Range<usize>>,
     /// Year (0 = unknown).
     pub year: i32,
     /// Its cover.
@@ -216,7 +238,7 @@ pub enum Row {
         number: u32,
         /// Title.
         title: String,
-        /// Artist (Songs / History column).
+        /// Artist (Songs / History column); on an artist's page the album.
         artist: String,
         /// Length in seconds (0 = unknown).
         seconds: u32,
@@ -228,7 +250,8 @@ pub enum Row {
         /// 1; 0 in the other lists).
         plays: u32,
     },
-    /// An album of the Albums list.
+    /// An album of the Albums list, or an artist of the Artists list (the
+    /// name, and the number of albums in place of the artist).
     Album {
         /// Title.
         title: String,
@@ -258,9 +281,11 @@ pub enum ListKind {
     Playlist,
     /// Library albums (44px rows).
     Albums,
+    /// Library artists (rows as those of the albums).
+    Artists,
     /// An opened album: one group, numbers.
     Album,
-    /// Every song: cover, title, artist, time.
+    /// Every song, or those of an artist: cover, title, artist, time.
     Songs,
     /// Play history: day headers, cover, title, artist, clock time.
     History,
@@ -283,6 +308,13 @@ pub enum Summary {
     Albums {
         /// Albums.
         albums: usize,
+        /// Songs.
+        songs: usize,
+    },
+    /// "86 artists · 1,204 songs".
+    Artists {
+        /// Artists.
+        artists: usize,
         /// Songs.
         songs: usize,
     },
@@ -437,6 +469,8 @@ pub struct SettingsState {
     pub bars: bool,
     /// Every song plays equally loud.
     pub same_loudness: bool,
+    /// "Artists tab".
+    pub artists_tab: bool,
     /// The sleep timer, while it is on.
     pub sleep: Option<Sleep>,
     /// The order of the Albums tab.
@@ -531,9 +565,13 @@ pub enum Command {
     SetTab(Tab),
     /// Open / close the Lyrics view.
     SetLyrics(bool),
-    /// Albums tab: open the album of this row (album page).
+    /// Open the album or artist of this row (its page).
     OpenAlbum(Rows),
-    /// Leave the album page (back to the album list).
+    /// Open the album of the song playing now.
+    PlayingAlbum,
+    /// Open the page of the artist with this name.
+    OpenArtist(String),
+    /// Leave the page of an album or artist (back to the list).
     CloseAlbum,
     /// Search text of the list on screen changed (as you type).
     Search(String),
@@ -625,6 +663,8 @@ pub enum Command {
     SetMenuBarTitle(bool),
     /// "Show only in the tray" on / off.
     SetTrayOnly(bool),
+    /// "Artists tab" on / off.
+    SetArtistsTab(bool),
     /// "Jumping bars" on / off.
     SetBars(bool),
     /// "Same loudness for every song" on / off.

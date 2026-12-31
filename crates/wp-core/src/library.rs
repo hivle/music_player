@@ -445,7 +445,7 @@ fn album_folder(path: &str) -> &str {
     dir
 }
 
-fn fold(s: &str) -> String {
+pub(crate) fn fold(s: &str) -> String {
     text::fold_case(text::trim(s))
 }
 
@@ -455,7 +455,7 @@ const GUEST_WORDS: [&str; 3] = ["featuring", "feat", "ft"];
 /// `name` without its guests: what comes before "feat.", "ft." or
 /// "featuring" (a word of its own, also after a bracket; fullwidth ones too).
 /// All of it if there are none, or nothing before them.
-fn without_guests(name: &str) -> &str {
+pub(crate) fn without_guests(name: &str) -> &str {
     let name = text::trim(name);
     // Every character as a plain small one.
     let plain = |c: char| match c {

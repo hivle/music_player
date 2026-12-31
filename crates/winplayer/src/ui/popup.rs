@@ -929,6 +929,13 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                     ),
                     |e| e.mark = check(st.bars),
                 ),
+                with(
+                    entry(
+                        tr("Artists tab", "歌手标签页"),
+                        Act::Cmd(Command::SetArtistsTab(!st.artists_tab)),
+                    ),
+                    |e| e.mark = check(st.artists_tab),
+                ),
                 Item::Sep,
                 with(
                     entry(

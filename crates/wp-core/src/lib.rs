@@ -9,6 +9,7 @@
 //! `cargo test -p wp-core --no-default-features --features lrc`.
 #![forbid(unsafe_code)]
 
+pub mod artists;
 pub mod formats;
 mod ogg;
 pub mod paths;

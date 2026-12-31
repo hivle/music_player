@@ -100,6 +100,40 @@ impl Widget for Hotspot {
     }
 }
 
+/// A name in the header that leads to its album or artist: underlined under
+/// the pointer. (The window paints the text.)
+struct Link {
+    base: WidgetBase,
+    to: Option<Command>,
+}
+
+impl Widget for Link {
+    fn base(&self) -> &WidgetBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut WidgetBase {
+        &mut self.base
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn paint(&self, p: &mut Painter) {
+        if self.base.hovered {
+            let r = self.base.rect;
+            let line = Rect::new(r.l, r.b - 2.0, r.r, r.b - 1.0);
+            p.fill_rect(line, p.theme.c(C::HeaderTitle));
+        }
+    }
+    fn mouse_up(&mut self, cx: &mut Cx, _x: f32, _y: f32, inside: bool) {
+        if inside {
+            cx.emit(EventKind::Clicked);
+        }
+    }
+}
+
 /// A part of the [`Banner`] under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BannerPart {
@@ -383,6 +417,8 @@ impl Widget for Banner {
 struct Ids {
     caption: Option<WidgetId>,
     cover: Option<WidgetId>,
+    /// The [`Link`]s: title, album, artists.
+    links: [Option<WidgetId>; 6],
     lcd: Option<WidgetId>,
     lline: Option<WidgetId>,
     seek: Option<WidgetId>,
@@ -515,6 +551,25 @@ pub(super) fn close_tooltip(s: &SettingsState) -> &'static str {
     text::closing::tooltip(s.background.filter(|_| s.close_to_tray))
 }
 
+/// The tabs of the strip.
+fn shown_tabs(artists: bool) -> Vec<Tab> {
+    let mut v = Tab::ALL.to_vec();
+    v.retain(|&t| artists || t != Tab::Artists);
+    v
+}
+
+fn tab_items(tabs: &[Tab]) -> Vec<(Icon, String)> {
+    let icon = |t| match t {
+        Tab::Playlist => Icon::Playlist,
+        Tab::Albums => Icon::Albums,
+        Tab::Artists => Icon::Artists,
+        Tab::Songs => Icon::Songs,
+        Tab::History => Icon::History,
+    };
+    let item = |&t: &Tab| (icon(t), tab_label(t).to_string());
+    tabs.iter().map(item).collect()
+}
+
 /// What a list without rows says.
 fn empty_list_text(v: &ViewState) -> &'static str {
     if !v.search.trim().is_empty() {
@@ -523,7 +578,7 @@ fn empty_list_text(v: &ViewState) -> &'static str {
     match v.tab {
         Tab::Playlist => tr("This playlist is empty", "这个歌单是空的"),
         Tab::History => tr("Nothing played yet", "还没有播放过歌曲"),
-        Tab::Albums | Tab::Songs => tr("No songs here", "这里没有歌曲"),
+        Tab::Albums | Tab::Artists | Tab::Songs => tr("No songs here", "这里没有歌曲"),
     }
 }
 
@@ -547,6 +602,7 @@ fn tab_label(t: Tab) -> &'static str {
     match t {
         Tab::Playlist => tr("Playlist", "歌单"),
         Tab::Albums => tr("Albums", "专辑"),
+        Tab::Artists => tr("Artists", "歌手"),
         Tab::Songs => tr("Songs", "歌曲"),
         Tab::History => tr("History", "历史"),
     }
@@ -568,6 +624,9 @@ fn summary_text(s: Summary) -> String {
         }
         Summary::Albums { albums, songs } => {
             format!("{} · {}", text::albums(albums), text::songs(songs))
+        }
+        Summary::Artists { artists, songs } => {
+            format!("{} · {}", text::artists(artists), text::songs(songs))
         }
         Summary::Library { songs } => format!("{} · A–Z", text::songs(songs)),
         Summary::History { plays, days } if days <= 1 => {
@@ -631,13 +690,14 @@ fn banner_tooltip(text: &str, notes: &str, clipped: bool) -> Option<String> {
 
 fn search_placeholder(s: &Snap) -> String {
     let v = &s.view;
-    match (v.tab, &v.album) {
+    match (v.tab, v.page()) {
         (Tab::Playlist, _) => {
             let name = s.shown_playlist().map_or("", |p| p.name.as_str());
             format!("{} {name}", tr("Search in", "搜索"))
         }
-        (Tab::Albums, Some(a)) => format!("{} {a}", tr("Search in", "搜索")),
+        (Tab::Albums | Tab::Artists, Some(a)) => format!("{} {a}", tr("Search in", "搜索")),
         (Tab::Albums, None) => tr("Search albums", "搜索专辑").into(),
+        (Tab::Artists, None) => tr("Search artists", "搜索歌手").into(),
         (Tab::Songs, _) => tr(
             "Search all songs by title, artist or album",
             "按歌名、歌手或专辑搜索全部歌曲",
@@ -672,8 +732,14 @@ impl MainWin {
         let mut cov = Hotspot {
             base: WidgetBase::new(c(8.0, 34.0, 64.0, 64.0)),
         };
-        cov.base.tooltip = tr("Show full lyrics", "显示完整歌词").into();
+        cov.base.tooltip = tr("Go to the album", "转到专辑").into();
         ids.cover = Some(ui.add(cov));
+        for id in &mut ids.links {
+            *id = Some(ui.add(Link {
+                base: WidgetBase::new(Rect::default()),
+                to: None,
+            }));
+        }
         ids.lcd = Some(ui.add(Lcd::new(c(80.0, 72.0, 250.0, 26.0))));
         let mut ll = LyricLine::new(c(8.0, 104.0, 322.0, 22.0));
         ll.base.tooltip = tr("Show full lyrics", "显示完整歌词").into();
@@ -733,18 +799,7 @@ impl MainWin {
         ids.repeat = Some(ui.add(repeat));
         ids.lyrics_btn = Some(ui.add(lyrics));
 
-        let tabs = Tab::ALL
-            .iter()
-            .map(|&t| {
-                let icon = match t {
-                    Tab::Playlist => Icon::Playlist,
-                    Tab::Albums => Icon::Albums,
-                    Tab::Songs => Icon::Songs,
-                    Tab::History => Icon::History,
-                };
-                (icon, tab_label(t).to_string())
-            })
-            .collect();
+        let tabs = tab_items(&shown_tabs(false));
         ids.tabs = Some(ui.add(Tabs::new(c(0.0, 194.0, 338.0, 24.0), tabs, 0)));
         let back = Button::new(c(8.0, 197.0, 0.0, 24.0), Some(Icon::Back), "");
         ids.back = Some(ui.add(back));
@@ -832,6 +887,80 @@ impl MainWin {
             .max(add_r + 2.0)
             .round();
         ui.set_rect(id, Rect::xywh(l, self.h - 22.0, 18.0, 18.0));
+    }
+
+    /// Puts the header's links over the names they are for, as
+    /// [`paint_header`](Self::paint_header) draws them.
+    fn place_links(&self, ui: &mut Ui) {
+        let s = self.snap();
+        let right = 330.0 + metrics::stretch(self.w);
+        let mut links: Vec<(Rect, Command, String)> = Vec::new();
+        let mut add = |l: f32, y: f32, w: f32, h: f32, to: Command, tip: String| {
+            let r = (l + w).min(right);
+            if r - l >= 4.0 {
+                links.push((c(l, y + self.top, r - l, h), to, tip));
+            }
+        };
+        if let Some(n) = &s.now {
+            let meta = TextStyle::role(Font::HeaderMeta);
+            // Where `text[at]` begins and how wide it is. (Measured to its
+            // end: spaces at the end of a text have no width.)
+            let span = |text: &str, at: std::ops::Range<usize>| {
+                let w = draw::text_w(&text[at.clone()], &meta);
+                (draw::text_w(&text[..at.end], &meta) - w, w)
+            };
+            if n.album_page {
+                let tip = tr("Go to the album", "转到专辑");
+                let w = draw::text_w(&n.title, &TextStyle::role(Font::HeaderTitle));
+                add(80.0, 33.0, w, 18.0, Command::PlayingAlbum, tip.into());
+                let (artist, before) = if n.artist.is_empty() {
+                    (0.0, "")
+                } else {
+                    (draw::text_w(&n.artist, &meta), " · ")
+                };
+                let (x, w) = span(
+                    &format!("{before}{}", n.album),
+                    before.len()..before.len() + n.album.len(),
+                );
+                add(
+                    80.0 + artist + x,
+                    51.0,
+                    w,
+                    16.0,
+                    Command::PlayingAlbum,
+                    tip.into(),
+                );
+            }
+            for at in &n.credits {
+                let name = &n.artist[at.clone()];
+                let (x, w) = span(&n.artist, at.clone());
+                let tip = if text::is_chinese() {
+                    format!("{name} 的全部歌曲")
+                } else {
+                    format!("All songs by {name}")
+                };
+                add(
+                    80.0 + x,
+                    51.0,
+                    w,
+                    16.0,
+                    Command::OpenArtist(name.into()),
+                    tip,
+                );
+            }
+        }
+        let mut links = links.into_iter();
+        for id in self.ids.links.into_iter().flatten() {
+            let link = links.next();
+            ui.set_visible(id, link.is_some());
+            if let Some((r, to, tip)) = link {
+                ui.set_rect(id, r);
+                ui.update::<Link, _>(id, |l| {
+                    l.to = Some(to);
+                    l.base.tooltip = tip;
+                });
+            }
+        }
     }
 
     fn list_mut<R>(&self, ui: &mut Ui, f: impl FnOnce(&mut List) -> R) -> Option<R> {
@@ -923,7 +1052,7 @@ impl MainWin {
             ui.set_enabled(id, !idle);
         }
         if let Some(id) = ids.cover {
-            ui.set_visible(id, !idle);
+            ui.set_visible(id, s.now.as_ref().is_some_and(|n| n.album_page));
         }
         self.lline_key = None;
         self.update_lyric_line(ui, p.position);
@@ -1026,7 +1155,15 @@ impl MainWin {
         // Tabs / view bar.
         if let Some(id) = ids.tabs {
             ui.set_visible(id, !v.lyrics);
-            ui.update::<Tabs, _>(id, |t| t.selected = v.tab.index());
+            // (On an artist's page without an Artists tab none is selected.)
+            let tabs = shown_tabs(s.settings.artists_tab);
+            let at = tabs.iter().position(|&t| t == v.tab);
+            ui.update::<Tabs, _>(id, |t| {
+                if t.items.len() != tabs.len() {
+                    t.items = tab_items(&tabs);
+                }
+                t.selected = at.unwrap_or(tabs.len());
+            });
         }
         if let Some(id) = ids.back {
             ui.set_visible(id, v.lyrics);
@@ -1045,7 +1182,7 @@ impl MainWin {
 
         // Toolbar.
         let toolbar = !v.lyrics;
-        let album_page = toolbar && v.tab == Tab::Albums && v.album.is_some();
+        let album_page = toolbar && v.page().is_some();
         // The playlist, or the order of the albums.
         let albums = v.tab == Tab::Albums && !album_page;
         let picker = toolbar && (v.tab == Tab::Playlist || albums);
@@ -1075,6 +1212,22 @@ impl MainWin {
         }
         if let Some(id) = ids.album_back {
             ui.set_visible(id, album_page);
+            let (label, tip) = match (v.artist.is_some(), s.settings.artists_tab) {
+                (false, _) => (
+                    tr("Albums", "专辑"),
+                    tr("Back to all albums", "返回全部专辑"),
+                ),
+                (true, true) => (
+                    tr("Artists", "歌手"),
+                    tr("Back to all artists", "返回全部歌手"),
+                ),
+                (true, false) => (tr("Back", "返回"), tr("Back", "返回")),
+            };
+            ui.update::<Button, _>(id, |b| {
+                b.label = label.into();
+                b.base.tooltip = tip.into();
+                b.base.rect.r = b.base.rect.l + b.preferred_width();
+            });
         }
         if let Some(id) = ids.search {
             ui.set_visible(id, toolbar);
@@ -1115,7 +1268,7 @@ impl MainWin {
             let list = s.list.clone();
             let tab_changed = old
                 .as_ref()
-                .is_some_and(|o| o.view.tab != v.tab || o.view.album != v.album);
+                .is_some_and(|o| o.view.tab != v.tab || o.view.page() != v.page());
             let empty_text = empty_list_text(v);
             let located = old.as_ref().is_some_and(|o| o.view.located != v.located);
             let playlist_changed = old.as_ref().is_some_and(|o| o.view.playlist != v.playlist);
@@ -1173,6 +1326,7 @@ impl MainWin {
 
         self.place(ui);
         self.place_locate(ui);
+        self.place_links(ui);
         self.update_animation(ui);
         ui.invalidate();
     }
@@ -1861,6 +2015,7 @@ impl Handler for MainWin {
         }
         self.place(ui);
         self.place_locate(ui);
+        self.place_links(ui);
     }
 
     fn paint(&mut self, ui: &Ui, p: &mut Painter) {
@@ -1998,7 +2153,17 @@ impl Handler for MainWin {
                     self.sh.cmd(Command::Seek(t));
                 }
             }
-            EventKind::Clicked if is(ids.cover) || is(ids.lline) => {
+            EventKind::Clicked if is(ids.cover) => {
+                self.drop_edit(ui);
+                self.sh.cmd(Command::PlayingAlbum);
+            }
+            EventKind::Clicked if ids.links.contains(&Some(e.id)) => {
+                if let Some(to) = ui.get::<Link>(e.id).and_then(|l| l.to.clone()) {
+                    self.drop_edit(ui);
+                    self.sh.cmd(to);
+                }
+            }
+            EventKind::Clicked if is(ids.lline) => {
                 if s.now.is_some() {
                     self.sh.cmd(Command::SetLyrics(true));
                 }
@@ -2043,7 +2208,10 @@ impl Handler for MainWin {
             EventKind::Clicked if is(ids.back) => self.sh.cmd(Command::SetLyrics(false)),
             EventKind::Selected(i) if is(ids.tabs) => {
                 self.drop_edit(ui);
-                self.sh.cmd(Command::SetTab(Tab::ALL[i.min(3)]));
+                let tabs = shown_tabs(s.settings.artists_tab);
+                if let Some(&t) = tabs.get(i) {
+                    self.sh.cmd(Command::SetTab(t));
+                }
             }
             EventKind::Clicked if is(ids.picker) => {
                 let req = match self.snap().view.tab {
@@ -2100,7 +2268,9 @@ impl Handler for MainWin {
         } else if at.is_some() && self.over_bars(ui, x, y) {
             let anchor = Anchor::at(Owner::Main, x, y);
             self.sh.send(Do::Open(PopupReq::Bars, anchor, 0));
-        } else if y < 132.0 + self.top && widget.is_none_or(|w| Some(w) == self.ids.cover) {
+        } else if y < 132.0 + self.top
+            && widget.is_none_or(|w| Some(w) == self.ids.cover || self.ids.links.contains(&Some(w)))
+        {
             let anchor = Anchor::at(Owner::Main, x, y);
             self.sh.send(Do::Open(PopupReq::Settings, anchor, 0));
         }
@@ -2239,10 +2409,10 @@ impl Handler for MainWin {
                 if let Some(ed) = &self.edit {
                     ed.set_text(ui, "");
                 }
-            } else if v.album.is_some() {
+            } else if v.page().is_some() {
                 self.sh.cmd(Command::CloseAlbum);
             }
-        } else if k.vk == VK_BACK && v.album.is_some() && !v.lyrics {
+        } else if k.vk == VK_BACK && v.page().is_some() && !v.lyrics {
             self.sh.cmd(Command::CloseAlbum);
         } else {
             return false;

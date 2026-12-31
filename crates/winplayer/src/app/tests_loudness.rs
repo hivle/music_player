@@ -320,6 +320,12 @@ fn an_album_in_order_is_played_at_one_gain() {
     assert_eq!((s[0], s[1], s[2]), (g[0], own(&h, 1), own(&h, 2)));
     h.app.command(Command::ToggleShuffle);
     assert_eq!(gains(&h), g);
+    // Looking at albums, artists and other lists changes nothing.
+    h.app.open_album("k");
+    h.app.open_artist("band");
+    h.app.close_page();
+    h.app.set_tab(super::super::Tab::History);
+    assert_eq!(gains(&h), g);
     // Another song goes in between: nothing of the album changes.
     let x = [track(&files[3])];
     h.app.play_tracks(&list[..3], 1, Default::default());

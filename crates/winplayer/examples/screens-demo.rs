@@ -1,7 +1,7 @@
 // The real screens (crates/winplayer/src/ui) with the FakeModel: the
 // invented content of docs/design/mockup/data.js, nothing plays.
 //
-//     screens-demo [--screen playlist|albums|songs|history|lyrics|nolyrics|
+//     screens-demo [--screen playlist|albums|artists|artist|songs|history|lyrics|nolyrics|
 //                            menu|options|picker|upnext|empty|mini|minilist|
 //                            ask|uninstall]
 //                  [--pin]
@@ -288,6 +288,11 @@ mod demo {
         match screen.as_str() {
             "albums" => fake.apply(Command::SetTab(Tab::Albums)),
             "songs" => fake.apply(Command::SetTab(Tab::Songs)),
+            "artists" => {
+                fake.apply(Command::SetArtistsTab(true));
+                fake.apply(Command::SetTab(Tab::Artists));
+            }
+            "artist" => fake.apply(Command::OpenArtist("林晓雨".into())),
             "history" => fake.apply(Command::SetTab(Tab::History)),
             "lyrics" => fake.apply(Command::SetLyrics(true)),
             "nolyrics" => {

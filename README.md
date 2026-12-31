@@ -21,6 +21,7 @@ Mini mode, in Cherry Blossom and Midnight:
 ## Features
 
 - **Library:** scans your music folders and shows albums with cover art, plus a Songs list from A to Z. Chinese titles, artists and albums are sorted by pinyin, among the others (林 with L). Albums are sorted by artist, title, year or last added. Songs with a guest ("feat.", or "A, B" where A is known) stay in their artist's album. Search filters as you type.
+- **Albums and artists of the song playing:** click its name or cover to open its album, or an artist's name to see all their songs. Options → "Artists tab" adds a tab with every artist. A song by "A, B" is listed under both.
 - **History:** what you played on each day, most recent first, and how often. While you play songs from there, the list stands still. It keeps the last 2,000 lines (one per song and day).
 - **Playlists:** create, rename, reorder by dragging, import `.m3u` / `.m3u8` files (several at once) and export them. Each playlist has its own view, chosen in the playlist drop-down: in your order, by title, artist, album or last added first, with or without album headings. Your own order stays as it is unless you choose "Keep as my order".
 - **Skins:** Chrome, Evergreen and Cherry Blossom for light mode; Midnight, Obsidian and Old Radio for dark mode. Pick one, or one of each to change with the system. Click the T-shirt.

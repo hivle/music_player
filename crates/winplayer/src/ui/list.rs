@@ -934,8 +934,11 @@ impl Widget for List {
 
     fn tooltip(&self) -> Option<String> {
         // The round button on a hovered album row.
-        self.hover_btn
-            .then(|| tr("Play this album", "播放这张专辑").to_owned())
+        let tip = match self.data.kind {
+            ListKind::Artists => tr("Play all songs", "播放全部歌曲"),
+            _ => tr("Play this album", "播放这张专辑"),
+        };
+        self.hover_btn.then(|| tip.to_owned())
     }
 
     fn mouse_leave(&mut self, cx: &mut Cx) {
@@ -1096,7 +1099,7 @@ impl Widget for List {
             if rows.rows.is_empty() {
                 return false;
             }
-            if self.data.kind == ListKind::Albums {
+            if matches!(self.data.kind, ListKind::Albums | ListKind::Artists) {
                 self.out.push(ListOut::OpenAlbum(rows));
             } else {
                 self.out.push(ListOut::Play(rows));
