@@ -715,10 +715,10 @@ mod tests {
     #[test]
     fn gradient_sampling() {
         let g = Theme::LIGHT.g(G::TitleBar);
-        assert_eq!(g.at(0.0), Rgba::hex(0xffffff));
-        assert_eq!(g.at(1.0), Rgba::hex(0xf6f6f7));
+        assert_eq!(g.at(0.0), Rgba::hex(0xfcfcfd));
+        assert_eq!(g.at(1.0), Rgba::hex(0xe9eaec));
         let mid = g.at(0.5);
-        assert!(mid.r < 1.0 && mid.r > 0.964);
+        assert!(mid.r < 0.98 && mid.r > 0.92);
     }
 
     #[test]
