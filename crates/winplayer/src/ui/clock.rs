@@ -63,14 +63,17 @@ pub(super) enum Turned {
     /// Draw again.
     Stay,
     Cancel,
-    /// This minute of the day.
-    Set(u32),
+    /// This time (Unix seconds).
+    Set(i64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ClockBody {
     /// The minute of the day.
     minute: i32,
+    /// When that is next (Unix seconds), seen from when it was chosen: it
+    /// may come while the box is open.
+    time: i64,
     focus: Part,
     /// A key moved the focus: show it on the buttons too.
     keys: bool,
@@ -80,20 +83,25 @@ pub(super) struct ClockBody {
     drag: Option<(f32, i32)>,
     /// Part of a notch that the wheel still owes.
     wheel: f32,
+    /// The minutes left when last looked at.
+    shown: u64,
 }
 
 impl ClockBody {
     /// Shows the time that is set, or offers one.
     pub fn new(now: Option<Sleep>) -> ClockBody {
         let set = now.and_then(|t| t.minute_of_day());
+        let minute = set.unwrap_or_else(Sleep::offered_minute);
         ClockBody {
-            minute: set.unwrap_or_else(Sleep::offered_minute) as i32,
+            minute: minute as i32,
+            time: Sleep::next_clock(minute),
             focus: Part::Hour,
             keys: false,
             hover: None,
             down: None,
             drag: None,
             wheel: 0.0,
+            shown: 0,
         }
     }
 
@@ -151,13 +159,34 @@ impl ClockBody {
 
     /// Turns a dial; the minutes take the hour with them.
     fn turn(&mut self, part: Part, notches: i32) {
-        self.minute = turned(self.minute, part, notches);
+        self.show(turned(self.minute, part, notches));
+    }
+
+    /// Shows another minute. True if it was another.
+    fn show(&mut self, minute: i32) -> bool {
+        let other = self.minute != minute;
+        if other {
+            self.minute = minute;
+            self.time = Sleep::next_clock(minute as u32);
+        }
+        other
+    }
+
+    /// The minutes until then.
+    fn wait(&self) -> u64 {
+        Sleep::Clock(self.time).minutes_left().unwrap_or(0)
+    }
+
+    /// Time went by. True if it shows.
+    pub fn passed(&mut self) -> bool {
+        let now = self.wait();
+        std::mem::replace(&mut self.shown, now) != now
     }
 
     pub fn moved(&mut self, x: f32, y: f32) -> bool {
         if let (Some((from, minute)), Some(Spot::Dial(part))) = (self.drag, self.down) {
             let to = turned(minute, part, ((from - y) / NOTCH) as i32);
-            return std::mem::replace(&mut self.minute, to) != to;
+            return self.show(to);
         }
         let at = Self::at(x, y);
         std::mem::replace(&mut self.hover, at) != at
@@ -209,7 +238,7 @@ impl ClockBody {
     fn press(&self, part: Part) -> Turned {
         match part {
             Part::Cancel => Turned::Cancel,
-            _ => Turned::Set(self.minute as u32),
+            _ => Turned::Set(self.time),
         }
     }
 
@@ -278,9 +307,8 @@ impl ClockBody {
             t.c(C::LcdSegOff),
         );
         // How long that is: 7:00 is in the morning.
-        let left = Sleep::Clock(Sleep::next_clock(self.minute as u32));
         p.text(
-            &wait_text(left.minutes_left().unwrap_or(0)),
+            &wait_text(self.wait()),
             Rect::new(LEFT, LINE_T, W - LEFT, LINE_T + 18.0),
             &TextStyle::role(Font::MenuItem).center(),
             t.c(C::MenuText),
@@ -343,10 +371,9 @@ mod tests {
     use super::*;
 
     fn at(minute: i32) -> ClockBody {
-        ClockBody {
-            minute,
-            ..ClockBody::new(None)
-        }
+        let mut b = ClockBody::new(None);
+        b.show(minute);
+        b
     }
 
     fn middle(r: Rect) -> (f32, f32) {
@@ -407,7 +434,7 @@ mod tests {
         assert_eq!(b.text(), "00:00", "let go");
         // The buttons: where the press began.
         let ok = ClockBody::button(Part::Ok);
-        assert_eq!(click(&mut b, ok), Turned::Set(0));
+        assert_eq!(click(&mut b, ok), Turned::Set(Sleep::next_clock(0)));
         let cancel = ClockBody::button(Part::Cancel);
         assert_eq!(click(&mut b, cancel), Turned::Cancel);
         b.press_at(middle(ok).0, middle(ok).1);
@@ -422,10 +449,16 @@ mod tests {
         key(&mut b, VK_RIGHT);
         key(&mut b, VK_DOWN);
         assert_eq!(b.text(), "08:53");
-        assert_eq!(key(&mut b, VK_RETURN), Turned::Set(8 * 60 + 53));
+        assert_eq!(
+            key(&mut b, VK_RETURN),
+            Turned::Set(Sleep::next_clock(8 * 60 + 53))
+        );
         key(&mut b, VK_TAB);
         assert_eq!((b.focus, key(&mut b, VK_UP)), (Part::Ok, Turned::Unused));
-        assert_eq!(key(&mut b, VK_SPACE), Turned::Set(8 * 60 + 53));
+        assert_eq!(
+            key(&mut b, VK_SPACE),
+            Turned::Set(Sleep::next_clock(8 * 60 + 53))
+        );
         key(&mut b, VK_TAB);
         assert_eq!(key(&mut b, VK_RETURN), Turned::Cancel);
         key(&mut b, VK_TAB);
@@ -451,6 +484,17 @@ mod tests {
                 assert!(a.l >= b.r || b.l >= a.r || a.t >= b.b || b.t >= a.b);
             }
         }
+    }
+
+    /// The time comes while the box is open: OK is for now, not tomorrow.
+    #[test]
+    fn a_time_that_has_come() {
+        let mut b = at(600);
+        b.passed();
+        assert!(!b.passed());
+        b.time -= 86_400;
+        assert!(b.passed());
+        assert_eq!((b.wait(), key(&mut b, VK_RETURN)), (1, Turned::Set(b.time)));
     }
 
     #[test]

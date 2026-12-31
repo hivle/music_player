@@ -1745,6 +1745,8 @@ impl App {
     fn on_library_results(&mut self) {
         if self.library.apply_scan_results() {
             self.emit(AppEvent::LibraryChanged);
+            // (Which songs are one album is up to the library.)
+            self.measure_queue();
             self.refresh_shell();
         }
         self.emit(AppEvent::ScanProgress(self.scan_status()));

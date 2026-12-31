@@ -529,10 +529,16 @@ fn leader<'a>(name: &'a str, leaders: &HashSet<String>) -> Option<&'a str> {
 /// Whether both albums have a song at the same place: then they are two
 /// recordings of one title, not parts of one album.
 fn same_places(tracks: &[TrackInfo], a: &[usize], b: &[usize]) -> bool {
-    let places = |mem: &[usize]| -> HashSet<(i32, i32)> {
+    // (Discs without a number of their own: by their folder, "CD2".)
+    let folder = |t: &TrackInfo| -> String {
+        let name = name_of(parent_of(&t.path));
+        let disc = t.disc_no <= 0 && is_disc_folder(name);
+        disc.then(|| fold(name)).unwrap_or_default()
+    };
+    let places = |mem: &[usize]| -> HashSet<(i32, String, i32)> {
         (mem.iter().map(|&i| &tracks[i]))
             .filter(|t| t.track_no > 0)
-            .map(|t| (t.disc_no.max(1), t.track_no))
+            .map(|t| (t.disc_no.max(1), folder(t), t.track_no))
             .collect()
     };
     !places(a).is_disjoint(&places(b))
@@ -1345,7 +1351,8 @@ impl Library {
                     // ("A, B" on an album that is shown as A's.)
                     let first = first_as_written(&t.artist);
                     let of_a = first != text::trim(&t.artist)
-                        && text::fold_case(first) == text::fold_case(&a.artist);
+                        && without_guests(&text::fold_case(first))
+                            == without_guests(&text::fold_case(&a.artist));
                     if !has_text(&t.album_artist) && of_a {
                         s.push('\x1f');
                         s.push_str(&t.artist);

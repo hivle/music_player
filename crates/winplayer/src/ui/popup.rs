@@ -350,6 +350,8 @@ pub(super) enum Item {
 const ITEM_H: f32 = 22.0;
 const SEP_H: f32 = 7.0;
 const PAD: f32 = 3.0;
+/// How often the clock looks how long it still is (ms).
+const CLOCK_TICK: u32 = 1000;
 
 fn item_h(i: &Item, first: bool) -> f32 {
     match i {
@@ -1278,6 +1280,9 @@ impl PopupWin {
                 ui.add(tip);
             }
         }
+        if let Body::Clock(_) = &self.body {
+            ui.tick_after(CLOCK_TICK);
+        }
         let Body::Prompt(p) = &self.body else { return };
         let (w, _) = self.body.size();
         let r = Rect::new(
@@ -1621,9 +1626,9 @@ impl PopupWin {
             Turned::Unused => return false,
             Turned::Stay => ui.invalidate(),
             Turned::Cancel => self.ask_cancel(),
-            Turned::Set(minute) => {
+            Turned::Set(time) => {
                 if !self.done {
-                    self.sh.cmd(Command::SleepAt(Sleep::next_clock(minute)));
+                    self.sh.cmd(Command::SleepAt(time));
                 }
                 self.ask_cancel();
             }
@@ -2169,6 +2174,15 @@ impl Handler for PopupWin {
                 let pb = pb.clone();
                 self.paint_prompt(p, &pb, w, h);
             }
+        }
+    }
+
+    fn tick(&mut self, ui: &mut Ui, _dt: f32) {
+        if let Body::Clock(c) = &mut self.body {
+            if c.passed() {
+                ui.invalidate();
+            }
+            ui.tick_after(CLOCK_TICK);
         }
     }
 

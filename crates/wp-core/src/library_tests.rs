@@ -698,6 +698,14 @@ fn several_artists_with_the_same_titles() {
     song("C/1", "Ann, Bo", "", "Duo", 1);
     song("C/2", "Ann, Bo", "", "Duo", 2);
     song("C/3", "Ann", "", "Duo", 3);
+    // Two discs that only their folders number; and an album that is
+    // written with its guest.
+    song("Z/CD1/1", "Ann", "Ann", "Zoo", 1);
+    song("Z/CD1/2", "Ann", "Ann, Bo", "Zoo", 2);
+    song("Z/CD2/1", "Ann", "Ann, Bo", "Zoo", 1);
+    song("Z/CD2/2", "Ann", "Ann", "Zoo", 2);
+    song("Y/1", "Ann feat. Cy", "", "Yes", 1);
+    song("Y/2", "Ann, Bo", "", "Yes", 2);
     song("D/1", "Ann, Bo", "", "Both", 1);
     song("D/2", "Ann, Bo feat. Cy", "", "Both", 2);
     let mut lib = Library::new();
@@ -711,13 +719,16 @@ fn several_artists_with_the_same_titles() {
         got,
         [
             ("Ann", "Duo", 3),
+            ("Ann", "Zoo", 4),
+            ("Ann feat. Cy", "Yes", 2),
             ("Ann, Bo", "Both", 2),
             ("Bach; Gould", "Goldberg", 2),
             ("Bach; Schiff", "Goldberg", 2),
         ]
     );
     assert_eq!(lib.search_albums("duo bo"), [0]);
-    assert_eq!(lib.search_albums("goldberg schiff"), [3]);
+    assert_eq!(lib.search_albums("yes bo"), [2]);
+    assert_eq!(lib.search_albums("goldberg schiff"), [5]);
 }
 
 #[test]
