@@ -213,83 +213,37 @@ fn the_order_of_the_albums_is_kept() {
 }
 
 #[test]
-fn times_of_day_as_people_write_them() {
-    let at = |s: &str| parse_clock(s).map(|(m, both)| (m / 60, m % 60, both));
-    for (typed, h, m, both) in [
-        ("23:30", 23, 30, false),
-        (" 23.30 ", 23, 30, false),
-        ("2330", 23, 30, false),
-        ("930", 9, 30, true),
-        ("11", 11, 0, true),
-        ("12:15", 12, 15, true),
-        ("07:00", 7, 0, false),
-        ("0:05", 0, 5, false),
-        ("24:00", 0, 0, false),
-        ("11:30 pm", 23, 30, false),
-        ("11:30PM", 23, 30, false),
-        ("11 p.m.", 23, 0, false),
-        ("12 am", 0, 0, false),
-        ("12:10pm", 12, 10, false),
-        ("２３：３０", 23, 30, false),
-        ("晚上11:30", 23, 30, false),
-        ("晚上11点", 23, 0, false),
-        ("下午3点05分", 15, 5, false),
-        ("凌晨 1:00", 1, 0, false),
-    ] {
-        assert_eq!(at(typed), Some((h, m, both)), "{typed:?}");
-    }
-    for typed in [
-        "",
-        "pm",
-        ":",
-        ":30",
-        "24:01",
-        "25",
-        "12:60",
-        "7:5",
-        "12345",
-        "-1",
-        "+5",
-        "13 am",
-        "0 pm",
-        "half past",
-        "1:2:3",
-        "点",
-        "é9",
-        "二十",
-        "1:é",
-    ] {
-        assert_eq!(at(typed), None, "{typed:?}");
-    }
-}
-
-#[test]
 fn the_next_time_the_clock_shows_it() {
     // A clock without a zone; day 100, 22:10:25.
     let now = 100 * 86_400 + 22 * 3600 + 10 * 60 + 25;
     let plain = |t: i64| (t.rem_euclid(86_400) / 60) as u32;
-    let wait = |s: &str| next_time(s, now, plain).map(|t| (t - (now - 25)) / 60);
-    assert_eq!(wait("23:30"), Some(80));
-    assert_eq!(wait("11:30"), Some(80), "not in the morning");
-    assert_eq!(wait("1:00"), Some(170));
-    assert_eq!(wait("07:00"), Some(530));
-    assert_eq!(wait("9:00"), Some(650));
-    assert_eq!(wait("22:10"), Some(1440), "tomorrow");
-    assert_eq!(wait("22:11"), Some(1));
+    let wait = |h: u32, m: u32| (next_time(h * 60 + m, now, plain) - (now - 25)) / 60;
+    assert_eq!(wait(23, 30), 80);
+    assert_eq!(wait(0, 0), 110);
+    assert_eq!(wait(11, 30), 800);
+    assert_eq!(wait(22, 10), 1440, "tomorrow");
+    assert_eq!(wait(22, 11), 1);
     // At 2:00 the clock goes to 3:00, or back to 1:00.
     let night = 101 * 86_400 + 2 * 3600;
     for (change, minutes) in [(3600, 470), (-3600, 590)] {
         let dst = move |t: i64| plain(if t >= night { t + change } else { t });
-        let t = next_time("07:00", now, dst).unwrap();
+        let t = next_time(7 * 60, now, dst);
         assert_eq!((dst(t), (t - (now - 25)) / 60), (420, minutes));
+        // Whatever is chosen, and whenever: it is to come.
+        for before in [900, 60, -60, -4000] {
+            for minute in 0..1440 {
+                let from = night - before;
+                let left = next_time(minute, from, dst) - from;
+                assert!((1..=25 * 3600).contains(&left), "{minute}: {left}");
+            }
+        }
     }
-    // The real clock: what is offered can be set, and is not long from now.
-    let t = Sleep::next_clock(&Sleep::offered_clock()).unwrap();
-    assert!(
-        (3000..=5460).contains(&(t - unix_now())),
-        "{}",
-        t - unix_now()
-    );
+    // 2:30 is skipped, seen at 1:45.
+    let dst = |t: i64| plain(if t >= night { t + 3600 } else { t });
+    assert_eq!(next_time(150, night - 900, dst), night + 1800);
+    // The real clock: what is offered is not long from now.
+    let left = Sleep::next_clock(Sleep::offered_minute()) - unix_now();
+    assert!((3000..=5460).contains(&left), "{left}");
 }
 
 #[test]
@@ -301,6 +255,10 @@ fn at_a_time_of_day_the_music_is_paused() {
     assert_eq!(h.app.sleep(), Some(Sleep::Clock(soon)));
     assert_eq!(h.app.sleep().unwrap().minutes_left(), Some(60));
     assert_eq!(h.app.sleep().unwrap().clock(), Some(clock_text(soon)));
+    assert_eq!(
+        h.app.sleep().unwrap().minute_of_day(),
+        Some(minute_of(soon))
+    );
     // It looks once a minute.
     assert_eq!(timer(&h), Some(60_000));
     h.app.on_timer(Timer::Sleep);

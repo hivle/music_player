@@ -150,7 +150,8 @@ stereo after the downmix, so its values are those of ffmpeg's
 
 `app::sleep`, for once and not kept in the settings. Minutes: the one-shot
 `Timer::Sleep` pauses. A time of day: the timer looks at the clock once a
-minute, so sleep of the computer and changes of the clock do not matter. End of the song: `App::update_upcoming` tells the engine
+minute, so sleep of the computer and changes of the clock do not matter
+(`ui::clock` has the dials it is set with). End of the song: `App::update_upcoming` tells the engine
 of no next song, so it plays out and stops, and the next song is made the
 current one without playing it. If the engine had the next song already, that
 one is paused when it starts.

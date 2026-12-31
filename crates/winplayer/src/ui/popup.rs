@@ -28,6 +28,7 @@ use wp_ui::skin::{self, State};
 use wp_ui::theme::{self, Font, Mode, C, G};
 use wp_ui::window::{CloseBy, Event, Handler, Hit, Key, MouseEvent, Ui, WidgetId, WinId};
 
+use super::clock::{ClockBody, Turned};
 use super::draw::{self, Frame};
 use super::input::{self, Input, InputEvent, InputKind, InputOwner};
 use super::model::*;
@@ -67,8 +68,6 @@ pub(super) enum PromptFor {
     NewWith(Rows),
     /// Rename a playlist (id, current name).
     Rename(u64, String),
-    /// The time of day the sleep timer is for.
-    SleepAt,
 }
 
 const ALBUM_SORTS: [AlbumSort; 4] = [
@@ -124,6 +123,8 @@ pub(super) enum PopupReq {
     Bars,
     /// The name prompt.
     Prompt(PromptFor),
+    /// The time of day the sleep timer is for.
+    Clock,
     /// The first close: "Keep playing in the tray, or exit?" (or "in the
     /// background": [`text::closing`]).
     AskClose,
@@ -152,6 +153,7 @@ impl PopupReq {
             | PopupReq::Sleep
             | PopupReq::SortBy(_) => Kind::Sub,
             PopupReq::Prompt(_)
+            | PopupReq::Clock
             | PopupReq::AskClose
             | PopupReq::Message(_)
             | PopupReq::Uninstall(_) => Kind::Prompt,
@@ -279,6 +281,8 @@ pub(super) enum Act {
     Sub(PopupReq),
     /// Opens the name prompt.
     Prompt(PromptFor),
+    /// Asks for the time of the sleep timer.
+    Clock,
     /// An entry of the tray icon's menu.
     Tray(TrayAct),
     /// Asks whether to uninstall.
@@ -535,6 +539,8 @@ pub(super) enum Body {
     Songs(Box<SongList>),
     /// The name prompt.
     Prompt(PromptBody),
+    /// The time of the sleep timer.
+    Clock(ClockBody),
     /// The × question.
     Ask(AskBody),
     /// A question or message of the host.
@@ -559,6 +565,7 @@ impl Body {
             Body::Ask(_) => (AskBody::W, AskBody::H),
             Body::Message(m) => (MessageBody::W, m.height()),
             Body::Uninstall(u) => u.size(),
+            Body::Clock(c) => c.size(),
             Body::Prompt(_) => (250.0, 2.0 * PAD + 22.0 + 8.0 + 22.0 + 8.0 + 24.0 + 8.0),
         }
     }
@@ -1063,10 +1070,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
             }));
             let clock = now.and_then(|t| t.clock());
             items.push(with(
-                entry(
-                    tr("At a time…", "指定时间…"),
-                    Act::Prompt(PromptFor::SleepAt),
-                ),
+                entry(tr("At a time…", "指定时间…"), Act::Clock),
                 |e| {
                     e.mark = radio(clock.is_some());
                     e.hint = clock.unwrap_or_default();
@@ -1123,6 +1127,7 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
         }),
         PopupReq::Message(m) => Body::Message(MessageBody::new(m)),
         PopupReq::Uninstall(p) => Body::Uninstall(UninstallBody::new(p)),
+        PopupReq::Clock => Body::Clock(ClockBody::new(s.settings.sleep)),
         // The entries of the menu the desktop shows (`shell::linux::tray`).
         PopupReq::Tray => {
             let playing = s.player.state == PlayState::Playing;
@@ -1159,10 +1164,6 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                 PromptFor::Rename(_, name) => {
                     (tr("Rename playlist", "重命名歌单").into(), name.clone())
                 }
-                PromptFor::SleepAt => (
-                    tr("Stop the music at", "停止播放的时间").into(),
-                    (s.settings.sleep.and_then(|t| t.clock())).unwrap_or_else(Sleep::offered_clock),
-                ),
             };
             Body::Prompt(PromptBody {
                 title,
@@ -1264,6 +1265,7 @@ impl PopupWin {
             | Body::Prompt(_)
             | Body::Ask(_)
             | Body::Message(_)
+            | Body::Clock(_)
             | Body::Uninstall(_) => 0,
         }
     }
@@ -1360,6 +1362,7 @@ impl PopupWin {
             | Body::Prompt(_)
             | Body::Ask(_)
             | Body::Message(_)
+            | Body::Clock(_)
             | Body::Uninstall(_) => None,
         }
     }
@@ -1443,6 +1446,14 @@ impl PopupWin {
                             0,
                         ));
                     }
+                    Act::Clock => {
+                        self.sh.send(Do::Close(0));
+                        self.sh.send(Do::Open(
+                            PopupReq::Clock,
+                            Anchor::at(self.owner, 66.0, 60.0),
+                            0,
+                        ));
+                    }
                     Act::Tray(t) => {
                         self.sh.send(Do::Close(0));
                         self.sh.send(Do::Tray(t));
@@ -1461,6 +1472,7 @@ impl PopupWin {
             | Body::Prompt(_)
             | Body::Ask(_)
             | Body::Message(_)
+            | Body::Clock(_)
             | Body::Uninstall(_) => {}
         }
     }
@@ -1603,11 +1615,27 @@ impl PopupWin {
         true
     }
 
-    fn commit(&mut self, ui: &mut Ui, ok: bool) {
+    /// What a click or key at the clock meant. True if used.
+    fn clock_answer(&mut self, ui: &mut Ui, a: Turned) -> bool {
+        match a {
+            Turned::Unused => return false,
+            Turned::Stay => ui.invalidate(),
+            Turned::Cancel => self.ask_cancel(),
+            Turned::Set(minute) => {
+                if !self.done {
+                    self.sh.cmd(Command::SleepAt(Sleep::next_clock(minute)));
+                }
+                self.ask_cancel();
+            }
+        }
+        true
+    }
+
+    fn commit(&mut self, ui: &Ui, ok: bool) {
         if self.done {
             return;
         }
-        let Body::Prompt(p) = &mut self.body else {
+        let Body::Prompt(p) = &self.body else {
             return;
         };
         let name = self
@@ -1615,22 +1643,9 @@ impl PopupWin {
             .as_ref()
             .map(|e| e.text(ui).trim().to_string())
             .unwrap_or_default();
-        if ok && p.what == PromptFor::SleepAt {
-            let Some(time) = Sleep::next_clock(&name) else {
-                // Not a time: say how to write one, and let them.
-                p.title = tr("Like 23:30 or 11:30 pm", "例如 23:30 或 晚上11:30").into();
-                if let Some(edit) = &self.edit {
-                    edit.focus_select_all(ui);
-                }
-                ui.invalidate();
-                return;
-            };
-            self.sh.cmd(Command::SleepAt(time));
-        }
         self.done = true;
         if ok && !name.is_empty() {
             match &p.what {
-                PromptFor::SleepAt => {}
                 PromptFor::NewPlaylist => self.sh.cmd(Command::NewPlaylist(name)),
                 PromptFor::NewWith(rows) => self
                     .sh
@@ -2148,6 +2163,7 @@ impl Handler for PopupWin {
             Body::Songs(l) => l.paint(p),
             Body::Ask(a) => paint_ask(p, a, self.ask_hover, self.ask_down),
             Body::Uninstall(u) => u.paint(p),
+            Body::Clock(c) => c.paint(p),
             Body::Message(m) => paint_message(p, m, self.btn_hover, self.press.map(|d| d.0)),
             Body::Prompt(pb) => {
                 let pb = pb.clone();
@@ -2160,7 +2176,12 @@ impl Handler for PopupWin {
         Some(Hit::Client)
     }
 
-    fn wheel(&mut self, ui: &mut Ui, _x: f32, _y: f32, notches: f32) -> bool {
+    fn wheel(&mut self, ui: &mut Ui, x: f32, _y: f32, notches: f32) -> bool {
+        if let Body::Clock(c) = &mut self.body {
+            c.wheel(x, notches);
+            ui.invalidate();
+            return true;
+        }
         self.songs_wheel(ui, notches)
     }
 
@@ -2212,6 +2233,21 @@ impl Handler for PopupWin {
             }
             ui.invalidate();
             self.uninstall_answer(ui, answer);
+            return matches!(m, MouseEvent::Down(..) | MouseEvent::Double(..));
+        }
+        if let Body::Clock(c) = &mut self.body {
+            let mut answer = Turned::Stay;
+            match m {
+                MouseEvent::Move(x, y) => {
+                    if !c.moved(x, y) {
+                        return false;
+                    }
+                }
+                MouseEvent::Down(x, y) | MouseEvent::Double(x, y) => c.press_at(x, y),
+                MouseEvent::Up(x, y) => answer = c.release_at(x, y),
+                MouseEvent::Leave => c.left(),
+            }
+            self.clock_answer(ui, answer);
             return matches!(m, MouseEvent::Down(..) | MouseEvent::Double(..));
         }
         if let Body::Message(b) = &self.body {
@@ -2443,6 +2479,10 @@ impl Handler for PopupWin {
             let answer = u.key(k);
             return self.uninstall_answer(ui, answer);
         }
+        if let Body::Clock(c) = &mut self.body {
+            let answer = c.key(k);
+            return self.clock_answer(ui, answer);
+        }
         if matches!(self.body, Body::Prompt(_)) {
             if k.vk == VK_RETURN || k.vk == VK_ESCAPE {
                 self.commit(ui, k.vk == VK_RETURN);
@@ -2463,7 +2503,7 @@ impl Handler for PopupWin {
     fn close(&mut self, ui: &mut Ui, _by: CloseBy) -> bool {
         match &self.body {
             Body::Message(_) => self.answer(false),
-            Body::Ask(_) | Body::Uninstall(_) => self.ask_cancel(),
+            Body::Ask(_) | Body::Uninstall(_) | Body::Clock(_) => self.ask_cancel(),
             Body::Prompt(_) => self.commit(ui, false),
             Body::Menu { .. } | Body::UpNext(_) | Body::Songs(_) => self.sh.send(Do::Close(0)),
         }

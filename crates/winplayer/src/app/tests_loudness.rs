@@ -227,10 +227,15 @@ fn of_album(path: &str, album: &str, track_no: i32) -> TrackInfo {
 /// The places of the albums found in `list`, as "from-to".
 fn runs(list: &[TrackInfo], places: &[usize]) -> Vec<String> {
     let at = |s: &Song| list.iter().position(|t| Song::of(t) == *s).unwrap();
-    albums(list.len(), |i| &list[i], places.iter().copied())
-        .iter()
-        .map(|a| format!("{}-{}", at(&a[0].0), at(&a[a.len() - 1].0)))
-        .collect()
+    albums(
+        &Library::new(),
+        list.len(),
+        |i| &list[i],
+        places.iter().copied(),
+    )
+    .iter()
+    .map(|a| format!("{}-{}", at(&a[0].0), at(&a[a.len() - 1].0)))
+    .collect()
 }
 
 #[test]

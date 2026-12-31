@@ -1596,7 +1596,8 @@ impl App {
                 place[row as usize] = at;
             }
             let places = next.map(|row| place[row]);
-            loudness::albums(order.len(), |at| &list[order[at] as usize], places)
+            let song = |at: usize| &list[order[at] as usize];
+            loudness::albums(&self.library, order.len(), song, places)
         };
         self.loudness
             .playing(songs, self.queue.current_id(), albums);

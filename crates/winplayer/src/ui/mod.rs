@@ -21,6 +21,7 @@ pub mod model;
 pub mod text;
 
 mod bars;
+mod clock;
 mod draw;
 mod input;
 mod list;

@@ -667,12 +667,57 @@ fn several_artists_do_not_split_an_album() {
         let found = lib.find_album(&Library::album_key(t));
         assert_eq!(found, lib.album_of_track(i), "{}", t.path);
     }
-    // Two songs one after the other.
+    // Two songs, in the library or not.
     let of = |aa, album| tr("/x/1.mp3", album, "", aa);
-    let same = |a, b| Library::same_album(&of(a, "Alb"), &of(b, "alb"));
-    assert!(same("Ann", "ann, Bo") && same("Ann, Bo", "Ann, Cy") && same("Ann", "Ann"));
+    let same = |a, b| lib.same_album(&of(a, "Alb"), &of(b, "alb"));
+    assert!(same("Ann", "ann, Bo") && same("Ann, Bo", "Ann; Cy") && same("Ann", "Ann"));
+    assert!(same("Eve, Bo", "Eve, Bo") && !same("Eve, Bo", "Eve"));
     assert!(!same("Bo", "Ann, Bo") && !same("Ann", "Anna, Bo"));
-    assert!(!Library::same_album(&of("Ann", "X"), &of("Ann, Bo", "Y")));
+    assert!(!lib.same_album(&of("Ann", "Alb"), &of("Ann, Bo", "Both")));
+    assert_eq!(lib.album_for(&of("Ann, Bo", "Alb")), Some(0));
+}
+
+/// Two recordings of one title are two albums; and nobody is lost from what
+/// an album is shown and found as.
+#[test]
+fn several_artists_with_the_same_titles() {
+    let d = TempDir::new("several_same");
+    let song = |file: &str, artist, aa, album, track| {
+        let tag = Tag {
+            track,
+            album_artist: aa,
+            ..t(file, artist, album)
+        };
+        mp3(&d, &format!("m/{file}.mp3"), 0, tag);
+    };
+    song("A/1", "Bach", "Bach; Gould", "Goldberg", 1);
+    song("A/2", "Bach", "Bach; Gould", "Goldberg", 2);
+    song("B/1", "Bach", "Bach; Schiff", "Goldberg", 1);
+    song("B/2", "Bach", "Bach; Schiff", "Goldberg", 2);
+    // One song without the other; and one with a guest.
+    song("C/1", "Ann, Bo", "", "Duo", 1);
+    song("C/2", "Ann, Bo", "", "Duo", 2);
+    song("C/3", "Ann", "", "Duo", 3);
+    song("D/1", "Ann, Bo", "", "Both", 1);
+    song("D/2", "Ann, Bo feat. Cy", "", "Both", 2);
+    let mut lib = Library::new();
+    lib.set_folders(vec![d.path("m")]);
+    scan_and_apply(&mut lib, None);
+    check_consistent(&lib);
+    let got: Vec<_> = (lib.albums().iter())
+        .map(|a| (a.artist.as_str(), a.title.as_str(), a.tracks.len()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Ann", "Duo", 3),
+            ("Ann, Bo", "Both", 2),
+            ("Bach; Gould", "Goldberg", 2),
+            ("Bach; Schiff", "Goldberg", 2),
+        ]
+    );
+    assert_eq!(lib.search_albums("duo bo"), [0]);
+    assert_eq!(lib.search_albums("goldberg schiff"), [3]);
 }
 
 #[test]

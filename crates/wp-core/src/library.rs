@@ -526,6 +526,18 @@ fn leader<'a>(name: &'a str, leaders: &HashSet<String>) -> Option<&'a str> {
     first_of_several(name).filter(|&n| leaders.contains(n))
 }
 
+/// Whether both albums have a song at the same place: then they are two
+/// recordings of one title, not parts of one album.
+fn same_places(tracks: &[TrackInfo], a: &[usize], b: &[usize]) -> bool {
+    let places = |mem: &[usize]| -> HashSet<(i32, i32)> {
+        (mem.iter().map(|&i| &tracks[i]))
+            .filter(|t| t.track_no > 0)
+            .map(|t| (t.disc_no.max(1), t.track_no))
+            .collect()
+    };
+    !places(a).is_disjoint(&places(b))
+}
+
 /// How the first of several artists is written in `name`.
 fn first_as_written(name: &str) -> &str {
     let end = name.find([',', '，', ';', '；', '、', '､']);
@@ -1330,6 +1342,14 @@ impl Library {
                         s.push('\x1f');
                         s.push_str(&t.album_artist);
                     }
+                    // ("A, B" on an album that is shown as A's.)
+                    let first = first_as_written(&t.artist);
+                    let of_a = first != text::trim(&t.artist)
+                        && text::fold_case(first) == text::fold_case(&a.artist);
+                    if !has_text(&t.album_artist) && of_a {
+                        s.push('\x1f');
+                        s.push_str(&t.artist);
+                    }
                     s.push('\x1f');
                     s.push_str(&t.title);
                 }
@@ -1368,19 +1388,17 @@ impl Library {
         key
     }
 
-    /// Whether two songs, one played after the other, are of one album: the
-    /// same key, or album artists that begin with the same of several.
-    pub fn same_album(a: &TrackInfo, b: &TrackInfo) -> bool {
-        if Library::album_key(a) == Library::album_key(b) {
-            return true;
-        }
-        let first = |t: &TrackInfo| {
-            let f = text::fold_case(&t.album_artist);
-            let f = without_guests(&f);
-            first_of_several(f).unwrap_or(f).to_owned()
-        };
-        let (p, q) = (first(a), first(b));
-        !p.is_empty() && p == q && has_text(&a.album) && fold(&a.album) == fold(&b.album)
+    /// The album `t` is in: also for a song that is not in the library but
+    /// belongs to an album that is.
+    pub fn album_for(&self, t: &TrackInfo) -> Option<usize> {
+        self.find_album(&Library::album_key(t))
+    }
+
+    /// Whether two songs are of one album: the same key, or keys of albums
+    /// that the library has joined.
+    pub fn same_album(&self, a: &TrackInfo, b: &TrackInfo) -> bool {
+        let (p, q) = (Library::album_key(a), Library::album_key(b));
+        p == q || (self.find_album(&p)).is_some_and(|i| self.find_album(&q) == Some(i))
     }
 
     /// The artist to show for the album of `t` when the library has no such
@@ -1609,7 +1627,7 @@ impl Library {
                     }
                     let key = format!("{name}\x1f{album}");
                     let into = *of_leader.entry(key.clone()).or_insert(a);
-                    if into != a {
+                    if into != a && !same_places(tracks, &members[into], &members[a]) {
                         also.push((self.meta[members[into][0]].album, into));
                         joined.insert(into, key);
                         also.push((self.meta[members[a][0]].album, into));
@@ -1799,10 +1817,9 @@ impl Library {
                 .collect();
             if !of_a.is_empty() {
                 main_name(&of_a).to_owned()
-            } else if all
-                .iter()
-                .all(|n| text::fold_case(n) == text::fold_case(all[0]))
-            {
+            } else if all.iter().all(|n| {
+                without_guests(&text::fold_case(n)) == without_guests(&text::fold_case(all[0]))
+            }) {
                 main_name(all).to_owned()
             } else {
                 first_as_written(all[0]).to_owned()

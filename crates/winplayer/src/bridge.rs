@@ -312,10 +312,10 @@ fn lib_index(lib: &Library, t: &TrackInfo) -> Option<usize> {
 }
 
 fn group_of(lib: &Library, t: &TrackInfo) -> GroupInfo {
-    if let Some(a) = lib_index(lib, t)
-        .and_then(|i| lib.album_of_track(i))
-        .and_then(|a| lib.albums().get(a))
-    {
+    let own = lib_index(lib, t).and_then(|i| lib.album_of_track(i));
+    // (A song from elsewhere can be of an album that is in the library.)
+    let album = own.or_else(|| lib.album_for(t));
+    if let Some(a) = album.and_then(|a| lib.albums().get(a)) {
         return GroupInfo {
             key: a.key.clone(),
             title: a.title.clone(),

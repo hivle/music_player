@@ -110,7 +110,7 @@ pub type Album = Arc<[(Song, f64)]>;
 
 /// `b`, playing right after `a`, goes on with the same album: a later track
 /// of it. (Without track numbers: the next one by name, of the same artist.)
-fn goes_on(a: &TrackInfo, b: &TrackInfo) -> bool {
+fn goes_on(lib: &Library, a: &TrackInfo, b: &TrackInfo) -> bool {
     if a.album.trim().is_empty() || b.album.trim().is_empty() {
         return false;
     }
@@ -123,12 +123,13 @@ fn goes_on(a: &TrackInfo, b: &TrackInfo) -> bool {
             && text::fold_case(&a.artist) == text::fold_case(&b.artist)
             && text::natural_compare(&a.path, &b.path).is_lt()
     };
-    later && Library::same_album(a, b)
+    later && lib.same_album(a, b)
 }
 
 /// The albums that the songs at `places` play in, of a queue of `len` songs
 /// in the order they play. A song alone is in none.
 pub fn albums<'a>(
+    lib: &Library,
     len: usize,
     song: impl Fn(usize) -> &'a TrackInfo,
     places: impl Iterator<Item = usize>,
@@ -139,10 +140,10 @@ pub fn albums<'a>(
             continue;
         }
         let (mut from, mut to) = (at, at + 1);
-        while from > 0 && to - from <= MAX_ALBUM && goes_on(song(from - 1), song(from)) {
+        while from > 0 && to - from <= MAX_ALBUM && goes_on(lib, song(from - 1), song(from)) {
             from -= 1;
         }
-        while to < len && to - from <= MAX_ALBUM && goes_on(song(to - 1), song(to)) {
+        while to < len && to - from <= MAX_ALBUM && goes_on(lib, song(to - 1), song(to)) {
             to += 1;
         }
         let album = (2..=MAX_ALBUM).contains(&(to - from)).then(|| {
