@@ -532,8 +532,11 @@ fn same_places(tracks: &[TrackInfo], a: &[usize], b: &[usize]) -> bool {
     // (Discs without a number of their own: by their folder, "CD2".)
     let folder = |t: &TrackInfo| -> String {
         let name = name_of(parent_of(&t.path));
-        let disc = t.disc_no <= 0 && is_disc_folder(name);
-        disc.then(|| fold(name)).unwrap_or_default()
+        if t.disc_no <= 0 && is_disc_folder(name) {
+            fold(name)
+        } else {
+            String::new()
+        }
     };
     let places = |mem: &[usize]| -> HashSet<(i32, String, i32)> {
         (mem.iter().map(|&i| &tracks[i]))
