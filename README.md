@@ -1,22 +1,22 @@
 # WinPlayer
 
-A small, native music player for Windows, Linux and macOS, written in Rust, with a 2010-style look in light and dark, an album-art library, synced lyrics and a mini mode.
+A small, native music player for Windows, Linux and macOS, written in Rust, with a 2010-style look in six skins, an album-art library, synced lyrics and a mini mode.
 
-| Playlist (light) | Albums (dark) |
+| Chrome | Obsidian |
 |---|---|
-| ![Playlist, light theme](docs/screenshots/playlist-light.png) | ![Albums, dark theme](docs/screenshots/albums-dark.png) |
+| ![Playlist in the skin Chrome](docs/screenshots/playlist-chrome.png) | ![Albums in the skin Obsidian](docs/screenshots/albums-obsidian.png) |
 
-| Synced lyrics | All songs |
+| Evergreen | Old Radio |
 |---|---|
-| ![Lyrics view](docs/screenshots/lyrics-light.png) | ![Songs, dark theme](docs/screenshots/songs-dark.png) |
+| ![Synced lyrics in the skin Evergreen](docs/screenshots/lyrics-evergreen.png) | ![All songs in the skin Old Radio](docs/screenshots/songs-old-radio.png) |
 
-Mini mode:
+Mini mode, in Cherry Blossom and Midnight:
 
-![Mini mode, light](docs/screenshots/mini-light.png)
+![Mini mode, Cherry Blossom](docs/screenshots/mini-cherry-blossom.png)
 
-![Mini mode, dark](docs/screenshots/mini-dark.png)
+![Mini mode, Midnight](docs/screenshots/mini-midnight.png)
 
-*Screenshots show the Rust version with a made-up demo library, running under Wine.*
+*Screenshots show a made-up demo library.*
 
 ## Features
 
