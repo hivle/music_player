@@ -2076,6 +2076,11 @@ impl Widget for SearchBox {
         let tr = Rect::new(x + 19.0, r.t + 1.0, r.r - 7.0, r.b - 1.0);
         let st = TextStyle::role(Font::SearchPlaceholder);
         if self.text.is_empty() {
+            if self.focused_edit {
+                // The EDIT lies over it, but ends before the ×: a long
+                // placeholder would look out behind it.
+                return;
+            }
             p.text(
                 &self.placeholder,
                 tr,

@@ -1465,6 +1465,25 @@ fn a_step_of_the_bars_repaints_all_that_changed_on_gfx() {
 }
 
 #[test]
+fn a_long_placeholder_never_looks_out_behind_the_edit() {
+    let frame = |placeholder: &str, editing: bool| {
+        let mut s = SearchBox::new(Rect::xywh(10.0, 4.0, 120.0, 22.0), placeholder);
+        s.focused_edit = editing;
+        let mut t = Target::new()?;
+        t.frame(None, &[&s as &dyn Widget]);
+        Some(t.pixels())
+    };
+    let long = "Search in a playlist with a long name";
+    let (Some(shown), Some(empty)) = (frame(long, false), frame("", false)) else {
+        return;
+    };
+    assert_ne!(first_difference(&shown, &empty), None);
+    // The native control covers only the part before the cross.
+    let (a, b) = (frame(long, true).unwrap(), frame("", true).unwrap());
+    assert_eq!(first_difference(&a, &b), None);
+}
+
+#[test]
 fn the_cross_of_a_search_box_is_there_only_with_text() {
     let mut s = SearchBox::new(Rect::xywh(10.0, 4.0, 200.0, 22.0), "Search");
     s.clear_tip = "Clear".into();
