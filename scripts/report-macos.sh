@@ -393,7 +393,9 @@ key() { limit 10 "$TOOL" key "$1"; sleep 0.2; }
 switch_buttons() {
     local n
     n="$(sed -n '/PopupReq::Options => {/,/SetMenuBarButtons(!/p' crates/winplayer/src/ui/popup.rs | grep -c 'Command::Set[A-Za-z]*(!')"
-    n=$((n - 1)) # ("Stay over borderless full screen" is not there on a Mac.)
+    # ("Stay over borderless full screen" and "Alt+J/K/L in any app" are not
+    # there on a Mac.)
+    n=$((n - 2))
     # (A click alone does not always bring it before the Finder in time.)
     limit 20 osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $PID) to true" >/dev/null 2>&1
     sleep 1; press 60 11
