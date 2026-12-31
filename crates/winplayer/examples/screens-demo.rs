@@ -190,6 +190,7 @@ mod demo {
         match screen {
             "menu" => screens.demo(Demo::SettingsMenu),
             "options" => screens.demo(Demo::OptionsMenu),
+            "skins" => screens.demo(Demo::Skins),
             "picker" => screens.demo(Demo::Picker),
             "uninstall" => screens.demo(Demo::Uninstall),
             "ask" => screens.demo(Demo::AskClose),

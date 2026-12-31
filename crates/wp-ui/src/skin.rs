@@ -11,6 +11,7 @@ use crate::gfx::TextStyle;
 use crate::icons::{self, Icon, Transport};
 use crate::paint::{Fill, Painter};
 use crate::seg7;
+use crate::skin_art as art;
 use crate::theme::{Font, Rgba, C, G};
 
 /// Interaction state of a control.
@@ -191,6 +192,7 @@ pub fn window_border(p: &mut Painter, w: f32, h: f32) {
 pub fn title_bar(p: &mut Painter, r: Rect) {
     let t = p.theme;
     p.fill_rect(r, t.g(G::TitleBar));
+    art::title_bar(p, r);
     p.hline(r.l, r.r, r.t, t.c(C::Highlight));
 }
 
@@ -198,6 +200,17 @@ pub fn title_bar(p: &mut Painter, r: Rect) {
 pub fn header(p: &mut Painter, r: Rect) {
     let t = p.theme;
     p.fill_rect(r, t.g(G::Header));
+    art::header(p, r);
+}
+
+/// What a skin has behind the mini strip (`r`), over `gradients.mini`.
+pub fn mini_art(p: &mut Painter, r: Rect) {
+    art::mini(p, r);
+}
+
+/// The logo of a skin in the middle of `r` (18 × 18).
+pub fn skin_logo(p: &mut Painter, r: Rect, skin: crate::theme::Mode) {
+    art::logo(p, r, skin);
 }
 
 /// App logo (18) and name at (x, y): the brand of the title bar.
@@ -426,6 +439,16 @@ pub fn lcd_panel(p: &mut Painter, r: Rect) {
 pub fn seven_seg(p: &mut Painter, x: f32, y: f32, h: f32, text: &str, on: Rgba, off: Rgba) -> f32 {
     let (glyphs, w) = seg7::layout(text);
     let s = h / seg7::CELL_H;
+    if art::radio(&p.theme) {
+        // Printed, in the same place.
+        let mut style = TextStyle::role(Font::LcdTotal).no_ellipsis().center();
+        style.size = (h * 1.02).round();
+        style.line_height = 0.0;
+        style.weight = 700;
+        let place = Rect::new(x - 3.0, y - h / 2.0, x + w * s + 3.0, y + h * 1.5);
+        p.text(text, place, &style, on);
+        return w * s;
+    }
     // translate(x, y) · scale(s) · skewX(-5°) · translate(1.2, 0)
     p.save_transform(
         Xform::translation(1.2, 0.0)
@@ -434,10 +457,19 @@ pub fn seven_seg(p: &mut Painter, x: f32, y: f32, h: f32, text: &str, on: Rgba, 
             * Xform::translation(x, y),
     );
     let polys = seg7::segment_polygons();
+    let glow = art::glow(p);
     for g in glyphs {
         match g {
             seg7::Glyph::Digit { x: gx, lit } => {
                 p.translate(gx, 0.0);
+                if glow > 0.0 {
+                    // (Each lit segment again, larger and faint.)
+                    for (i, poly) in polys.iter().enumerate() {
+                        if lit & (1 << i) != 0 {
+                            glow_around(p, poly, on.with_alpha(glow));
+                        }
+                    }
+                }
                 for (i, poly) in polys.iter().enumerate() {
                     p.fill_polygon(poly, if lit & (1 << i) != 0 { on } else { off });
                 }
@@ -452,6 +484,21 @@ pub fn seven_seg(p: &mut Painter, x: f32, y: f32, h: f32, text: &str, on: Rgba, 
     }
     p.restore();
     w * s
+}
+
+/// A soft light around a segment: its box, larger each time.
+fn glow_around(p: &mut Painter, poly: &[(f32, f32)], color: Rgba) {
+    let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for &(x, y) in poly {
+        (l, t, r, b) = (l.min(x), t.min(y), r.max(x), b.max(y));
+    }
+    for k in [0.7, 1.7, 2.9] {
+        p.fill_round(
+            Rect::new(l - k, t - k, r + k, b + k),
+            k + 1.0,
+            color.fade(0.6),
+        );
+    }
 }
 
 /// The raised / pressed frame of the LCD's NEXT area.
@@ -546,6 +593,7 @@ pub fn karaoke(
 pub fn play_bar(p: &mut Painter, r: Rect) {
     let t = p.theme;
     p.fill_rect(r, t.g(G::PlayBar));
+    art::play_bar(p, r);
     p.hline(r.l, r.r, r.t, t.c(C::PlayBarTop));
     p.hline(r.l, r.r, r.b - 1.0, t.c(C::PlayBarBottom));
     p.hline(r.l, r.r, r.t + 1.0, t.c(C::PlayBarHighlight));
@@ -562,6 +610,7 @@ pub fn groove(p: &mut Painter, r: Rect) {
     let t = p.theme;
     below_line(p, r, 4.0, t.c(C::EtchLight));
     p.fill_round(r, 4.0, t.g(G::Groove));
+    art::dial(p, r, r.r - 3.0);
     p.stroke_round(r, 4.0, t.c(C::GrooveBorder));
 }
 
@@ -582,12 +631,16 @@ pub fn groove_fill(p: &mut Painter, groove: Rect, x: f32, muted: bool) {
     p.fill_round(ext, 4.0, fill);
     p.hline(r.l + 3.0, r.r, r.t + 1.0, Rgba::WHITE.with_alpha(0.3));
     p.stroke_round(ext, 4.0, border);
+    art::dial(p, groove, r.r);
     p.pop_clip();
 }
 
 /// A slider knob of diameter `d` centred at (cx, cy): `gradients.knob`,
 /// `knobBorder`, a `knobDot` centre; hover / drag faces per the design.
 pub fn knob(p: &mut Painter, cx: f32, cy: f32, d: f32, state: State) {
+    if art::knob(p, cx, cy, d, state) {
+        return;
+    }
     let t = p.theme;
     let r = Rect::xywh(cx - (d / 2.0).ceil(), cy - (d / 2.0).ceil(), d, d);
     if state != State::Pressed {

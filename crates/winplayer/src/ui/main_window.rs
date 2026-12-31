@@ -501,22 +501,13 @@ fn caption_kind(ui: &Ui, id: WidgetId, i: u32) -> CapKind {
     it.map_or(CapKind::Close, |it| it.kind)
 }
 
-fn skin_tooltip() -> String {
-    if !text::is_chinese() {
-        return theme::skin_tooltip();
-    }
-    let dark = theme::current().is_dark();
-    let name = |dark| if dark { "深色" } else { "浅色" };
-    let follow = if theme::mode() == theme::Mode::FollowWindows {
-        if cfg!(windows) {
-            "（跟随 Windows）"
-        } else {
-            "（跟随系统）"
-        }
+pub(super) fn skin_tooltip() -> String {
+    let name = text::skin_name(theme::mode());
+    if text::is_chinese() {
+        format!("皮肤：{name}")
     } else {
-        ""
-    };
-    format!("皮肤：{}{follow} · 点击：{}", name(dark), name(!dark))
+        format!("Skin: {name}")
+    }
 }
 
 /// The close button's tooltip: it says so when the music goes on.
@@ -813,11 +804,7 @@ impl MainWin {
         ids.add = Some(ui.add(add));
 
         let mut locate = IconButton::new(c(0.0, 617.0, 18.0, 18.0), Icon::Locate, C::StatusText);
-        locate.base.tooltip = tr(
-            "Show the song playing now in the list (Ctrl+L)",
-            "在列表中显示正在播放的歌曲 (Ctrl+L)",
-        )
-        .into();
+        locate.base.tooltip = tr("Locate song (Ctrl+L)", "定位歌曲 (Ctrl+L)").into();
         ids.locate = Some(ui.add(locate));
 
         // The update banner: hidden until a newer version is known.
@@ -1501,8 +1488,12 @@ impl MainWin {
         let ids = self.ids;
         if let Some(id) = ids.caption {
             ui.update::<CaptionBar, _>(id, |cb| {
-                let settings = cb.items.iter().position(|i| i.kind == CapKind::Settings);
-                cb.latched = settings.filter(|_| open == Some(Kind::Settings));
+                let of = match open {
+                    Some(Kind::Settings) => Some(CapKind::Settings),
+                    Some(Kind::Skins) => Some(CapKind::Skin),
+                    _ => None,
+                };
+                cb.latched = cb.items.iter().position(|i| Some(i.kind) == of);
             });
         }
         if let Some(id) = ids.picker {
@@ -1977,7 +1968,9 @@ impl Handler for MainWin {
                 CapKind::Pin | CapKind::Pinned => {
                     self.sh.cmd(Command::SetOnTop(!s.settings.on_top))
                 }
-                CapKind::Skin => self.sh.send(Do::FlipTheme),
+                CapKind::Skin => {
+                    self.toggle_popup(Kind::Skins, PopupReq::Skins, Anchor::skins(self.w - 9.0))
+                }
                 CapKind::Settings => self.toggle_popup(
                     Kind::Settings,
                     PopupReq::Settings,

@@ -8,7 +8,7 @@
 
 use crate::geom::{Rect, Xform};
 use crate::paint::{Fill, Painter, Stroke};
-use crate::theme::{IconGrad, Rgba, C, SKIN_SPLIT};
+use crate::theme::{IconGrad, Rgba, C};
 
 /// Every icon of the design.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -120,6 +120,16 @@ impl Icon {
             _ => (16.0, 16.0),
         }
     }
+}
+
+/// The skin button's shirt.
+fn shirt(p: &mut Painter, color: Rgba) {
+    let t = p.theme;
+    p.translate(0.0, 1.0);
+    p.fill_path(SKIN_SHIRT, t.c(C::CapGlyphDrop));
+    p.restore();
+    p.fill_path(SKIN_SHIRT, color);
+    p.stroke_path(SKIN_SHIRT, t.c(C::SkinStroke), 0.9, Stroke::Round);
 }
 
 /// Transport glyph shapes (design box 14 × 15).
@@ -304,16 +314,13 @@ pub fn draw(p: &mut Painter, icon: Icon, dest: Rect, color: Rgba) {
             }
         }
         Icon::Skin => {
-            p.translate(0.0, 1.0);
-            p.fill_path(SKIN_SHIRT, t.c(C::CapGlyphDrop));
-            p.restore();
-            let split = if t.high_contrast.is_some() {
-                [color, color]
+            if t.high_contrast.is_some() {
+                shirt(p, color);
             } else {
-                SKIN_SPLIT
-            };
-            p.fill_path(SKIN_SHIRT, Fill::SplitH(split));
-            p.stroke_path(SKIN_SHIRT, t.c(C::SkinStroke), 0.9, Stroke::Round);
+                // Plain, in the colour of the skin.
+                let [_, low] = t.icon(IconGrad::Blue);
+                shirt(p, low.mix(Rgba::WHITE, 0.12));
+            }
         }
         Icon::CapMin => {
             p.fill_rect(r(1.0, 7.0, 8.0, 2.0), t.c(C::CapGlyphDrop));

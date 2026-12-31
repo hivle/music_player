@@ -1340,10 +1340,10 @@ impl App {
     /// Saves the theme choice (the skin button or Settings → Theme) and
     /// emits [`AppEvent::ThemeChanged`].
     pub fn set_theme_mode(&mut self, m: ThemeMode) {
-        if self.settings.get(keys::THEME) == Some(m.as_setting()) {
+        if self.settings.get(keys::THEME) == Some(m.as_setting().as_str()) {
             return;
         }
-        self.settings.set(keys::THEME, m.as_setting());
+        self.settings.set(keys::THEME, &m.as_setting());
         let _ = self.settings.save();
         self.emit(AppEvent::ThemeChanged(m));
     }

@@ -388,3 +388,20 @@ mod tests {
         assert_eq!(tr("Play", "播放"), "Play");
     }
 }
+
+/// What a skin is called.
+pub fn skin_name(m: wp_ui::theme::Mode) -> &'static str {
+    use wp_ui::theme::{Mode, Variant};
+    match m {
+        Mode::Light | Mode::Skin(Variant::Light) => tr("Chrome", "亮银"),
+        Mode::Dark | Mode::Skin(Variant::Dark) => tr("Midnight", "午夜"),
+        Mode::FollowWindows | Mode::Follow(..) if cfg!(windows) => {
+            tr("Follow Windows", "跟随 Windows")
+        }
+        Mode::FollowWindows | Mode::Follow(..) => tr("Follow the system", "跟随系统"),
+        Mode::Skin(Variant::Forest) => tr("Evergreen", "常青"),
+        Mode::Skin(Variant::Black) => tr("Obsidian", "黑曜石"),
+        Mode::Skin(Variant::Walnut) => tr("Old Radio", "老收音机"),
+        Mode::Skin(Variant::Sakura) => tr("Cherry Blossom", "樱花"),
+    }
+}

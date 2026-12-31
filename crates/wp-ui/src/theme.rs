@@ -183,21 +183,53 @@ pub enum Variant {
     Light,
     /// From "Midnight".
     Dark,
+    /// Green, with hills and leaves.
+    Forest,
+    /// Black, with a glowing display.
+    Black,
+    /// Wood and an amber display.
+    Walnut,
+    /// Pink, with petals.
+    Sakura,
 }
 
 impl Variant {
-    fn idx(self) -> usize {
+    /// Every skin: the light ones, then the dark ones.
+    pub const ALL: [Variant; 6] = [
+        Variant::Light,
+        Variant::Forest,
+        Variant::Sakura,
+        Variant::Dark,
+        Variant::Black,
+        Variant::Walnut,
+    ];
+
+    /// Light text on dark.
+    pub const fn is_dark(self) -> bool {
+        matches!(self, Variant::Dark | Variant::Black | Variant::Walnut)
+    }
+
+    /// Its name in the settings.
+    fn setting(self) -> &'static str {
         match self {
-            Variant::Light => 0,
-            Variant::Dark => 1,
+            Variant::Light => "light",
+            Variant::Dark => "dark",
+            Variant::Forest => "forest",
+            Variant::Black => "black",
+            Variant::Walnut => "walnut",
+            Variant::Sakura => "sakura",
         }
+    }
+
+    fn idx(self) -> usize {
+        self as usize
     }
 
     /// The other variant (what the skin button switches to).
     pub fn other(self) -> Variant {
         match self {
-            Variant::Light => Variant::Dark,
-            Variant::Dark => Variant::Light,
+            Variant::Light | Variant::Forest | Variant::Sakura => Variant::Dark,
+            _ => Variant::Light,
         }
     }
 
@@ -206,6 +238,10 @@ impl Variant {
         match self {
             Variant::Light => "Light",
             Variant::Dark => "Dark",
+            Variant::Forest => "Forest",
+            Variant::Black => "Black",
+            Variant::Walnut => "Walnut",
+            Variant::Sakura => "Sakura",
         }
     }
 }
@@ -217,28 +253,82 @@ pub enum Mode {
     Light,
     /// Always dark.
     Dark,
+    /// A skin of its own.
+    Skin(Variant),
+    /// As `FollowWindows`, with these skins for light and dark
+    /// ([`Mode::follow`] makes it).
+    Follow(Variant, Variant),
     /// Follow `AppsUseLightTheme` (missing = light). The default.
     #[default]
     FollowWindows,
 }
 
 impl Mode {
-    /// The settings value: `light`, `dark` or `system`.
-    pub fn as_setting(self) -> &'static str {
+    /// This skin, whatever the system does.
+    pub fn fixed(v: Variant) -> Mode {
+        match v {
+            Variant::Light => Mode::Light,
+            Variant::Dark => Mode::Dark,
+            v => Mode::Skin(v),
+        }
+    }
+
+    /// One skin while the system is light and one while it is dark.
+    pub fn follow(light: Variant, dark: Variant) -> Mode {
+        if (light, dark) == (Variant::Light, Variant::Dark) || light.is_dark() || !dark.is_dark() {
+            return Mode::FollowWindows;
+        }
+        Mode::Follow(light, dark)
+    }
+
+    /// The skins for a light and a dark system, if the system decides.
+    pub fn pair(self) -> Option<(Variant, Variant)> {
         match self {
-            Mode::Light => "light",
-            Mode::Dark => "dark",
-            Mode::FollowWindows => "system",
+            Mode::FollowWindows => Some((Variant::Light, Variant::Dark)),
+            Mode::Follow(light, dark) => Some((light, dark)),
+            _ => None,
+        }
+    }
+
+    /// The choice after `v` was picked from the list: the only skin, or the
+    /// one for its half of the day.
+    pub fn picked(self, v: Variant) -> Mode {
+        match self.pair() {
+            Some((light, _)) if v.is_dark() => Mode::follow(light, v),
+            Some((_, dark)) => Mode::follow(v, dark),
+            None => Mode::fixed(v),
+        }
+    }
+
+    /// The choice after "Follow Windows" was switched, while `v` is shown.
+    pub fn follow_switched(self, v: Variant) -> Mode {
+        match self.pair() {
+            Some(_) => Mode::fixed(v),
+            None => Mode::FollowWindows.picked(v),
+        }
+    }
+
+    /// The settings value: the name of a skin, `system`, or
+    /// `system:<light>:<dark>`.
+    pub fn as_setting(self) -> String {
+        match self {
+            Mode::Light => "light".into(),
+            Mode::Dark => "dark".into(),
+            Mode::Skin(v) => v.setting().into(),
+            Mode::Follow(l, d) => format!("system:{}:{}", l.setting(), d.setting()),
+            Mode::FollowWindows => "system".into(),
         }
     }
 
     /// Parses a settings value; anything unknown is Follow Windows.
     pub fn from_setting(s: &str) -> Mode {
-        match s.trim() {
-            "light" => Mode::Light,
-            "dark" => Mode::Dark,
-            _ => Mode::FollowWindows,
+        let skin = |s: &str| Variant::ALL.into_iter().find(|v| v.setting() == s);
+        let s = s.trim();
+        if let Some((l, d)) = s.strip_prefix("system:").and_then(|p| p.split_once(':')) {
+            let light = skin(l).unwrap_or(Variant::Light);
+            return Mode::follow(light, skin(d).unwrap_or(Variant::Dark));
         }
+        skin(s).map_or(Mode::FollowWindows, Mode::fixed)
     }
 }
 
@@ -393,7 +483,7 @@ impl Theme {
 
     /// True for the dark variant.
     pub fn is_dark(&self) -> bool {
-        self.variant == Variant::Dark
+        self.variant.is_dark()
     }
 
     /// A colour role.
@@ -429,9 +519,10 @@ impl Theme {
         if let Some(col) = self.hc(HcRole::WindowText) {
             return col;
         }
-        match self.variant {
-            Variant::Light => light,
-            Variant::Dark => dark,
+        if self.is_dark() {
+            dark
+        } else {
+            light
         }
     }
 }
@@ -475,11 +566,13 @@ thread_local! {
 }
 
 fn resolve(s: &State) -> Theme {
-    let variant = match s.mode {
-        Mode::Light => Variant::Light,
-        Mode::Dark => Variant::Dark,
-        Mode::FollowWindows if s.system_dark => Variant::Dark,
-        Mode::FollowWindows => Variant::Light,
+    let variant = match (s.mode, s.mode.pair()) {
+        (_, Some((_, dark))) if s.system_dark => dark,
+        (_, Some((light, _))) => light,
+        (Mode::Light, _) => Variant::Light,
+        (Mode::Dark, _) => Variant::Dark,
+        (Mode::Skin(v), _) => v,
+        (Mode::FollowWindows | Mode::Follow(..), None) => Variant::Light,
     };
     Theme {
         variant,
@@ -539,10 +632,7 @@ pub fn set_system(dark: bool, high_contrast: Option<HighContrast>) -> bool {
 /// The skin (T-shirt) button: flips the visible variant and stores that as
 /// an explicit choice, leaving Follow Windows. Returns the new mode.
 pub fn flip() -> Mode {
-    let next = match current().variant.other() {
-        Variant::Light => Mode::Light,
-        Variant::Dark => Mode::Dark,
-    };
+    let next = Mode::fixed(current().variant.other());
     set_mode(next);
     next
 }
@@ -551,7 +641,7 @@ pub fn flip() -> Mode {
 /// Dark" (elsewhere: "Follow the system").
 pub fn skin_tooltip() -> String {
     let v = current().variant;
-    let follow = if mode() == Mode::FollowWindows {
+    let follow = if mode().pair().is_some() {
         if cfg!(windows) {
             " (Follow Windows)"
         } else {
@@ -566,11 +656,13 @@ pub fn skin_tooltip() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::json::Value;
+    use crate::recolor::Skin;
 
     #[test]
     fn tokens_are_loaded_per_theme() {
         assert_eq!(Theme::LIGHT.c(C::ListBg), Rgba::hex(0xffffff));
-        assert_eq!(Theme::DARK.c(C::ListBg), Rgba::hex(0x151b23));
+        assert_eq!(Theme::DARK.c(C::ListBg), Rgba::hex(0x181818));
         assert_eq!(Theme::DARK.c(C::Highlight), Rgba::rgb8(255, 255, 255, 0.16));
         assert_eq!(C::WindowBorder.token(), "windowBorder");
         let g = Theme::LIGHT.g(G::CapBtn);
@@ -595,10 +687,34 @@ mod tests {
     #[test]
     fn gradient_sampling() {
         let g = Theme::LIGHT.g(G::TitleBar);
-        assert_eq!(g.at(0.0), Rgba::hex(0xf2f6fb));
-        assert_eq!(g.at(1.0), Rgba::hex(0xe2e9f3));
+        assert_eq!(g.at(0.0), Rgba::hex(0xffffff));
+        assert_eq!(g.at(1.0), Rgba::hex(0xf6f6f7));
         let mid = g.at(0.5);
-        assert!(mid.r < 0.95 && mid.r > 0.88);
+        assert!(mid.r < 1.0 && mid.r > 0.964);
+    }
+
+    #[test]
+    fn a_skin_for_light_and_one_for_dark() {
+        use Variant::*;
+        let at = |m: Mode, dark: bool| {
+            let s = State {
+                mode: m,
+                system_dark: dark,
+                high_contrast: None,
+                generation: 0,
+            };
+            resolve(&s).variant
+        };
+        // Alone: whatever the system does.
+        let forest = Mode::FollowWindows.follow_switched(Light).picked(Forest);
+        assert_eq!((at(forest, false), at(forest, true)), (Forest, Forest));
+        assert_eq!(forest.picked(Black), Mode::fixed(Black));
+        // Each for its half; the first one is kept.
+        let both = forest.follow_switched(Forest).picked(Black);
+        assert_eq!((at(both, false), at(both, true)), (Forest, Black));
+        assert_eq!(both.picked(Sakura), Mode::Follow(Sakura, Black));
+        assert_eq!(both.follow_switched(Black), Mode::fixed(Black));
+        assert_eq!(both.picked(Light).picked(Dark), Mode::FollowWindows);
     }
 
     #[test]
@@ -665,11 +781,39 @@ mod tests {
         Rgba::rgb8(c[0] as u8, c[1] as u8, c[2] as u8, c[3])
     }
 
+    /// Every theme with its entry in `skins` (in the order of the tables).
+    fn themes(root: &Value) -> Vec<(Theme, &str, Skin<'_>)> {
+        let skins = root.get("skins").unwrap().as_object().unwrap();
+        assert_eq!(skins.len(), Variant::ALL.len());
+        let theme = |name: &str| Theme {
+            variant: Variant::ALL
+                .into_iter()
+                .find(|v| v.setting() == name)
+                .unwrap(),
+            high_contrast: None,
+        };
+        skins
+            .iter()
+            .map(|(name, v)| {
+                let base = v.get("base").unwrap().as_str().unwrap();
+                assert_eq!(base == "dark", theme(name).is_dark(), "{name}");
+                (theme(name), name.as_str(), Skin { base, v })
+            })
+            .collect()
+    }
+
+    /// The design's value `v` of `role`, in `skin`.
+    fn recoloured(skin: &Skin<'_>, v: &Value, role: &str) -> Rgba {
+        let text = skin.css(v.as_str().unwrap(), role);
+        css(&Value::Str(text), role)
+    }
+
     const BOTH: [(Theme, &str); 2] = [(Theme::LIGHT, "light"), (Theme::DARK, "dark")];
 
     #[test]
-    fn every_colour_token_is_loaded_for_both_themes() {
+    fn every_colour_token_is_loaded_for_every_skin() {
         let root = tokens();
+        let themes = themes(&root);
         let colors = root.get("colors").unwrap().as_object().unwrap();
         assert_eq!(colors.len(), C::COUNT, "one role per token");
         assert_eq!(C::ALL.len(), C::COUNT);
@@ -684,9 +828,13 @@ mod tests {
                 "{}: exactly light and dark",
                 c.token()
             );
-            for (theme, key) in BOTH {
-                let what = format!("colors.{}.{key}", c.token());
-                let want = css(entry.get(key).unwrap_or_else(|| panic!("{what}")), &what);
+            for (theme, name, skin) in &themes {
+                let what = format!("colors.{}: {name}", c.token());
+                let own = skin.v.get("colors").and_then(|o| o.get(c.token()));
+                let want = match own {
+                    Some(own) => css(own, &what),
+                    None => recoloured(skin, entry.get(skin.base).unwrap(), c.token()),
+                };
                 assert_eq!(theme.c(c), want, "{what}");
             }
         }
@@ -725,16 +873,18 @@ mod tests {
     }
 
     #[test]
-    fn every_gradient_token_is_loaded_for_both_themes() {
+    fn every_gradient_token_is_loaded_for_every_skin() {
         let root = tokens();
+        let themes = themes(&root);
         let grads = root.get("gradients").unwrap().as_object().unwrap();
         assert_eq!(grads.len(), G::COUNT);
         for (i, g) in G::ALL.into_iter().enumerate() {
             assert_eq!(g.index(), i);
             let (name, entry) = &grads[i];
-            for (theme, key) in BOTH {
-                let what = format!("gradients.{name}.{key}");
-                let d = entry.get(key).unwrap_or_else(|| panic!("{what}"));
+            for (theme, of, skin) in &themes {
+                let what = format!("gradients.{name}: {of}");
+                let own = skin.v.get("gradients").and_then(|o| o.get(name));
+                let d = own.unwrap_or_else(|| entry.get(skin.base).unwrap());
                 let got = theme.g(g);
                 let horizontal = d.get("dir").and_then(|v| v.as_str()) == Some("horizontal");
                 assert_eq!(got.horizontal, horizontal, "{what}");
@@ -744,7 +894,11 @@ mod tests {
                 for (s, want) in got.stops.iter().zip(stops) {
                     let want = want.as_array().unwrap();
                     assert_eq!(s.offset, want[0].as_f64().unwrap() as f32, "{what}");
-                    assert_eq!(s.color, css(&want[1], &what), "{what}");
+                    let colour = match own {
+                        Some(_) => css(&want[1], &what),
+                        None => recoloured(skin, &want[1], name),
+                    };
+                    assert_eq!(s.color, colour, "{what}");
                 }
                 // Offsets run 0..=1 in order: Direct2D needs them sorted.
                 assert!((0.0..=1.0).contains(&got.stops[0].offset), "{what}");
@@ -801,6 +955,7 @@ mod tests {
     #[test]
     fn every_icon_gradient_and_font_role_is_loaded() {
         let root = tokens();
+        let themes = themes(&root);
         let ig = root.get("iconGradients").unwrap();
         let names: Vec<&String> = ig
             .as_object()
@@ -811,13 +966,17 @@ mod tests {
             .collect();
         assert_eq!(names.len(), IconGrad::COUNT);
         for (g, name) in IconGrad::ALL.into_iter().zip(names) {
-            for (theme, key) in BOTH {
-                let what = format!("iconGradients.{name}.{key}");
-                let pair = ig.get(name).unwrap().get(key).unwrap().as_array().unwrap();
+            for (theme, of, skin) in &themes {
+                let what = format!("iconGradients.{name}: {of}");
+                let pair = ig.get(name).unwrap().get(skin.base).unwrap();
+                let pair = pair.as_array().unwrap();
                 assert_eq!(pair.len(), 2, "{what}");
                 assert_eq!(
                     theme.icon(g),
-                    [css(&pair[0], &what), css(&pair[1], &what)],
+                    [
+                        recoloured(skin, &pair[0], name),
+                        recoloured(skin, &pair[1], name)
+                    ],
                     "{what}"
                 );
             }
@@ -1018,9 +1177,30 @@ mod tests {
 
     #[test]
     fn mode_settings_round_trip() {
-        for m in [Mode::Light, Mode::Dark, Mode::FollowWindows] {
-            assert_eq!(Mode::from_setting(m.as_setting()), m);
+        for m in Variant::ALL.map(Mode::fixed) {
+            assert_eq!(Mode::from_setting(&m.as_setting()), m);
+            assert_eq!(m.pair(), None);
         }
+        for light in Variant::ALL {
+            for dark in Variant::ALL {
+                let m = Mode::follow(light, dark);
+                assert_eq!(Mode::from_setting(&m.as_setting()), m);
+                let fits = !light.is_dark() && dark.is_dark();
+                let want = if fits {
+                    (light, dark)
+                } else {
+                    (Variant::Light, Variant::Dark)
+                };
+                assert_eq!(m.pair(), Some(want));
+            }
+        }
+        assert_eq!(Mode::FollowWindows.as_setting(), "system");
+        let pair = Mode::from_setting("system:forest:black");
+        assert_eq!(pair, Mode::Follow(Variant::Forest, Variant::Black));
+        assert_eq!(
+            Mode::from_setting("system:nonsense:black"),
+            Mode::follow(Variant::Light, Variant::Black)
+        );
         assert_eq!(Mode::default(), Mode::FollowWindows);
         assert_eq!(Mode::from_setting(" dark\r\n"), Mode::Dark);
         // Unknown, empty and differently cased values fall back.

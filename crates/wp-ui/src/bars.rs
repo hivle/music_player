@@ -7,12 +7,15 @@
 //! that moves nothing visible costs no repaint, and any other only the box
 //! around the blocks that changed.
 //!
+//! A skin that is a radio has a needle in their place ([`art::meter`]).
+//!
 //! Every edge lies on a whole device pixel at any scale ([`Grid`]).
 //! Blocks this small would blur otherwise.
 
 use crate::geom::Rect;
 use crate::paint::Painter;
-use crate::theme::C;
+use crate::skin_art as art;
+use crate::theme::{self, C};
 
 /// Most bars of one [`Bars`].
 pub const MAX_BARS: usize = 32;
@@ -99,6 +102,10 @@ pub struct Bars {
     lit: [u8; MAX_BARS],
     /// The block of its cap, counted from 1 (0 = none).
     cap: [u8; MAX_BARS],
+    /// Where the needle is (0..=1) in a skin that has one instead.
+    needle: f32,
+    /// Where it was last drawn.
+    drawn: f32,
 }
 
 impl Bars {
@@ -110,6 +117,8 @@ impl Bars {
             max_rows: rows,
             lit: [0; MAX_BARS],
             cap: [0; MAX_BARS],
+            needle: 0.0,
+            drawn: 0.0,
         }
     }
 
@@ -168,6 +177,10 @@ impl Bars {
                 ];
             }
         }
+        let moved = self.swing(levels);
+        if art::radio(&theme::current()) {
+            return moved.then_some(self.rect);
+        }
         dirty.map(|d| {
             let [l, t, r, b] = d.map(|v| v as f32 / scale);
             Rect::new(l, t, r, b)
@@ -177,9 +190,29 @@ impl Bars {
     /// Puts every block out. Returns what needs a repaint, if any was lit.
     pub fn clear(&mut self) -> Option<Rect> {
         let lit = self.lit.iter().chain(&self.cap).any(|&v| v != 0);
+        let lit = lit || self.drawn > 0.0;
         self.lit = [0; MAX_BARS];
         self.cap = [0; MAX_BARS];
+        (self.needle, self.drawn) = (0.0, 0.0);
         lit.then_some(self.rect)
+    }
+
+    /// Moves the needle a step towards how loud all the bars are together:
+    /// it is heavier than they are. Returns whether that can be seen.
+    fn swing(&mut self, levels: &[f32]) -> bool {
+        let bars = levels.iter().take(self.n);
+        let sum: f32 = bars.map(|v| v.clamp(0.0, 1.0)).filter(|v| *v > 0.0).sum();
+        let loud = (sum / self.n.max(1) as f32 * 1.35).min(1.0);
+        self.needle += (loud - self.needle) * if loud > self.needle { 0.45 } else { 0.22 };
+        if self.needle < 0.004 {
+            self.needle = 0.0;
+        }
+        let seen =
+            (self.needle - self.drawn).abs() > 0.008 || (self.needle == 0.0 && self.drawn > 0.0);
+        if seen {
+            self.drawn = self.needle;
+        }
+        seen
     }
 
     fn grid(&self, scale: f32) -> Grid {
@@ -190,6 +223,9 @@ impl Bars {
     pub fn paint(&self, p: &mut Painter) {
         if self.n == 0 || !p.visible(&self.rect.inflate(1.0, 1.0)) {
             return;
+        }
+        if art::radio(&p.theme) {
+            return art::meter(p, self.rect, self.drawn);
         }
         let (t, s) = (p.theme, p.scale());
         let (on, off, cap) = (t.c(C::BarsOn), t.c(C::BarsOff), t.c(C::BarsCap));
@@ -301,6 +337,32 @@ mod tests {
         // Both at once: one box.
         let d = b.set(&[1.0, 0.6, 0.6], &[1.0; 3], 1.0);
         assert_eq!(d, Some(Rect::new(4.0, 0.0, 11.0, 17.0)));
+    }
+
+    #[test]
+    fn a_radio_has_a_needle_that_follows_and_comes_to_rest() {
+        let was = theme::mode();
+        theme::set_mode(theme::Mode::fixed(theme::Variant::Walnut));
+        let mut b = Bars::new(LCD, 11, 7);
+        assert_eq!(b.set(&[0.0; 11], &[0.0; 11], 1.0), None);
+        // Up a step at a time, all of its place anew each time.
+        assert_eq!(b.set(&[0.6; 11], &[0.6; 11], 1.0), Some(LCD));
+        let first = b.drawn;
+        for _ in 0..40 {
+            b.set(&[0.6; 11], &[0.6; 11], 1.0);
+        }
+        assert!(first > 0.0 && first < b.drawn && b.drawn <= 1.0);
+        // Still: nothing to draw.
+        assert_eq!(b.set(&[0.6; 11], &[0.6; 11], 1.0), None);
+        // Silence, and nonsense, bring it back to the very start.
+        for _ in 0..60 {
+            b.set(&[f32::NAN, -3.0], &[], 1.0);
+        }
+        assert_eq!(b.drawn, 0.0);
+        assert_eq!(b.set(&[0.0; 11], &[0.0; 11], 1.0), None);
+        assert!(b.set(&[9.0; 11], &[9.0; 11], 1.0).is_some() && b.drawn <= 1.0);
+        assert_eq!((b.clear(), b.clear()), (Some(LCD), None));
+        theme::set_mode(was);
     }
 
     #[test]

@@ -1,7 +1,7 @@
-//! Mini mode (400 × 64, on top unless switched off): cover, the LCD panel (title,
+//! Mini mode (426 × 64, on top unless switched off): cover, the LCD panel (title,
 //! artist, 7-segment elapsed time, a 3px progress line that seeks on
 //! click), the transport, the list button beside it (opens the songs to
-//! choose from, [`super::songs`]), volume and the two caption buttons (back
+//! choose from, [`super::songs`]), volume and the caption buttons (skins, back
 //! to the full window, close). Right click opens the settings menu. While a
 //! song plays the jumping bars stand in the artist's place, and the tooltip
 //! names the artist.
@@ -26,7 +26,7 @@ use wp_ui::window::{
 
 use super::bars;
 use super::draw::{self, Frame};
-use super::main_window::{c, close_tooltip};
+use super::main_window::{c, close_tooltip, skin_tooltip};
 use super::model::*;
 use super::popup::{Anchor, Kind, PopupReq};
 use super::screens::{Do, Owner, Shared, Snap};
@@ -45,7 +45,7 @@ struct MiniLcd {
 }
 
 /// Width of the strip, and of the song list under it.
-pub(super) const W: f32 = 400.0;
+pub(super) const W: f32 = 426.0;
 
 /// The button beside Next that opens and closes the song list: as tall as
 /// Play, so that it is easy to hit.
@@ -304,6 +304,7 @@ impl MiniWin {
             W - 1.0 - 6.0,
             1.0,
             vec![
+                item(CapKind::Skin, 26.0, &skin_tooltip()),
                 item(
                     CapKind::Full,
                     26.0,
@@ -344,7 +345,7 @@ impl MiniWin {
             Icon::Speaker,
             C::Speaker,
         )));
-        ids.volume = Some(ui.add(Slider::new(c(353.0, 23.0, 40.0, 16.0), 0.7, 11.0)));
+        ids.volume = Some(ui.add(Slider::new(c(353.0, 23.0, 66.0, 16.0), 0.7, 11.0)));
         // Explorer drops play, as on the main window (the C++ app's mini
         // mode was the main window).
         ui.accept_files(true);
@@ -434,8 +435,17 @@ impl MiniWin {
         ui.invalidate();
     }
 
-    /// The list button stays pressed while its list is open.
+    /// The list and skin buttons stay pressed while their menus are open.
     pub fn set_openers(&mut self, ui: &mut Ui, open: Option<Kind>) {
+        if let Some(id) = self.ids.caption {
+            let latched = (open == Some(Kind::Skins)).then_some(0);
+            if ui
+                .get::<CaptionBar>(id)
+                .is_some_and(|b| b.latched != latched)
+            {
+                ui.update::<CaptionBar, _>(id, |b| b.latched = latched);
+            }
+        }
         let open = open == Some(Kind::Songs);
         let Some(id) = self.ids.list else { return };
         if ui.get::<ListButton>(id).is_some_and(|l| l.open != open) {
@@ -539,7 +549,9 @@ impl Handler for MiniWin {
     fn paint(&mut self, ui: &Ui, p: &mut Painter) {
         let (w, h) = ui.size();
         let t = p.theme;
-        p.fill_rect(Rect::new(1.0, 1.0, w - 1.0, h - 1.0), t.g(G::Mini));
+        let strip = Rect::new(1.0, 1.0, w - 1.0, h - 1.0);
+        p.fill_rect(strip, t.g(G::Mini));
+        skin::mini_art(p, strip);
         p.hline(1.0, w - 1.0, 1.0, t.c(C::Highlight));
         let cov = c(7.0, 7.0, 48.0, 48.0);
         let s = self.snap();
@@ -567,7 +579,15 @@ impl Handler for MiniWin {
         let s = self.snap();
         let is = |w: Option<WidgetId>| w == Some(e.id);
         match e.kind {
-            EventKind::Custom(0) if is(ids.caption) => self.sh.cmd(Command::SetMini(false)),
+            EventKind::Custom(0) if is(ids.caption) => {
+                if self.sh.popup_open() == Some(Kind::Skins) {
+                    self.sh.send(Do::Close(0));
+                } else if !self.sh.just_closed(Kind::Skins) {
+                    let at = Anchor::mini_skins(W - 7.0);
+                    self.sh.send(Do::Open(PopupReq::Skins, at, 0));
+                }
+            }
+            EventKind::Custom(1) if is(ids.caption) => self.sh.cmd(Command::SetMini(false)),
             EventKind::Custom(_) if is(ids.caption) => {
                 self.sh.send(Do::CloseButton);
             }
@@ -654,6 +674,12 @@ impl Handler for MiniWin {
         // Hidden or minimised, too: the bars come back from rest.
         if let Some(id) = self.ids.lcd.filter(|_| !running) {
             self.bars.rest(ui, &self.sh, id, BARS);
+        }
+    }
+
+    fn theme_changed(&mut self, ui: &mut Ui) {
+        if let Some(id) = self.ids.caption {
+            ui.update::<CaptionBar, _>(id, |cb| cb.items[0].tooltip = skin_tooltip());
         }
     }
 

@@ -21,8 +21,11 @@ pub mod keys;
 pub mod layout;
 pub mod paint_common;
 pub mod path;
+#[cfg(test)]
+mod recolor;
 pub mod seg7;
 pub mod skin;
+mod skin_art;
 pub mod text_style;
 pub mod textfield;
 pub mod theme;

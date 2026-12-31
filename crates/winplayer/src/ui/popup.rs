@@ -25,7 +25,7 @@ use wp_ui::gfx::{self, TextStyle};
 use wp_ui::icons::{self, Icon};
 use wp_ui::paint::Painter;
 use wp_ui::skin::{self, State};
-use wp_ui::theme::{self, Font, Mode, C, G};
+use wp_ui::theme::{self, Font, Mode, Variant, C, G};
 use wp_ui::window::{CloseBy, Event, Handler, Hit, Key, MouseEvent, Ui, WidgetId, WinId};
 
 use super::clock::{ClockBody, Turned};
@@ -44,6 +44,8 @@ use crate::uninstall::Plan;
 pub(super) enum Kind {
     /// Settings menu.
     Settings,
+    /// The skins.
+    Skins,
     /// Playlist picker drop-down.
     Picker,
     /// Up next.
@@ -109,6 +111,10 @@ pub(super) enum PopupReq {
     PlaylistMenu(u64),
     /// Submenu: Add to playlist.
     AddTo(Rows),
+    /// The skins, under the skin button.
+    Skins,
+    /// Submenu: the skins.
+    SkinMenu,
     /// Submenu: music folders.
     Folders,
     /// Submenu: options.
@@ -140,6 +146,7 @@ impl PopupReq {
     pub fn kind(&self) -> Kind {
         match self {
             PopupReq::Settings => Kind::Settings,
+            PopupReq::Skins => Kind::Skins,
             PopupReq::Picker | PopupReq::AlbumSort => Kind::Picker,
             PopupReq::UpNext => Kind::UpNext,
             PopupReq::Songs => Kind::Songs,
@@ -148,6 +155,7 @@ impl PopupReq {
             | PopupReq::Bars
             | PopupReq::Tray => Kind::Context,
             PopupReq::AddTo(_)
+            | PopupReq::SkinMenu
             | PopupReq::Folders
             | PopupReq::Options
             | PopupReq::Sleep
@@ -169,6 +177,8 @@ impl PopupReq {
                 | PopupReq::Folders
                 | PopupReq::Options
                 | PopupReq::Settings
+                | PopupReq::Skins
+                | PopupReq::SkinMenu
                 | PopupReq::Tray
         )
     }
@@ -225,6 +235,20 @@ impl Anchor {
         Anchor {
             right_aligned: true,
             ..Anchor::at(Owner::Main, right, 21.0)
+        }
+    }
+
+    /// The skins: under their button, which is left of the last four.
+    pub fn skins(right: f32) -> Anchor {
+        Anchor::settings(right - 124.0)
+    }
+
+    /// The skins in mini mode: under their button, or above the strip where
+    /// there is no room below.
+    pub fn mini_skins(right: f32) -> Anchor {
+        Anchor {
+            right_aligned: true,
+            ..Anchor::at(Owner::Mini, right, 21.0)
         }
     }
 
@@ -296,6 +320,8 @@ pub(super) enum Mark {
     Radio,
     Check,
     Icon(Icon),
+    /// The logo of a skin.
+    Logo(Mode),
 }
 
 /// A menu entry.
@@ -305,6 +331,8 @@ pub(super) struct Entry {
     pub hint: String,
     pub mark: Mark,
     pub bold: bool,
+    /// A tick at the right.
+    pub chosen: bool,
     /// The accent note before the hint (picker: playing from here).
     pub note: bool,
     pub enabled: bool,
@@ -319,6 +347,7 @@ fn entry(text: &str, act: Act) -> Item {
         hint: String::new(),
         mark: Mark::None,
         bold: false,
+        chosen: false,
         note: false,
         enabled: act != Act::None,
         remove: None,
@@ -675,38 +704,14 @@ fn menu(items: Vec<Item>, w: f32, round_top: bool) -> Body {
 pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
     match req {
         PopupReq::Settings => {
-            let mode = theme::mode();
-            let radio = |m: Mode| if m == mode { Mark::Radio } else { Mark::None };
-            let now = if theme::current().is_dark() {
-                tr("now Dark", "当前：深色")
-            } else {
-                tr("now Light", "当前：浅色")
-            };
             let mut items = vec![
-                Item::Header(tr("Theme", "主题").into()),
-                with(entry(tr("Light", "浅色"), Act::Theme(Mode::Light)), |e| {
-                    e.mark = radio(Mode::Light)
-                }),
-                with(entry(tr("Dark", "深色"), Act::Theme(Mode::Dark)), |e| {
-                    e.mark = radio(Mode::Dark)
-                }),
                 with(
-                    entry(
-                        if cfg!(windows) {
-                            tr("Follow Windows", "跟随 Windows")
-                        } else {
-                            tr("Follow the system", "跟随系统")
-                        },
-                        Act::Theme(Mode::FollowWindows),
-                    ),
+                    entry(tr("Skin", "皮肤"), Act::Sub(PopupReq::SkinMenu)),
                     |e| {
-                        e.mark = radio(Mode::FollowWindows);
-                        if mode == Mode::FollowWindows {
-                            e.hint = now.into();
-                        }
+                        e.mark = Mark::Icon(Icon::Skin);
+                        e.hint = text::skin_name(theme::mode()).into();
                     },
                 ),
-                Item::Sep,
                 with(
                     entry(
                         tr("Music folders…", "音乐文件夹…"),
@@ -1056,6 +1061,38 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
             let mut all = vec![Item::Header(tr("Sort albums by", "专辑排序").into())];
             all.extend(items);
             menu(all, 176.0, false)
+        }
+        PopupReq::Skins | PopupReq::SkinMenu => {
+            let mode = theme::mode();
+            let shown = theme::current().variant;
+            let pair = mode.pair();
+            // One skin for both halves of the day, or one for each.
+            let row = |v: Variant| {
+                let chosen = match pair {
+                    Some((light, dark)) => v == light || v == dark,
+                    None => v == shown,
+                };
+                let act = Act::Theme(mode.picked(v));
+                with(entry(text::skin_name(Mode::fixed(v)), act), |e| {
+                    e.mark = Mark::Logo(Mode::fixed(v));
+                    e.chosen = chosen;
+                    e.bold = v == shown;
+                })
+            };
+            let follow = Act::Theme(mode.follow_switched(shown));
+            let mut items = vec![
+                with(entry(text::skin_name(Mode::FollowWindows), follow), |e| {
+                    e.mark = Mark::Logo(Mode::FollowWindows);
+                    e.chosen = pair.is_some();
+                }),
+                Item::Header(tr("Light mode", "浅色模式").into()),
+            ];
+            let (dark_skins, light_skins): (Vec<_>, Vec<_>) =
+                Variant::ALL.into_iter().partition(|v| v.is_dark());
+            items.extend(light_skins.into_iter().map(row));
+            items.push(Item::Header(tr("Dark mode", "深色模式").into()));
+            items.extend(dark_skins.into_iter().map(row));
+            menu(items, 190.0, false)
         }
         PopupReq::Sleep => {
             let now = s.settings.sleep;
@@ -1439,8 +1476,8 @@ impl PopupWin {
                         self.sh.send(Do::Close(0));
                         self.sh.cmd(c);
                     }
+                    // (The list stays: to try another, or pick the second.)
                     Act::Theme(m) => {
-                        self.sh.send(Do::Close(0));
                         self.sh.send(Do::Theme(m));
                     }
                     Act::Prompt(p) => {
@@ -1798,12 +1835,18 @@ impl PopupWin {
                             icons::draw(p, Icon::Radio, gut.centered(16.0, 16.0), t.c(C::RadioDot))
                         }
                         Mark::Check => draw::check(p, gut.centered(16.0, 16.0), fg),
+                        Mark::Logo(m) => skin::skin_logo(p, gut, m),
                         Mark::Icon(ic) => {
                             let (iw, ihh) = ic.size();
                             icons::draw(p, ic, gut.centered(iw, ihh), fg);
                         }
                     }
                     let mut right = w - PAD - 1.0 - 8.0;
+                    if e.chosen {
+                        let b = Rect::xywh(right - 14.0, (box_r.cy() - 8.0).round(), 16.0, 16.0);
+                        draw::check(p, b, fg);
+                        right -= 18.0;
+                    }
                     let sub = matches!(e.act, Act::Sub(_));
                     if sub {
                         icons::draw(

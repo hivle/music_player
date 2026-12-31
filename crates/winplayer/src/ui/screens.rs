@@ -1029,6 +1029,8 @@ pub struct Left {
 pub enum Demo {
     /// The settings menu, the pointer on Follow Windows.
     SettingsMenu,
+    /// The skins, open.
+    Skins,
     /// The playlist picker drop-down, the pointer on the third playlist.
     Picker,
     /// The Up next popup, the pointer on its second row.
@@ -1270,6 +1272,13 @@ impl Screens {
                     .unwrap_or(metrics::MIN_W - 9.0);
                 sh.send(Do::Open(PopupReq::Settings, Anchor::settings(right), 0));
                 self.hover_popup(3);
+            }
+            Demo::Skins => {
+                let right = main
+                    .with::<MainWin, _>(|_, ui| ui.size().0 - 9.0)
+                    .unwrap_or(metrics::MIN_W - 9.0);
+                sh.send(Do::Open(PopupReq::Skins, Anchor::skins(right), 0));
+                self.hover_popup(4);
             }
             Demo::OptionsMenu => {
                 let right = main
