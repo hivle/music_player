@@ -783,6 +783,10 @@ pub trait ViewModel: SongSource {
     /// yet (start decoding and call [`super::Screens::refresh`] when ready)
     /// or when there is none.
     fn cover(&self, id: CoverId, px: u32) -> Option<Rc<CoverImage>>;
+    /// It is known that there is none (not only that it is not there yet).
+    fn no_cover(&self, id: CoverId) -> bool {
+        id == CoverId::NONE
+    }
     /// Moves the jumping bars on by `dt` seconds, towards what is heard now:
     /// calls `show` once with the levels of `bands` bars (low notes first)
     /// and the caps over them, 0..=1 each. Returns whether any is still up.

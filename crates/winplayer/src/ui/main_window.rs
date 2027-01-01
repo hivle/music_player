@@ -501,8 +501,6 @@ pub(super) struct MainWin {
     /// Left edge of the search box (mockup x): after the picker, after the
     /// album page's Back button, or on the gutter.
     search_l: f32,
-    /// Room for the side list's arrow, first in the toolbar.
-    side_btn_w: f32,
     /// What the slim lyric line shows (lyrics identity, line, sung step),
     /// so a tick that changes nothing allocates nothing.
     lline_key: Option<(usize, usize, u32)>,
@@ -732,8 +730,8 @@ struct BeforeSide {
 /// search box beside it.
 const PICKER_W: f32 = 118.0;
 const SEARCH_BY_PICKER: f32 = 131.0;
-/// Width of the arrow that shows and hides the side list.
-const SIDE_BTN_W: f32 = 16.0;
+/// Size of the handle that shows and hides the side list.
+const SIDE_BTN: (f32, f32) = (11.0, 54.0);
 
 impl MainWin {
     pub fn new(sh: Rc<Shared>) -> MainWin {
@@ -751,7 +749,6 @@ impl MainWin {
             side_w: 0.0,
             before_side: None,
             search_l: 131.0,
-            side_btn_w: 0.0,
             lline_key: None,
             bars: bars::Runner::default(),
         }
@@ -850,11 +847,6 @@ impl MainWin {
         let mut search = SearchBox::new(c(131.0, 221.0, 199.0, 22.0), "");
         search.clear_tip = tr("Clear", "清除").into();
         ids.search = Some(ui.add(search));
-        let mut sb = Button::new(c(8.0, 221.0, SIDE_BTN_W, 22.0), Some(Icon::SubMenu), "");
-        sb.icon_box = (5.0, 9.0);
-        sb.icon_advance = 5.0;
-        sb.pad = (4.0, 4.0);
-        ids.side_btn = Some(ui.add(sb));
 
         let mut list = List::new(self.sh.clone(), c(0.0, 246.0, 338.0, 368.0));
         list.scale = ui.scale();
@@ -863,6 +855,10 @@ impl MainWin {
         side.scale = ui.scale();
         side.side = true;
         ids.side = Some(ui.add(side));
+        // (Over the list.)
+        let mut sb = Button::new(c(0.0, 400.0, SIDE_BTN.0, SIDE_BTN.1), None, "");
+        sb.style = ButtonStyle::Handle;
+        ids.side_btn = Some(ui.add(sb));
         ids.lyrics = Some(ui.add(LyricsView::new(c(0.0, 224.0, 338.0, 390.0))));
 
         let mut of = Button::new(
@@ -1325,14 +1321,13 @@ impl MainWin {
                 b.base.rect.r = b.base.rect.l + b.preferred_width();
             });
         }
-        // The side list's arrow, on the tabs that can have one.
+        // The side list's handle, on the tabs that can have one.
         let side_btn = toolbar && matches!(v.tab, Tab::Playlist | Tab::Albums | Tab::Artists);
         if let Some(id) = ids.side_btn {
-            ui.set_visible(id, side_btn);
-            ui.set_enabled(id, !v.empty_library);
+            ui.set_visible(id, side_btn && !v.empty_library);
             let on = s.settings.side_list;
             ui.update::<Button, _>(id, |b| {
-                b.icon = Some(if on { Icon::FoldAway } else { Icon::SubMenu });
+                b.icon = Some(if on { Icon::SubMenu } else { Icon::SubMenuLeft });
                 b.base.tooltip = if on {
                     tr("Hide the side list", "隐藏侧边列表")
                 } else {
@@ -1341,7 +1336,6 @@ impl MainWin {
                 .into();
             });
         }
-        self.side_btn_w = if side_btn { SIDE_BTN_W + 5.0 } else { 0.0 };
         if let Some(id) = ids.search {
             ui.set_visible(id, toolbar);
             ui.set_enabled(id, !v.empty_library);
@@ -1531,8 +1525,6 @@ impl MainWin {
             ui.set_rect(id, Rect::new(1.0, bands.toolbar, side, bands.strip));
             ui.update::<List, _>(id, |l| l.update_sb());
         }
-        // What the toolbar has before its other parts.
-        let lead = side + self.side_btn_w;
         // With little room beside it, the picker is its icon and arrow.
         let picker = if side > 0.0 && w - side < 300.0 {
             46.0
@@ -1540,7 +1532,7 @@ impl MainWin {
             PICKER_W
         };
         if let Some(id) = ids.picker {
-            ui.set_rect(id, c(8.0 + lead, 221.0, picker, 22.0));
+            ui.set_rect(id, c(8.0 + side, 221.0, picker, 22.0));
         }
         if let Some(id) = ids.tabs {
             // (Five of them can use more than the design's width.)
@@ -1582,14 +1574,16 @@ impl MainWin {
             ui.set_rect(id, c(8.0, 137.0, 228.0 + x, 20.0));
         }
         if let Some(id) = ids.side_btn {
-            ui.set_rect(id, c(8.0 + side, 221.0, SIDE_BTN_W, 22.0));
+            let (w, h) = SIDE_BTN;
+            let y = ((bands.list + bands.strip - h) / 2.0).round();
+            ui.set_rect(id, Rect::xywh(1.0 + side, y, w, h));
         }
         if let Some(id) = ids.album_back {
             let w = ui.get::<Button>(id).map_or(0.0, |b| b.base.rect.w());
-            ui.set_rect(id, c(8.0 + lead, 221.0, w, 22.0));
+            ui.set_rect(id, c(8.0 + side, 221.0, w, 22.0));
         }
         if let Some(id) = ids.search {
-            let mut l = self.search_l + lead;
+            let mut l = self.search_l + side;
             if self.search_l == SEARCH_BY_PICKER {
                 l -= PICKER_W - picker;
             }
@@ -1956,7 +1950,7 @@ impl MainWin {
     fn side_menu_at(&mut self, ui: &mut Ui, x: f32, y: f32) {
         let Some(id) = self.ids.side else { return };
         let data = self.snap().side.clone();
-        let row = ui.get::<List>(id).and_then(|l| l.row_at(y));
+        let row = ui.get::<List>(id).and_then(|l| l.row_at(x, y));
         match row.and_then(|i| Some((i, data.rows.get(i)?))) {
             Some((_, Row::Playlist(e))) if e.id != 0 => {
                 let anchor = Anchor::at(Owner::Main, x, y);
@@ -2459,11 +2453,7 @@ impl Handler for MainWin {
                     Tab::Albums => PopupReq::AlbumSort,
                     _ => PopupReq::Picker,
                 };
-                self.toggle_popup(
-                    Kind::Picker,
-                    req,
-                    Anchor::picker(self.top, self.side_w + self.side_btn_w),
-                );
+                self.toggle_popup(Kind::Picker, req, Anchor::picker(self.top, self.side_w));
             }
             EventKind::Clicked if is(ids.album_back) => self.sh.cmd(Command::CloseAlbum),
             EventKind::Clicked if is(ids.search) => self.focus_search(ui),

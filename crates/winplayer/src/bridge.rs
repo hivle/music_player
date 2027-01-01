@@ -32,7 +32,7 @@ use crate::app::{
     self, track_title, App, AppEvent, Background, CloseAction, EnginePlayState, ListRef,
     PlaylistId, QueueSource,
 };
-use crate::covers::Cover;
+use crate::covers::{Cover, CoverState};
 use crate::shell;
 use crate::ui::model::{
     Command, CoverId, CoverImage, Language, ListData, ListKind, Lyrics, NowPlaying, PlayState,
@@ -1617,6 +1617,13 @@ impl ViewModel for Bridge {
         .flatten()
     }
 
+    fn no_cover(&self, id: CoverId) -> bool {
+        let Some(path) = self.cover_path(id) else {
+            return true;
+        };
+        self.read(|a| a.covers().state(&a.cover_source(&path), 1) == CoverState::None)
+    }
+
     fn spectrum(&self, bands: usize, dt: f32, show: &mut dyn FnMut(&[f32], &[f32])) -> bool {
         let mut bars = self.spectrum.borrow_mut();
         let bars = bars.get_or_insert_with(|| Spectrum::new(bands));
@@ -1713,7 +1720,13 @@ impl ViewModel for Bridge {
             Command::SetMini(on) => self.call(|a| a.set_mini(on)),
 
             // ---- list rows ----
-            Command::Play(r) => self.play(&r),
+            Command::Play(r) => {
+                self.play(&r);
+                if r.list > SIDE_IDS {
+                    // Beside the side list is what plays.
+                    self.command(Command::OpenAlbum(r));
+                }
+            }
             Command::PlayNext(r) => {
                 if let Some((ctx, refs)) = self.rows_of(&r) {
                     let tracks = self.tracks_of(&ctx, &refs);
@@ -4418,6 +4431,12 @@ mod tests {
         assert_eq!(names(&f.b.list()), ["-", "Three"]);
         f.b.command(Command::CloseAlbum);
         assert_eq!(names(&f.b.list()), ["Early", "Late", "Solo"]);
+        // Playing one of the side list shows it, too.
+        f.b.command(Command::SetSideList(true));
+        f.b.command(Command::OpenAlbum(rows(&f.b.side(), &[0])));
+        f.b.command(Command::Play(rows(&f.b.side(), &[1])));
+        assert_eq!(f.b.view().album.as_deref(), Some("Late"));
+        assert_eq!(f.b.now().map(|n| n.album), Some("Late".to_owned()));
     }
 
     #[test]

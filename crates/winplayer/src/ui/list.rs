@@ -17,7 +17,7 @@ use wp_ui::gfx::TextStyle;
 use wp_ui::icons::{self, Icon, Transport};
 use wp_ui::paint::Painter;
 use wp_ui::skin::{self, RowState, SbPart, State};
-use wp_ui::theme::{Font, C};
+use wp_ui::theme::{Font, Rgba, C, G};
 use wp_ui::window::{Cx, EventKind, Key, Widget, WidgetBase};
 
 use super::draw::{self, Frame};
@@ -50,6 +50,8 @@ const SIDE_ROW: f32 = 26.0;
 /// An album (or an artist), and one in the side list.
 const ALBUM_ROW: f32 = 44.0;
 const SIDE_ALBUM_ROW: f32 = 48.0;
+/// About the size of a cover's place where the side list shows only those.
+const COVER_CELL: f32 = 75.0;
 /// The slim scroll bar over the right edge of the side list: where it takes
 /// the mouse, and its thumb.
 const SLIM_W: f32 = 10.0;
@@ -172,6 +174,8 @@ pub(super) struct List {
     pub side: bool,
     /// The mouse is over it (the side list shows its scroll bar then).
     near: bool,
+    /// Covers side by side: how many (1: rows).
+    cols: usize,
 }
 
 fn is_header(r: &Row) -> bool {
@@ -202,6 +206,7 @@ impl List {
             empty_text: String::new(),
             side: false,
             near: false,
+            cols: 1,
         }
     }
 
@@ -277,6 +282,18 @@ impl List {
         let rows = &self.data.rows;
         self.tops.clear();
         self.alt.clear();
+        self.cols = 1;
+        if self.grid() {
+            let w = self.base.rect.w();
+            self.cols = (w / COVER_CELL).round().max(1.0) as usize;
+            let h = (w / self.cols as f32).round().max(1.0);
+            let n = rows.len();
+            let lines = (0..n).map(|i| (i / self.cols) as f32 * h);
+            self.tops.extend(lines);
+            self.tops.push(n.div_ceil(self.cols) as f32 * h);
+            self.sel.resize(n, false);
+            return;
+        }
         let mut y = 0.0;
         let mut k = 0usize;
         for (i, r) in rows.iter().enumerate() {
@@ -335,6 +352,18 @@ impl List {
         }
     }
 
+    /// The albums of the side list are covers, without names.
+    fn grid(&self) -> bool {
+        self.side && self.data.kind == ListKind::Albums
+    }
+
+    /// Top and bottom of row `i` in the content.
+    fn span(&self, i: usize) -> (f32, f32) {
+        // (Covers in one line have the same top.)
+        let next = (i - i % self.cols + self.cols).min(self.data.rows.len());
+        (self.tops[i], self.tops[next])
+    }
+
     fn content_h(&self) -> f32 {
         self.tops.last().copied().unwrap_or(0.0)
     }
@@ -372,6 +401,10 @@ impl List {
 
     /// Call after the rectangle changed.
     pub fn update_sb(&mut self) {
+        if self.grid() {
+            // (The covers are as large as the width lets them.)
+            self.relayout();
+        }
         let page = self.base.rect.h();
         self.scroll = self.scroll.clamp(0.0, (self.content_h() - page).max(0.0));
         self.sb.slim = self.side;
@@ -409,7 +442,8 @@ impl List {
         if i + 1 >= self.tops.len() {
             return;
         }
-        let mid = (self.tops[i] + self.tops[i + 1]) / 2.0;
+        let (t, b) = self.span(i);
+        let mid = (t + b) / 2.0;
         self.set_scroll((mid - self.base.rect.h() / 2.0).round());
         if self.selectable(i) {
             self.select_only(i);
@@ -422,7 +456,7 @@ impl List {
         if i + 1 >= self.tops.len() {
             return;
         }
-        let (t, b) = (self.tops[i], self.tops[i + 1]);
+        let (t, b) = self.span(i);
         let h = self.base.rect.h();
         if t < self.scroll {
             self.set_scroll(t);
@@ -436,20 +470,31 @@ impl List {
         Some(self.base.rect.t + self.tops.get(i)? - self.scroll)
     }
 
-    /// The row at a client y.
-    pub fn row_at(&self, y: f32) -> Option<usize> {
+    /// The row at a client point (`x` matters for covers side by side).
+    pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
         let cy = y - self.base.rect.t + self.scroll;
         if cy < 0.0 || cy >= self.content_h() {
             return None;
         }
-        let i = self.tops.partition_point(|&t| t <= cy);
-        i.checked_sub(1).filter(|&i| i < self.data.rows.len())
+        let i = self.tops.partition_point(|&t| t <= cy).checked_sub(1)?;
+        let n = self.data.rows.len();
+        if self.cols == 1 {
+            return Some(i).filter(|&i| i < n);
+        }
+        let first = i.min(n - 1) / self.cols * self.cols;
+        (first..n.min(first + self.cols)).find(|&i| {
+            let r = self.row_rect(i);
+            x >= r.l && x < r.r
+        })
     }
 
     fn row_rect(&self, i: usize) -> Rect {
         let lr = self.list_rect();
-        let top = lr.t + self.tops[i] - self.scroll;
-        Rect::new(lr.l, top, lr.r, top + (self.tops[i + 1] - self.tops[i]))
+        let (t, b) = self.span(i);
+        let top = lr.t + t - self.scroll;
+        let x = |col: usize| lr.l + (lr.w() * col as f32 / self.cols as f32).round();
+        let col = i % self.cols;
+        Rect::new(x(col), top, x(col + 1), top + b - t)
     }
 
     fn selectable(&self, i: usize) -> bool {
@@ -475,7 +520,7 @@ impl List {
     /// Right click at `y`: selects the row unless it is selected already
     /// and returns the rows the menu acts on (`None` = no row there).
     pub fn context_at(&mut self, y: f32) -> Option<Rows> {
-        let i = self.row_at(y)?;
+        let i = self.row_at(self.base.rect.l, y)?;
         if is_header(&self.data.rows[i]) {
             return Some(self.rows_of(vec![i]));
         }
@@ -574,7 +619,7 @@ impl List {
 
     fn insertion_at(&self, y: f32) -> usize {
         let n = self.data.rows.len();
-        match self.row_at(y) {
+        match self.row_at(self.base.rect.l, y) {
             Some(i) => {
                 let r = self.row_rect(i);
                 if is_header(&self.data.rows[i]) {
@@ -597,6 +642,10 @@ impl List {
 
     fn album_button(&self, i: usize) -> Rect {
         let r = self.row_rect(i);
+        if self.grid() {
+            // In the corner of the cover.
+            return Rect::xywh(r.r - 32.0, r.b - 32.0, 24.0, 24.0);
+        }
         // (Clear of the slim scroll bar.)
         let right = if self.side { SLIM_W + 2.0 } else { 8.0 };
         Rect::xywh(r.r - right - 24.0, (r.cy() - 12.0).round(), 24.0, 24.0)
@@ -682,6 +731,46 @@ impl List {
                     t.c(C::PlayedAt),
                     drop,
                 );
+            }
+            Row::Album {
+                title,
+                artist,
+                year,
+                songs,
+                cover,
+            } if self.grid() => {
+                skin::row(p, r, st);
+                // (Square, whatever the cell rounds to.)
+                let size = (r.w().min(r.h()) - 10.0).max(8.0);
+                let cov = r.centered(size, size);
+                let cov = Rect::xywh(cov.l.round(), cov.t.round(), size, size);
+                draw::cover(p, &self.sh, *cover, cov, self.scale, Frame::Flat);
+                if self.sh.no_cover(*cover) {
+                    // Nothing to know it by: its name.
+                    p.fill_rect(cov, t.g(G::GroupHead));
+                    p.push_clip(cov);
+                    p.text(
+                        title,
+                        cov.inset(4.0),
+                        &TextStyle::role(Font::AlbumMeta).center().wrapping(),
+                        t.c(C::Text),
+                    );
+                    p.pop_clip();
+                }
+                if playing {
+                    let b = Rect::xywh(cov.l + 3.0, cov.b - 19.0, 16.0, 16.0);
+                    p.fill_round(b, 3.0, Rgba::rgb8(0, 0, 0, 0.6));
+                    icons::draw(p, Icon::PlayingMark, b.centered(12.0, 12.0), Rgba::WHITE);
+                }
+                if st.hover {
+                    let b = self.album_button(i);
+                    let s = match (self.hover_btn, self.base.pressed) {
+                        (true, true) => State::Pressed,
+                        (true, false) => State::Hover,
+                        _ => State::Normal,
+                    };
+                    skin::round_button(p, b, s, true, Transport::Play, 10.0);
+                }
             }
             Row::Album {
                 title,
@@ -962,6 +1051,7 @@ impl Widget for List {
                 .tops
                 .partition_point(|&t| t <= first_y)
                 .saturating_sub(1);
+            i -= i % self.cols;
             while i < n {
                 let r = self.row_rect(i);
                 if r.t >= clip.b {
@@ -1040,7 +1130,7 @@ impl Widget for List {
         let h = if in_sb {
             None
         } else {
-            self.row_at(y).filter(|&i| self.selectable(i))
+            self.row_at(x, y).filter(|&i| self.selectable(i))
         };
         let btn = h.is_some_and(|i| {
             matches!(self.data.rows[i], Row::Album { .. })
@@ -1048,7 +1138,7 @@ impl Widget for List {
         });
         let came = !std::mem::replace(&mut self.near, true) && self.side;
         if came || h != self.hover || sbh != self.sb.hover || btn != self.hover_btn {
-            if btn != self.hover_btn {
+            if btn != self.hover_btn || (self.grid() && h != self.hover) {
                 cx.tooltip_changed();
             }
             self.hover = h;
@@ -1064,7 +1154,24 @@ impl Widget for List {
             ListKind::Artists => tr("Play all songs", "播放全部歌曲"),
             _ => tr("Play this album", "播放这张专辑"),
         };
-        self.hover_btn.then(|| tip.to_owned())
+        if self.hover_btn {
+            return Some(tip.to_owned());
+        }
+        // A cover: whose it is.
+        match self.data.rows.get(self.hover.filter(|_| self.grid())?)? {
+            Row::Album {
+                title,
+                artist,
+                year,
+                ..
+            } => {
+                let year = (*year > 0).then(|| year.to_string()).unwrap_or_default();
+                let parts = [title, artist, &year].map(String::as_str);
+                let parts: Vec<_> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+                Some(parts.join(" · "))
+            }
+            _ => None,
+        }
     }
 
     fn mouse_leave(&mut self, cx: &mut Cx) {
@@ -1086,7 +1193,7 @@ impl Widget for List {
         }
         cx.emit(EventKind::Custom(0));
         self.out.push(ListOut::Clicked);
-        let Some(i) = self.row_at(y).filter(|&i| self.selectable(i)) else {
+        let Some(i) = self.row_at(x, y).filter(|&i| self.selectable(i)) else {
             return;
         };
         if matches!(self.data.rows[i], Row::Album { .. } | Row::Playlist(_)) {
@@ -1107,7 +1214,7 @@ impl Widget for List {
         if self.sb_rect().contains(x, y) {
             return self.mouse_down(cx, x, y);
         }
-        let Some(i) = self.row_at(y) else { return };
+        let Some(i) = self.row_at(x, y) else { return };
         match self.data.rows[i] {
             Row::Day { .. } => {}
             Row::Album { .. } | Row::Playlist(_) => {}
@@ -1163,7 +1270,7 @@ impl Widget for List {
             return;
         }
         // Album rows: the play button plays, elsewhere opens the album.
-        if let Some(i) = self.row_at(y) {
+        if let Some(i) = self.row_at(x, y) {
             if let (Row::Playlist(e), true) = (&self.data.rows[i], self.base.hovered) {
                 self.out.push(ListOut::Playlist(e.id));
                 cx.emit(EventKind::Custom(0));
@@ -1399,6 +1506,50 @@ mod tests {
         l.set_data(data(1, None));
         assert_eq!((l.list_rect().r, l.sb_rect().w()), (200.0, 0.0));
         assert!(!l.sb_rect().contains(199.0, 10.0));
+    }
+
+    #[test]
+    fn the_albums_of_the_side_list_are_covers_side_by_side() {
+        let model = Rc::new(RefCell::new(FakeModel::new()));
+        let snap = Rc::new(Snap::read(&*model.borrow()));
+        let mut l = List::new(Shared::new(model, snap), Rect::new(1.0, 0.0, 227.0, 100.0));
+        l.side = true;
+        let row = |i| Row::Album {
+            title: format!("Album {i}"),
+            artist: if i == 0 { String::new() } else { "Band".into() },
+            year: 1990 + i,
+            songs: 1,
+            cover: CoverId::default(),
+        };
+        l.set_data(Rc::new(ListData {
+            kind: ListKind::Albums,
+            rows: (0..7).map(row).collect(),
+            ..ListData::default()
+        }));
+        l.update_sb();
+        assert_eq!((l.cols, l.content_h()), (3, 225.0));
+        // Every cover is where a click finds it, also the one alone in its
+        // line; there is nothing beside that one.
+        for i in 0..7 {
+            l.ensure_visible(i);
+            let r = l.row_rect(i);
+            assert!(r.t >= 0.0 && r.b <= 100.0, "{i} {r:?}");
+            assert_eq!(l.row_at(r.cx(), r.cy()), Some(i));
+            assert_eq!(l.row_at(r.l, r.t), Some(i));
+        }
+        let r = l.row_rect(6);
+        assert_eq!(l.row_at(r.r + 5.0, r.cy()), None);
+        // Under the mouse: its name.
+        l.hover = Some(0);
+        assert_eq!(l.tooltip().as_deref(), Some("Album 0 · 1990"));
+        l.hover = Some(6);
+        assert_eq!(l.tooltip().as_deref(), Some("Album 6 · Band · 1996"));
+        // A narrower list has fewer side by side.
+        l.base.rect.r = 150.0;
+        l.update_sb();
+        assert_eq!((l.cols, l.content_h()), (2, 4.0 * 75.0));
+        l.set_data(Rc::new(ListData::default()));
+        assert_eq!((l.cols, l.row_at(5.0, 5.0)), (1, None));
     }
 
     #[test]
