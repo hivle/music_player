@@ -2832,12 +2832,13 @@ fn pointer_moved(s: &Rc<Shared>) {
     }
     let a = hit(s);
     let (x, y) = pointer_dips(s);
-    let mut text = false;
+    let (mut text, mut slide) = (false, false);
     if a == HitArea::Client {
         s.inside.set(true);
         dispatch(s, |ui, h| {
             ui.pointer_moved(h, x, y);
             text = ui.over_field(x, y);
+            slide = ui.over_slide(x, y);
         });
     } else if a == HitArea::Caption {
         let mut tip = false;
@@ -2847,6 +2848,7 @@ fn pointer_moved(s: &Rc<Shared>) {
         pointer_left(s);
     }
     let icon = match a {
+        HitArea::Client if slide => CursorIcon::EwResize,
         HitArea::Client if text => CursorIcon::Text,
         HitArea::Client | HitArea::Caption => CursorIcon::Default,
         HitArea::Left | HitArea::Right => CursorIcon::EwResize,

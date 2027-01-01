@@ -767,13 +767,12 @@ impl Bridge {
                     if page.as_ref() == Some(&x.key) {
                         d.shown = Some(d.rows.len());
                     }
-                    let first = x.tracks.first().and_then(|&t| lib.tracks().get(t));
                     d.rows.push(Row::Album {
                         title: x.name.clone(),
-                        artist: crate::ui::text::albums(x.albums),
+                        artist: String::new(),
                         year: 0,
                         songs: x.tracks.len(),
-                        cover: first.map_or(CoverId::NONE, |t| self.cover_id(&t.path)),
+                        cover: CoverId::NONE,
                     });
                     map.push(RowRef::Artist(i));
                 }
@@ -1571,6 +1570,7 @@ impl ViewModel for Bridge {
             bars: a.bars(),
             artists_tab: a.artists_tab(),
             side_list: a.side_list(),
+            side_width: a.side_width(),
             global_keys: a.global_keys(),
             same_loudness: a.same_loudness(),
             sleep: a.sleep(),
@@ -1864,6 +1864,7 @@ impl ViewModel for Bridge {
                 self.call(|a| a.set_side_list(on));
                 self.gen.set(self.gen.get() + 1);
             }
+            Command::SetSideWidth(w) => self.call(|a| a.set_side_width(w)),
             Command::SetArtistsTab(on) => self.call(|a| a.set_artists_tab(on)),
             Command::SetBars(on) => self.call(|a| a.set_bars(on)),
             Command::SetPlaylistView(id, view) => {
@@ -4345,6 +4346,11 @@ mod tests {
         f.b.command(Command::SetTab(Tab::Albums));
         // Off by default.
         assert!(!f.b.settings().side_list);
+        assert_eq!(f.b.settings().side_width, None);
+        for w in [Some(212), None] {
+            f.b.command(Command::SetSideWidth(w));
+            assert_eq!(f.b.settings().side_width, w);
+        }
         assert!(!f.b.view().side && f.b.side().rows.is_empty());
         assert_eq!(names(&f.b.list()), ["Early", "Late", "Solo"]);
         // The first album is open beside the albums.
@@ -4477,12 +4483,12 @@ mod tests {
             }
         );
         let all = page(&f.b);
-        assert_eq!(all[0], "Ann/2 albums/2");
-        assert!(all[1].eq_ignore_ascii_case("bob/2 albums/2"), "{all:?}");
-        assert_eq!(all[2], "Tyler, The Creator/1 album/1");
+        assert_eq!(all[0], "Ann//2");
+        assert!(all[1].eq_ignore_ascii_case("bob//2"), "{all:?}");
+        assert_eq!(all[2], "Tyler, The Creator//1");
         // The search, and a page (which begins without it).
         f.b.command(Command::Search("AN".into()));
-        assert_eq!(page(&f.b), ["Ann/2 albums/2"]);
+        assert_eq!(page(&f.b), ["Ann//2"]);
         f.b.command(Command::OpenAlbum(rows(&f.b.list(), &[0])));
         assert_eq!(page(&f.b), ["One/Early", "Two/Late"]);
         let v = f.b.view();

@@ -45,9 +45,9 @@ pub(super) enum ListOut {
 
 const SCROLL_W: f32 = skin::SB_WIDTH;
 const ROW: f32 = 22.0;
-/// A playlist of the side list.
+/// A playlist of the side list, or an artist.
 const SIDE_ROW: f32 = 26.0;
-/// An album (or an artist), and one in the side list.
+/// An album, and one in the side list.
 const ALBUM_ROW: f32 = 44.0;
 const SIDE_ALBUM_ROW: f32 = 48.0;
 /// The slim scroll bar over the right edge of the side list: where it takes
@@ -305,6 +305,7 @@ impl List {
                         24.0
                     }
                 }
+                Row::Album { .. } if self.data.kind == ListKind::Artists => SIDE_ROW,
                 Row::Album { .. } if self.side => SIDE_ALBUM_ROW,
                 Row::Album { .. } => ALBUM_ROW,
                 Row::Playlist(_) => SIDE_ROW,
@@ -603,11 +604,19 @@ impl List {
         }
     }
 
+    /// The play button of album `i`, while the mouse is on its row.
     fn album_button(&self, i: usize) -> Rect {
         let r = self.row_rect(i);
         // (Clear of the slim scroll bar.)
         let right = if self.side { SLIM_W + 2.0 } else { 8.0 };
         Rect::xywh(r.r - right - 24.0, (r.cy() - 12.0).round(), 24.0, 24.0)
+    }
+
+    /// The point is on that button. (Artists have none.)
+    fn on_button(&self, i: usize, x: f32, y: f32) -> bool {
+        self.data.kind != ListKind::Artists
+            && matches!(self.data.rows[i], Row::Album { .. })
+            && self.album_button(i).inflate(1.0, 1.0).contains(x, y)
     }
 
     // ---- painting ----
@@ -691,6 +700,28 @@ impl List {
                     drop,
                 );
             }
+            Row::Album { title, .. } if self.data.kind == ListKind::Artists => {
+                // Only the name.
+                let col = skin::row(p, r, st);
+                let tcol = if playing && !st.selected {
+                    t.c(C::PlayingText)
+                } else {
+                    col.text
+                };
+                let mut x = r.l + 10.0;
+                if playing {
+                    let at = Rect::xywh(x, (r.cy() - 6.0).round(), 12.0, 12.0);
+                    icons::draw(p, Icon::PlayingMark, at, tcol);
+                    x += 16.0;
+                }
+                p.text_drop(
+                    title,
+                    Rect::new(x, r.t, r.r - 8.0, r.b - 1.0),
+                    &TextStyle::role(Font::Row),
+                    tcol,
+                    col.drop,
+                );
+            }
             Row::Album {
                 title,
                 artist,
@@ -704,14 +735,10 @@ impl List {
                 draw::cover(p, &self.sh, *cover, cov, self.scale, Frame::Flat);
                 let right = if st.hover {
                     let b = self.album_button(i);
-                    let s = if self.hover_btn {
-                        if self.base.pressed {
-                            State::Pressed
-                        } else {
-                            State::Hover
-                        }
-                    } else {
-                        State::Normal
+                    let s = match (self.hover_btn, self.base.pressed) {
+                        (true, true) => State::Pressed,
+                        (true, false) => State::Hover,
+                        _ => State::Normal,
                     };
                     play_button(p, b, s);
                     b.l - 6.0
@@ -1050,10 +1077,7 @@ impl Widget for List {
         } else {
             self.row_at(y).filter(|&i| self.selectable(i))
         };
-        let btn = h.is_some_and(|i| {
-            matches!(self.data.rows[i], Row::Album { .. })
-                && self.album_button(i).inflate(1.0, 1.0).contains(x, y)
-        });
+        let btn = h.is_some_and(|i| self.on_button(i, x, y));
         let came = !std::mem::replace(&mut self.near, true) && self.side;
         if came || h != self.hover || sbh != self.sb.hover || btn != self.hover_btn {
             if btn != self.hover_btn {
@@ -1067,12 +1091,8 @@ impl Widget for List {
     }
 
     fn tooltip(&self) -> Option<String> {
-        // The round button on a hovered album row.
-        let tip = match self.data.kind {
-            ListKind::Artists => tr("Play all songs", "播放全部歌曲"),
-            _ => tr("Play this album", "播放这张专辑"),
-        };
-        self.hover_btn.then(|| tip.to_owned())
+        self.hover_btn
+            .then(|| tr("Play this album", "播放这张专辑").to_owned())
     }
 
     fn mouse_leave(&mut self, cx: &mut Cx) {
@@ -1178,7 +1198,7 @@ impl Widget for List {
             }
             if matches!(self.data.rows[i], Row::Album { .. }) && self.base.hovered {
                 let rows = self.rows_of(vec![i]);
-                if self.album_button(i).inflate(1.0, 1.0).contains(x, y) {
+                if self.on_button(i, x, y) {
                     self.out.push(ListOut::Play(rows));
                 } else {
                     self.out.push(ListOut::OpenAlbum(rows));
@@ -1407,6 +1427,34 @@ mod tests {
         l.set_data(data(1, None));
         assert_eq!((l.list_rect().r, l.sb_rect().w()), (200.0, 0.0));
         assert!(!l.sb_rect().contains(199.0, 10.0));
+    }
+
+    #[test]
+    fn albums_have_a_play_button_and_artists_only_their_name() {
+        let model = Rc::new(RefCell::new(FakeModel::new()));
+        let snap = Rc::new(Snap::read(&*model.borrow()));
+        let mut l = List::new(Shared::new(model, snap), Rect::new(1.0, 0.0, 200.0, 100.0));
+        l.side = true;
+        for (kind, height, button) in [
+            (ListKind::Albums, SIDE_ALBUM_ROW, true),
+            (ListKind::Artists, SIDE_ROW, false),
+        ] {
+            let row = Row::Album {
+                title: "Name".into(),
+                artist: String::new(),
+                year: 0,
+                songs: 1,
+                cover: CoverId::NONE,
+            };
+            l.set_data(Rc::new(ListData {
+                kind,
+                rows: vec![row],
+                ..ListData::default()
+            }));
+            assert_eq!(l.content_h(), height);
+            let b = l.album_button(0);
+            assert_eq!(l.on_button(0, b.cx(), b.cy()), button);
+        }
     }
 
     #[test]

@@ -460,6 +460,7 @@ impl FakeModel {
                 same_loudness: true,
                 artists_tab: false,
                 side_list: false,
+                side_width: None,
                 global_keys: GlobalKeys::Off,
                 sleep: None,
                 album_sort: AlbumSort::Artist,
@@ -770,10 +771,10 @@ impl FakeModel {
                         .collect();
                     d.rows.push(Row::Album {
                         title: name.into(),
-                        artist: super::text::albums(of.len()),
+                        artist: String::new(),
                         year: 0,
                         songs: of.iter().map(|&i| ALBUMS[i].tracks.len()).sum(),
-                        cover: cover_of(of[0]),
+                        cover: CoverId::NONE,
                     });
                     map.push(Some((of[0], 0)));
                 }
@@ -1484,6 +1485,7 @@ impl ViewModel for FakeModel {
                 self.settings.side_list = on;
                 self.fix_side();
             }
+            Command::SetSideWidth(w) => self.settings.side_width = w,
             Command::SetArtistsTab(on) => self.settings.artists_tab = on,
             Command::SetBars(on) => self.settings.bars = on,
             Command::SetPlaylistView(id, v) => {

@@ -413,6 +413,67 @@ impl Widget for Banner {
     }
 }
 
+/// The line between the side list and the songs, to drag (sends where it goes
+/// as [`EventKind::Scrolled`]).
+struct Divider {
+    base: WidgetBase,
+    /// Where it was taken, from its left edge.
+    at: f32,
+}
+
+/// Width of the [`Divider`], and where its line is in it.
+const DIVIDER_W: f32 = 6.0;
+const DIVIDER_LINE: f32 = 2.0;
+/// It was let go, or double-clicked.
+const DIVIDER_DONE: u32 = 0;
+const DIVIDER_RESET: u32 = 1;
+
+impl Widget for Divider {
+    fn base(&self) -> &WidgetBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut WidgetBase {
+        &mut self.base
+    }
+    fn slides(&self) -> bool {
+        true
+    }
+    fn paint(&self, p: &mut Painter) {
+        if self.base.hovered || self.base.pressed {
+            let r = self.base.rect;
+            let l = r.l + DIVIDER_LINE - 0.5;
+            p.fill_rect(
+                Rect::new(l, r.t, l + 2.0, r.b),
+                p.theme.c(C::BtnHoverBorder),
+            );
+        }
+    }
+    fn mouse_down(&mut self, _cx: &mut Cx, x: f32, _y: f32) {
+        self.at = x - self.base.rect.l;
+    }
+    fn mouse_move(&mut self, cx: &mut Cx, x: f32, _y: f32) {
+        if self.base.pressed {
+            let line = x - self.at + DIVIDER_LINE;
+            cx.emit(EventKind::Scrolled(line.into()));
+        }
+    }
+    fn mouse_up(&mut self, cx: &mut Cx, _x: f32, _y: f32, _inside: bool) {
+        cx.emit(EventKind::Custom(DIVIDER_DONE));
+    }
+    fn capture_lost(&mut self, cx: &mut Cx) {
+        cx.emit(EventKind::Custom(DIVIDER_DONE));
+    }
+    fn double_click(&mut self, cx: &mut Cx, _x: f32, _y: f32) {
+        cx.emit(EventKind::Custom(DIVIDER_RESET));
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 struct Ids {
     caption: Option<WidgetId>,
@@ -439,6 +500,7 @@ struct Ids {
     list: Option<WidgetId>,
     /// The side list.
     side: Option<WidgetId>,
+    divider: Option<WidgetId>,
     lyrics: Option<WidgetId>,
     open_folder: Option<WidgetId>,
     empty_add: Option<WidgetId>,
@@ -496,6 +558,8 @@ pub(super) struct MainWin {
     top: f32,
     /// Width of the side list (0 without).
     side_w: f32,
+    /// The width it is being dragged to.
+    side_drag: Option<f32>,
     /// The window before the side list opened.
     before_side: Option<BeforeSide>,
     /// The least size of the window now.
@@ -751,6 +815,7 @@ impl MainWin {
             h: metrics::DEFAULT_H,
             top: 0.0,
             side_w: 0.0,
+            side_drag: None,
             before_side: None,
             least: (metrics::MIN_W, metrics::MIN_H),
             search_l: 131.0,
@@ -866,6 +931,10 @@ impl MainWin {
         side.scale = ui.scale();
         side.side = true;
         ids.side = Some(ui.add(side));
+        ids.divider = Some(ui.add(Divider {
+            base: WidgetBase::new(Rect::new(0.0, 0.0, 0.0, 0.0)),
+            at: 0.0,
+        }));
         ids.lyrics = Some(ui.add(LyricsView::new(c(0.0, 224.0, 338.0, 390.0))));
 
         let mut of = Button::new(
@@ -930,7 +999,7 @@ impl MainWin {
                 match &before {
                     Some(b) if same(w, b.opened.0) => b.size.0,
                     // (Resized since, or open since an earlier start.)
-                    _ => (w - metrics::side_width(w)).max(metrics::MIN_W),
+                    _ => (w - metrics::side_width(w, self.side_chosen())).max(metrics::MIN_W),
                 },
                 match &before {
                     Some(b) if same(h, b.opened.1) => b.size.1,
@@ -953,7 +1022,7 @@ impl MainWin {
             ui.set_size(size.0, size.1);
             return;
         }
-        let mut opened = (w + metrics::side_added(w), h);
+        let mut opened = (w + metrics::side_added(w, self.side_chosen()), h);
         if let Some(wa) = ui.work_area() {
             // No room on the screen: it takes its width from the songs.
             if ui.to_px(opened.0) > wa.right - wa.left {
@@ -961,6 +1030,12 @@ impl MainWin {
             }
         }
         self.grow(ui, opened);
+    }
+
+    /// The width the side list is dragged to, or was.
+    fn side_chosen(&self) -> Option<f32> {
+        let saved = || self.snap.as_ref()?.settings.side_width;
+        self.side_drag.or_else(|| saved().map(|w| w as f32))
     }
 
     /// The window can be made no smaller than what the side list needs while
@@ -1574,7 +1649,11 @@ impl MainWin {
             let v = &s.view;
             v.side && !v.lyrics && !v.empty_library
         });
-        let side = if there { metrics::side_width(w) } else { 0.0 };
+        let side = if there {
+            metrics::side_width(w, self.side_chosen())
+        } else {
+            0.0
+        };
         if side != self.side_w {
             self.side_w = side;
             ui.invalidate();
@@ -1582,6 +1661,12 @@ impl MainWin {
         if let Some(id) = ids.side {
             ui.set_rect(id, Rect::new(1.0, bands.toolbar, side, bands.strip));
             ui.update::<List, _>(id, |l| l.update_sb());
+        }
+        if let Some(id) = ids.divider {
+            ui.set_visible(id, side > 0.0);
+            let l = side - DIVIDER_LINE;
+            let r = Rect::new(l, bands.toolbar, l + DIVIDER_W, bands.strip);
+            ui.set_rect(id, r);
         }
         // What the toolbar has before its other parts.
         let lead = side + self.side_btn_w;
@@ -2491,6 +2576,21 @@ impl Handler for MainWin {
             EventKind::Clicked if is(ids.play) => self.sh.cmd(Command::PlayPause),
             EventKind::Clicked if is(ids.next) => self.sh.cmd(Command::Next),
             EventKind::Toggled(on) if is(ids.shuffle) => self.sh.cmd(Command::SetShuffle(on)),
+            EventKind::Scrolled(x) if is(ids.divider) => {
+                let w = metrics::side_width(ui.size().0, Some(x as f32));
+                if self.side_drag.replace(w) != Some(w) {
+                    self.place(ui);
+                }
+            }
+            EventKind::Custom(DIVIDER_RESET) if is(ids.divider) => {
+                self.side_drag = None;
+                self.sh.cmd(Command::SetSideWidth(None));
+            }
+            EventKind::Custom(_) if is(ids.divider) => {
+                if let Some(w) = self.side_drag.take() {
+                    self.sh.cmd(Command::SetSideWidth(Some(w as u32)));
+                }
+            }
             EventKind::Clicked if is(ids.side_btn) => {
                 self.sh.cmd(Command::SetSideList(!s.settings.side_list));
             }

@@ -29,16 +29,27 @@ const LYRIC_MAX_W: f32 = 520.0;
 /// A list narrower than this shows no artists beside the titles.
 pub const ARTIST_LIST_W: f32 = 290.0;
 
+/// What the side list and the songs beside it have at least.
+const SIDE_LEAST: f32 = 150.0;
+const SONGS_LEAST: f32 = 240.0;
+
 /// Width of the side list (with the line at its right) in a window `w` wide:
-/// two fifths, but no less and no more than names need.
-pub fn side_width(w: f32) -> f32 {
-    (w * 0.4).round().clamp(150.0, 280.0)
+/// as `chosen` with the mouse, or two fifths, but no less and no more than
+/// names need.
+pub fn side_width(w: f32, chosen: Option<f32>) -> f32 {
+    match chosen {
+        Some(c) => c.min(w - SONGS_LEAST).max(SIDE_LEAST).round(),
+        None => (w * 0.4).round().clamp(SIDE_LEAST, 280.0),
+    }
 }
 
 /// Width of the side list that opens beside songs `w` wide, which keep that
 /// width: the [`side_width`] of the window with both.
-pub fn side_added(w: f32) -> f32 {
-    (w * 2.0 / 3.0).round().clamp(150.0, 280.0)
+pub fn side_added(w: f32, chosen: Option<f32>) -> f32 {
+    match chosen {
+        Some(c) => c.max(SIDE_LEAST).round(),
+        None => (w * 2.0 / 3.0).round().clamp(SIDE_LEAST, 280.0),
+    }
 }
 
 /// Height of the update banner (the info bar under the title bar), DIPs,
@@ -230,13 +241,20 @@ mod tests {
 
     #[test]
     fn the_side_list_leaves_room_for_the_songs() {
-        assert_eq!((side_added(MIN_W), side_width(567.0)), (227.0, 227.0));
+        let sizes = (side_added(MIN_W, None), side_width(567.0, None));
+        assert_eq!(sizes, (227.0, 227.0));
         for w in MIN_W as i32..3000 {
             let w = w as f32;
-            assert!(w - side_width(w) >= 190.0, "{w}");
-            // Opened and folded away, a window is as it was.
-            assert_eq!(side_width(w + side_added(w)), side_added(w), "{w}");
+            for chosen in [None, Some(10.0), Some(200.0), Some(700.0)] {
+                assert!(w - side_width(w, chosen) >= 190.0, "{w}");
+                // Opened and folded away, a window is as it was.
+                let by = side_added(w, chosen);
+                assert_eq!(side_width(w + by, chosen), by, "{w}");
+            }
         }
+        // Dragged too far to either side.
+        assert_eq!(side_width(SIDE_MIN.0, Some(0.0)), 150.0);
+        assert_eq!(side_width(SIDE_MIN.0, Some(500.0)), 280.0);
     }
 
     #[test]

@@ -151,6 +151,8 @@ pub mod keys {
     pub const GLOBAL_KEYS: &str = "keys.global";
     /// Playlists and albums beside their songs.
     pub const SIDE_LIST: &str = "window.side_list";
+    /// Its width, if the user dragged it to one.
+    pub const SIDE_WIDTH: &str = "window.side_width";
     /// The desktop asked for less motion when it last told (Linux, where
     /// the answer comes after the window).
     pub const LESS_MOTION: &str = "desktop.less_motion";
@@ -1608,6 +1610,25 @@ impl App {
     /// Sets "Side list".
     pub fn set_side_list(&mut self, on: bool) {
         self.set_flag(keys::SIDE_LIST, false, on);
+    }
+
+    /// The width the side list was dragged to.
+    pub fn side_width(&self) -> Option<u32> {
+        let w = self.settings.get_int(keys::SIDE_WIDTH, 0);
+        u32::try_from(w).ok().filter(|&w| w > 0)
+    }
+
+    /// Sets that width (`None`: it goes with the window's).
+    pub fn set_side_width(&mut self, w: Option<u32>) {
+        if w == self.side_width() {
+            return;
+        }
+        match w {
+            Some(w) => self.settings.set_int(keys::SIDE_WIDTH, w as i32),
+            None => self.settings.remove(keys::SIDE_WIDTH),
+        }
+        let _ = self.settings.save();
+        self.emit(AppEvent::SettingsChanged);
     }
 
     /// The system asks for less motion.

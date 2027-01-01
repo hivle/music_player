@@ -168,6 +168,10 @@ pub trait Widget: Any {
     fn hit_test(&self, x: f32, y: f32) -> bool {
         self.base().rect.contains(x, y)
     }
+    /// It is dragged sideways: the pointer shows that.
+    fn slides(&self) -> bool {
+        false
+    }
     /// The area to repaint when the widget changes.
     fn paint_bounds(&self) -> Rect {
         self.base().rect.inflate(2.0, 2.0)

@@ -1561,6 +1561,12 @@ impl Ui {
 
     /// Whether the point is over a text field that takes input.
     #[cfg(not(windows))]
+    pub(crate) fn over_slide(&self, x: f32, y: f32) -> bool {
+        self.pressed
+            .or_else(|| self.widget_at(x, y))
+            .is_some_and(|id| self.widgets[id.0 as usize].slides())
+    }
+
     pub(crate) fn over_field(&self, x: f32, y: f32) -> bool {
         self.widget_at(x, y)
             .and_then(|id| self.get::<TextField>(id))

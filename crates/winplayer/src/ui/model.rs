@@ -495,6 +495,8 @@ pub struct SettingsState {
     pub artists_tab: bool,
     /// "Side list".
     pub side_list: bool,
+    /// Its width, if it was dragged to one.
+    pub side_width: Option<u32>,
     /// "Alt+J/K/L in any app".
     pub global_keys: GlobalKeys,
     /// The sleep timer, while it is on.
@@ -693,6 +695,8 @@ pub enum Command {
     SetGlobalKeys(bool),
     /// "Side list" on / off.
     SetSideList(bool),
+    /// The side list was dragged to this width (`None`: as the window).
+    SetSideWidth(Option<u32>),
     /// "Artists tab" on / off.
     SetArtistsTab(bool),
     /// "Jumping bars" on / off.
