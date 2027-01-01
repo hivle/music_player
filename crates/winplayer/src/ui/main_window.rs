@@ -750,7 +750,7 @@ impl MainWin {
         next.base.tooltip = text::skip_tip(true);
         ids.next = Some(ui.add(next));
 
-        let mut shuffle = Button::toggle(
+        let shuffle = Button::toggle(
             c(109.0, 163.0, 0.0, 24.0),
             Icon::Shuffle,
             tr("Shuffle", "随机"),
@@ -766,23 +766,8 @@ impl MainWin {
         let mut lyrics =
             Button::toggle(c(0.0, 163.0, 0.0, 24.0), Icon::Lyrics, tr("Lyrics", "歌词"));
         lyrics.base.tooltip = tr("Full lyrics", "完整歌词").into();
-        // Fit rule (tokens playBar.controlRow.fit): icon-only Shuffle /
-        // Repeat when the labels do not fit in 322.
-        let (sw, rw, lw) = (
-            shuffle.preferred_width(),
-            repeat.preferred_width(),
-            lyrics.preferred_width(),
-        );
-        let narrow = 8.0 + 86.0 + 4.0 + 7.0 + 4.0 + sw + 4.0 + rw + 4.0 + lw > 330.0;
-        let (sw, rw) = if narrow {
-            shuffle.label.clear();
-            repeat.label.clear();
-            (28.0, 28.0)
-        } else {
-            (sw, rw)
-        };
-        shuffle.base.rect = c(109.0, 163.0, sw, 24.0);
-        repeat.base.rect = c(109.0 + sw + 4.0, 163.0, rw, 24.0);
+        // (`fit_controls` places the other two.)
+        let lw = lyrics.preferred_width();
         lyrics.base.rect = c(330.0 - lw, 163.0, lw, 24.0);
         ids.shuffle = Some(ui.add(shuffle));
         ids.repeat = Some(ui.add(repeat));
@@ -1103,16 +1088,12 @@ impl MainWin {
         if let Some(id) = ids.shuffle {
             ui.update::<Button, _>(id, |b| {
                 b.checked = p.shuffle;
-                let tip = if p.shuffle {
+                b.base.tooltip = if p.shuffle {
                     tr("Shuffle: on (click: off)", "随机：开（点击：关）")
                 } else {
                     tr("Shuffle: off (click: on)", "随机：关（点击：开）")
-                };
-                b.base.tooltip = if b.label.is_empty() {
-                    format!("{} ({tip})", tr("Shuffle", "随机"))
-                } else {
-                    tip.into()
-                };
+                }
+                .into();
             });
         }
         if let Some(id) = ids.repeat {
@@ -1123,11 +1104,7 @@ impl MainWin {
                 } else {
                     Icon::Repeat
                 });
-                b.base.tooltip = if b.label.is_empty() {
-                    format!("{} ({})", tr("Repeat", "循环"), repeat_tip(p.repeat))
-                } else {
-                    repeat_tip(p.repeat).into()
-                };
+                b.base.tooltip = repeat_tip(p.repeat).into();
             });
         }
         if let Some(id) = ids.lyrics_btn {
@@ -1384,6 +1361,7 @@ impl MainWin {
             let lw = ui.get::<Button>(id).map_or(0.0, |b| b.base.rect.w());
             ui.set_rect(id, c(gutter - lw, 163.0, lw, 24.0));
         }
+        self.fit_controls(ui, top, gutter);
 
         // Stretching: LCD, lyric line, seek bar, search box.
         if let Some(id) = ids.lcd {
@@ -1651,6 +1629,48 @@ impl MainWin {
             self.sh.send(Do::Close(0));
         } else if !self.sh.just_closed(kind) {
             self.sh.send(Do::Open(req, anchor, 0));
+        }
+    }
+
+    /// Shuffle and Repeat with their names, between the transport buttons and
+    /// Lyrics: closer together in a narrow window, and only the icons where
+    /// the words of a language or a font are too long even so.
+    fn fit_controls(&self, ui: &mut Ui, top: f32, gutter: f32) {
+        let ids = &self.ids;
+        let (Some(shuffle), Some(repeat), Some(lyrics)) = (ids.shuffle, ids.repeat, ids.lyrics_btn)
+        else {
+            return;
+        };
+        let l = 109.0;
+        let lw = ui.get::<Button>(lyrics).map_or(0.0, |b| b.base.rect.w());
+        let room = gutter - lw - l;
+        // Names, padding, gaps in and between the buttons, text size.
+        let ways = [
+            (true, (5.0, 7.0), 4.0, 4.0, 12.0),
+            (true, (3.0, 4.0), 3.0, 3.0, 12.0),
+            (true, (2.0, 3.0), 2.0, 3.0, 11.0),
+            (false, (5.0, 5.0), 0.0, 4.0, 12.0),
+        ];
+        for (names, pad, gap, between, size) in ways {
+            let mut widths = [0.0; 2];
+            let all = [
+                (shuffle, tr("Shuffle", "随机")),
+                (repeat, tr("Repeat", "循环")),
+            ];
+            for (w, (id, name)) in widths.iter_mut().zip(all) {
+                ui.update::<Button, _>(id, |b| {
+                    b.label = if names { name.into() } else { String::new() };
+                    (b.pad, b.gap, b.font.size) = (pad, gap, size);
+                    *w = b.preferred_width();
+                });
+            }
+            let [sw, rw] = widths;
+            if names && sw + rw + 2.0 * between > room {
+                continue;
+            }
+            ui.set_rect(shuffle, c(l, 163.0 + top, sw, 24.0));
+            ui.set_rect(repeat, c(l + sw + between, 163.0 + top, rw, 24.0));
+            break;
         }
     }
 
