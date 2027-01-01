@@ -43,8 +43,6 @@ pub(super) struct Snap {
     pub lyrics: Option<Rc<Lyrics>>,
     /// The list on screen.
     pub list: Rc<ListData>,
-    /// The side list.
-    pub side: Rc<ListData>,
     /// Up next.
     pub up_next: UpNext,
     /// User playlists.
@@ -61,7 +59,6 @@ impl Snap {
             now: m.now_playing(),
             lyrics: m.lyrics(),
             list: m.list(),
-            side: m.side(),
             up_next: m.up_next(),
             playlists: m.playlists(),
             settings: m.settings(),
@@ -1304,7 +1301,7 @@ impl Screens {
             Demo::Uninstall => sh.send(Do::AskUninstall),
             Demo::Picker => {
                 let top = main.with::<MainWin, _>(|h, _| h.top()).unwrap_or(0.0);
-                sh.send(Do::Open(PopupReq::Picker, Anchor::picker(top, 21.0), 0));
+                sh.send(Do::Open(PopupReq::Picker, Anchor::picker(top), 0));
                 self.hover_popup(2);
             }
             Demo::UpNext => {

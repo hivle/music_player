@@ -2219,9 +2219,6 @@ impl Widget for Combo {
             );
             right -= 4.0;
         }
-        if right - x < 16.0 {
-            return;
-        }
         p.text(
             &self.text,
             Rect::new(x, r.t + 1.0, right, r.b - 1.0),

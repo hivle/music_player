@@ -134,12 +134,6 @@ impl PlatformWin {
         });
     }
 
-    pub(crate) fn set_min_size(&self, w: f32, h: f32) {
-        if let Some(s) = shared_of(self.0) {
-            s.min_size.set((w, h));
-        }
-    }
-
     pub(crate) fn move_to(&self, x: i32, y: i32) {
         if self.is_minimized() {
             return self.move_restored_to(x, y);
@@ -1806,18 +1800,6 @@ fn reentrant(s: &Shared, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
         match msg {
             WM_NCCALCSIZE if wp.0 != 0 => LRESULT(0),
             WM_NCACTIVATE => DefWindowProcW(hwnd, msg, wp, LPARAM(-1)),
-            WM_SETCURSOR if (lp.0 as u32 & 0xFFFF) == HTCLIENT => {
-                let (px, py) = st.ui.plat.cursor_pos();
-                let (ox, oy) = st.ui.plat.client_origin();
-                let scale = st.ui.scale();
-                let at = ((px - ox) as f32 / scale, (py - oy) as f32 / scale);
-                if st.ui.over_slide(at.0, at.1) {
-                    SetCursor(LoadCursorW(None, IDC_SIZEWE).ok());
-                    LRESULT(1)
-                } else {
-                    DefWindowProcW(hwnd, msg, wp, lp)
-                }
-            }
             WM_GETMINMAXINFO => {
                 minmax(s, lp);
                 LRESULT(0)

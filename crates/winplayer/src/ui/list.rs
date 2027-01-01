@@ -33,8 +33,6 @@ pub(super) enum ListOut {
     Play(Rows),
     /// Albums tab: open the album of this row.
     OpenAlbum(Rows),
-    /// Side list: show this playlist (0: make a new one).
-    Playlist(u64),
     /// Drag reorder: move rows before row `to`.
     Move(Rows, usize),
     /// Delete key on the selection.
@@ -45,15 +43,6 @@ pub(super) enum ListOut {
 
 const SCROLL_W: f32 = skin::SB_WIDTH;
 const ROW: f32 = 22.0;
-/// A playlist of the side list, or an artist.
-const SIDE_ROW: f32 = 26.0;
-/// An album, and one in the side list.
-const ALBUM_ROW: f32 = 44.0;
-const SIDE_ALBUM_ROW: f32 = 48.0;
-/// The slim scroll bar over the right edge of the side list: where it takes
-/// the mouse, and its thumb.
-const SLIM_W: f32 = 10.0;
-const SLIM_THUMB: f32 = 5.0;
 
 /// Scroll bar state (track, arrows, thumb drag).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,34 +53,21 @@ pub(super) struct Sb {
     pub hover: Option<SbPart>,
     pub pressed: Option<SbPart>,
     grab: f32,
-    /// Only a thin thumb: no arrows.
-    slim: bool,
 }
 
 impl Sb {
-    fn arrow(&self) -> f32 {
-        if self.slim {
-            0.0
-        } else {
-            skin::SB_ARROW
-        }
-    }
-
     fn max(&self) -> f32 {
         (self.total - self.page).max(0.0)
     }
 
     pub fn thumb(&self, r: Rect) -> Option<Rect> {
-        // (That one leaves room for the arrows.)
-        let out = skin::SB_ARROW - self.arrow();
-        let r = Rect::new(r.l, r.t - out, r.r, r.b + out);
         skin::scroll_thumb(r, self.total, self.page, self.pos)
     }
 
     pub fn part_at(&self, r: Rect, y: f32) -> Option<SbPart> {
-        if y < r.t + self.arrow() {
+        if y < r.t + skin::SB_ARROW {
             Some(SbPart::Up)
-        } else if y >= r.b - self.arrow() {
+        } else if y >= r.b - skin::SB_ARROW {
             Some(SbPart::Down)
         } else if self.thumb(r).is_some_and(|t| y >= t.t && y < t.b) {
             Some(SbPart::Thumb)
@@ -127,8 +103,8 @@ impl Sb {
         let Some(th) = self.thumb(r) else {
             return self.pos;
         };
-        let track_t = r.t + self.arrow() + 1.0;
-        let track_h = (r.h() - 2.0 * self.arrow() - 2.0 - th.h()).max(1.0);
+        let track_t = r.t + skin::SB_ARROW + 1.0;
+        let track_h = (r.h() - 2.0 * skin::SB_ARROW - 2.0 - th.h()).max(1.0);
         ((y - self.grab - track_t) / track_h).clamp(0.0, 1.0) * self.max()
     }
 }
@@ -167,11 +143,6 @@ pub(super) struct List {
     pub out: Vec<ListOut>,
     /// Text when the list is empty ("No matches").
     pub empty_text: String,
-    /// It is the side list: the row that is shown beside it is the one
-    /// selected, and the keys show another.
-    pub side: bool,
-    /// The mouse is over it (the side list shows its scroll bar then).
-    near: bool,
 }
 
 /// The play button of an album under the mouse: a small square one, not to
@@ -208,8 +179,6 @@ impl List {
             scale: 1.0,
             out: Vec::new(),
             empty_text: String::new(),
-            side: false,
-            near: false,
         }
     }
 
@@ -224,7 +193,6 @@ impl List {
             && d.rows.len() == self.data.rows.len()
             && self.selected_stay(&d);
         let kind_changed = d.kind != self.data.kind;
-        let shown_changed = d.shown != self.data.shown || d.rows.len() != self.data.rows.len();
         self.data = d;
         self.relayout();
         if !same {
@@ -240,20 +208,6 @@ impl List {
             self.select_titles(&titles, near);
         }
         self.update_sb();
-        if self.side {
-            self.select_shown();
-            if let Some(i) = self.data.shown.filter(|_| shown_changed || kind_changed) {
-                self.ensure_visible(i);
-            }
-        }
-    }
-
-    /// Side list: selects the row that is shown.
-    fn select_shown(&mut self) {
-        match self.data.shown {
-            Some(i) => self.select_only(i),
-            None => self.sel = vec![false; self.data.rows.len()],
-        }
     }
 
     /// Whether the selected lines, and the one the keys are at, are at the
@@ -305,10 +259,7 @@ impl List {
                         24.0
                     }
                 }
-                Row::Album { .. } if self.data.kind == ListKind::Artists => SIDE_ROW,
-                Row::Album { .. } if self.side => SIDE_ALBUM_ROW,
-                Row::Album { .. } => ALBUM_ROW,
-                Row::Playlist(_) => SIDE_ROW,
+                Row::Album { .. } => 44.0,
                 Row::Track { .. } => ROW,
             };
             if is_header(r) {
@@ -348,25 +299,18 @@ impl List {
         self.tops.last().copied().unwrap_or(0.0)
     }
 
-    /// The rows do not all fit: there is a scroll bar.
-    fn scrolls(&self) -> bool {
-        self.content_h() > self.base.rect.h()
-    }
-
-    /// Width of the scroll bar.
+    /// Width of the scroll bar: none where all rows fit.
     fn sb_w(&self) -> f32 {
-        match (self.scrolls(), self.side) {
-            (false, _) => 0.0,
-            (true, false) => SCROLL_W,
-            (true, true) => SLIM_W,
+        if self.content_h() > self.base.rect.h() {
+            SCROLL_W
+        } else {
+            0.0
         }
     }
 
     fn list_rect(&self) -> Rect {
         let r = self.base.rect;
-        // (The slim one is over the rows.)
-        let bar = if self.side { 0.0 } else { self.sb_w() };
-        Rect::new(r.l, r.t, r.r - bar, r.b)
+        Rect::new(r.l, r.t, r.r - self.sb_w(), r.b)
     }
 
     /// How much wider the rows are than in the design (338 wide list).
@@ -383,7 +327,6 @@ impl List {
     pub fn update_sb(&mut self) {
         let page = self.base.rect.h();
         self.scroll = self.scroll.clamp(0.0, (self.content_h() - page).max(0.0));
-        self.sb.slim = self.side;
         self.sb.total = self.content_h();
         self.sb.page = page;
         self.sb.pos = self.scroll;
@@ -462,8 +405,7 @@ impl List {
     }
 
     fn selectable(&self, i: usize) -> bool {
-        let row = self.data.rows.get(i);
-        row.is_some_and(|r| !is_header(r) && !matches!(r, Row::Playlist(e) if e.id == 0))
+        self.data.rows.get(i).is_some_and(|r| !is_header(r))
     }
 
     /// The selected rows.
@@ -604,19 +546,9 @@ impl List {
         }
     }
 
-    /// The play button of album `i`, while the mouse is on its row.
     fn album_button(&self, i: usize) -> Rect {
         let r = self.row_rect(i);
-        // (Clear of the slim scroll bar.)
-        let right = if self.side { SLIM_W + 2.0 } else { 8.0 };
-        Rect::xywh(r.r - right - 24.0, (r.cy() - 12.0).round(), 24.0, 24.0)
-    }
-
-    /// The point is on that button. (Artists have none.)
-    fn on_button(&self, i: usize, x: f32, y: f32) -> bool {
-        self.data.kind != ListKind::Artists
-            && matches!(self.data.rows[i], Row::Album { .. })
-            && self.album_button(i).inflate(1.0, 1.0).contains(x, y)
+        Rect::xywh(r.r - 8.0 - 24.0, (r.cy() - 12.0).round(), 24.0, 24.0)
     }
 
     // ---- painting ----
@@ -647,9 +579,7 @@ impl List {
                 let cov = Rect::xywh(r.l + 8.0, (inner.cy() - 11.0).round(), 22.0, 22.0);
                 draw::cover(p, &self.sh, *cover, cov, self.scale, Frame::Flat);
                 let bold = TextStyle::role(Font::GroupTitle);
-                // (A narrow list: the artist gets what the title can spare.)
-                let most = (170.0 + self.stretch()).min(r.w() - 38.0 - 60.0);
-                let tw = draw::text_w(title, &bold).min(most);
+                let tw = draw::text_w(title, &bold).min(170.0 + self.stretch());
                 let ty = (inner.cy() - 8.0).round();
                 p.text_drop(
                     title,
@@ -700,28 +630,6 @@ impl List {
                     drop,
                 );
             }
-            Row::Album { title, .. } if self.data.kind == ListKind::Artists => {
-                // Only the name.
-                let col = skin::row(p, r, st);
-                let tcol = if playing && !st.selected {
-                    t.c(C::PlayingText)
-                } else {
-                    col.text
-                };
-                let mut x = r.l + 10.0;
-                if playing {
-                    let at = Rect::xywh(x, (r.cy() - 6.0).round(), 12.0, 12.0);
-                    icons::draw(p, Icon::PlayingMark, at, tcol);
-                    x += 16.0;
-                }
-                p.text_drop(
-                    title,
-                    Rect::new(x, r.t, r.r - 8.0, r.b - 1.0),
-                    &TextStyle::role(Font::Row),
-                    tcol,
-                    col.drop,
-                );
-            }
             Row::Album {
                 title,
                 artist,
@@ -730,8 +638,7 @@ impl List {
                 cover,
             } => {
                 let col = skin::row(p, r, st);
-                let mid = (r.h() - ALBUM_ROW) / 2.0;
-                let cov = Rect::xywh(r.l + 8.0, r.t + mid + 4.0, 36.0, 36.0);
+                let cov = Rect::xywh(r.l + 8.0, r.t + 4.0, 36.0, 36.0);
                 draw::cover(p, &self.sh, *cover, cov, self.scale, Frame::Flat);
                 let right = if st.hover {
                     let b = self.album_button(i);
@@ -742,8 +649,6 @@ impl List {
                     };
                     play_button(p, b, s);
                     b.l - 6.0
-                } else if self.side {
-                    r.r - 6.0
                 } else {
                     let s = text::songs(*songs);
                     let st2 = TextStyle::role(Font::AlbumMeta).right().no_ellipsis();
@@ -765,7 +670,7 @@ impl List {
                 // No artist and no year (loose files): the title alone,
                 // centred on the cover.
                 let alone = artist.is_empty() && *year == 0;
-                let ty = r.t + mid + if alone { 14.0 } else { 6.5 };
+                let ty = if alone { r.t + 14.0 } else { r.t + 6.5 };
                 let tcol = if st.selected {
                     col.text
                 } else if playing {
@@ -802,44 +707,6 @@ impl List {
                         col.text2
                     } else {
                         t.c(C::Text2)
-                    },
-                    col.drop,
-                );
-            }
-            Row::Playlist(e) => {
-                let col = skin::row(p, r, st);
-                let new = e.id == 0;
-                let icon = if new { Icon::Plus } else { Icon::Playlist };
-                let side = if new { 12.0 } else { 14.0 };
-                let at = Rect::xywh(r.l + 8.0, (r.cy() - side / 2.0).round(), side, side);
-                icons::draw(p, icon, at, col.text);
-                let mut right = r.r - 8.0;
-                if !new && r.w() >= 140.0 {
-                    let n = text::count(e.songs);
-                    let meta = TextStyle::role(Font::AlbumMeta).right().no_ellipsis();
-                    let w = draw::text_w(&n, &meta).ceil() + 1.0;
-                    let at = Rect::new(right - w, r.t, right, r.b - 1.0);
-                    p.text_drop(&n, at, &meta, col.text2, col.drop);
-                    right -= w + 6.0;
-                }
-                if e.playing {
-                    let at = Rect::xywh(right - 10.0, (r.cy() - 6.0).round(), 10.0, 12.0);
-                    let c = if st.selected {
-                        col.text
-                    } else {
-                        t.c(C::PlayingText)
-                    };
-                    icons::draw(p, Icon::NoteMark, at, c);
-                    right -= 14.0;
-                }
-                p.text_drop(
-                    &e.name,
-                    Rect::new(r.l + 28.0, r.t, right, r.b - 1.0),
-                    &TextStyle::role(Font::Row),
-                    if new && !st.selected {
-                        t.c(C::Text2)
-                    } else {
-                        col.text
                     },
                     col.drop,
                 );
@@ -886,8 +753,7 @@ impl List {
                 };
                 // Songs / History: the artist column, wider in a wider list.
                 let artist_l = r.r - 44.0 - metrics::artist_column(self.stretch());
-                let by = art && self.base.rect.w() >= metrics::ARTIST_LIST_W;
-                let title_r = if by { artist_l - 8.0 } else { r.r - 44.0 };
+                let title_r = if art { artist_l - 8.0 } else { r.r - 44.0 };
                 let title_l = r.l + 38.0;
                 let mut title_end = title_r;
                 // History: how often that day, right after the title, which
@@ -917,7 +783,7 @@ impl List {
                     col.text,
                     col.drop,
                 );
-                if by {
+                if art {
                     p.text_drop(
                         artist,
                         Rect::new(artist_l, ty, r.r - 44.0, ty + 20.0),
@@ -1020,18 +886,7 @@ impl Widget for List {
         }
         p.pop_clip();
         let sr = self.sb_rect();
-        if self.side {
-            let held = self.sb.pressed.is_some();
-            if let (true, Some(th)) = (self.near || held, self.sb.thumb(sr)) {
-                let th = Rect::new(th.r - 2.0 - SLIM_THUMB, th.t, th.r - 2.0, th.b);
-                let on = held || self.sb.hover == Some(SbPart::Thumb);
-                // (Edged, so that it shows on a selected row too.)
-                let edge = th.inflate(1.0, 1.0);
-                p.fill_round(edge, 3.5, t.c(C::ListBg).fade(0.7));
-                let c = t.c(C::Text2).fade(if on { 1.0 } else { 0.6 });
-                p.fill_round(th, SLIM_THUMB / 2.0, c);
-            }
-        } else if !sr.is_empty() {
+        if !sr.is_empty() {
             skin::scrollbar(p, sr, self.sb.thumb(sr), self.sb.hover, self.sb.pressed);
         }
     }
@@ -1077,9 +932,11 @@ impl Widget for List {
         } else {
             self.row_at(y).filter(|&i| self.selectable(i))
         };
-        let btn = h.is_some_and(|i| self.on_button(i, x, y));
-        let came = !std::mem::replace(&mut self.near, true) && self.side;
-        if came || h != self.hover || sbh != self.sb.hover || btn != self.hover_btn {
+        let btn = h.is_some_and(|i| {
+            matches!(self.data.rows[i], Row::Album { .. })
+                && self.album_button(i).inflate(1.0, 1.0).contains(x, y)
+        });
+        if h != self.hover || sbh != self.sb.hover || btn != self.hover_btn {
             if btn != self.hover_btn {
                 cx.tooltip_changed();
             }
@@ -1096,9 +953,7 @@ impl Widget for List {
     }
 
     fn mouse_leave(&mut self, cx: &mut Cx) {
-        let left = std::mem::take(&mut self.near) && self.side;
-        let row = self.hover.take().is_some();
-        if self.sb.hover.take().is_some() || row || left {
+        if self.hover.take().is_some() || self.sb.hover.take().is_some() {
             cx.invalidate();
         }
         self.hover_btn = false;
@@ -1117,7 +972,7 @@ impl Widget for List {
         let Some(i) = self.row_at(y).filter(|&i| self.selectable(i)) else {
             return;
         };
-        if matches!(self.data.rows[i], Row::Album { .. } | Row::Playlist(_)) {
+        if matches!(self.data.rows[i], Row::Album { .. }) {
             self.select_only(i);
             cx.invalidate();
             return;
@@ -1138,7 +993,7 @@ impl Widget for List {
         let Some(i) = self.row_at(y) else { return };
         match self.data.rows[i] {
             Row::Day { .. } => {}
-            Row::Album { .. } | Row::Playlist(_) => {}
+            Row::Album { .. } => {}
             Row::Group { .. } => {
                 self.out.push(ListOut::Play(self.rows_of(vec![i])));
                 cx.emit(EventKind::Custom(0));
@@ -1192,13 +1047,9 @@ impl Widget for List {
         }
         // Album rows: the play button plays, elsewhere opens the album.
         if let Some(i) = self.row_at(y) {
-            if let (Row::Playlist(e), true) = (&self.data.rows[i], self.base.hovered) {
-                self.out.push(ListOut::Playlist(e.id));
-                cx.emit(EventKind::Custom(0));
-            }
             if matches!(self.data.rows[i], Row::Album { .. }) && self.base.hovered {
                 let rows = self.rows_of(vec![i]);
-                if self.on_button(i, x, y) {
+                if self.album_button(i).inflate(1.0, 1.0).contains(x, y) {
                     self.out.push(ListOut::Play(rows));
                 } else {
                     self.out.push(ListOut::OpenAlbum(rows));
@@ -1259,19 +1110,13 @@ impl Widget for List {
             if rows.rows.is_empty() {
                 return false;
             }
-            if self.data.kind == ListKind::Playlists {
-                return true;
-            }
-            if !self.side && matches!(self.data.kind, ListKind::Albums | ListKind::Artists) {
+            if self.data.kind == ListKind::Albums {
                 self.out.push(ListOut::OpenAlbum(rows));
             } else {
                 self.out.push(ListOut::Play(rows));
             }
             cx.emit(EventKind::Custom(0));
             return true;
-        } else if self.side {
-            // (Not for the songs selected in the other list.)
-            return k.vk == VK_DELETE;
         } else if k.vk == VK_DELETE {
             let rows = self.focus_or_selection();
             if rows.rows.is_empty() {
@@ -1288,16 +1133,7 @@ impl Widget for List {
             return false;
         };
         if let Some(i) = next {
-            if self.side {
-                if self.data.shown != Some(i) {
-                    self.select_only(i);
-                    self.out.push(match &self.data.rows[i] {
-                        Row::Playlist(e) => ListOut::Playlist(e.id),
-                        _ => ListOut::OpenAlbum(self.rows_of(vec![i])),
-                    });
-                    cx.emit(EventKind::Custom(0));
-                }
-            } else if k.shift {
+            if k.shift {
                 let a = self.anchor.unwrap_or(i);
                 self.sel = vec![false; n];
                 for j in a.min(i)..=a.max(i) {
@@ -1329,6 +1165,28 @@ mod tests {
     use super::super::fake::FakeModel;
     use super::super::screens::Snap;
     use super::*;
+
+    #[test]
+    fn the_scroll_bar_is_there_only_if_the_rows_need_it() {
+        let model = Rc::new(RefCell::new(FakeModel::new()));
+        let snap = Rc::new(Snap::read(&*model.borrow()));
+        let mut l = List::new(Shared::new(model, snap), Rect::new(0.0, 0.0, 200.0, 100.0));
+        for (n, bar) in [(2, 0.0), (3, SCROLL_W)] {
+            let album = Row::Album {
+                title: "A".into(),
+                artist: "B".into(),
+                year: 0,
+                songs: 1,
+                cover: CoverId::NONE,
+            };
+            l.set_data(Rc::new(ListData {
+                kind: ListKind::Albums,
+                rows: vec![album; n],
+                ..ListData::default()
+            }));
+            assert_eq!((l.list_rect().r, l.sb_rect().w()), (200.0 - bar, bar));
+        }
+    }
 
     #[test]
     fn a_selected_history_line_that_moved_is_not_swapped_for_another() {
@@ -1385,93 +1243,5 @@ mod tests {
         l.select(&[2]);
         assert_eq!(set(&mut l, [a(), b(), album("D", 2005)]), [2]);
         assert!(set(&mut l, [b(), a(), album("D", 2005)]).is_empty());
-    }
-
-    #[test]
-    fn the_side_list_marks_what_is_shown() {
-        let model = Rc::new(RefCell::new(FakeModel::new()));
-        let snap = Rc::new(Snap::read(&*model.borrow()));
-        let mut l = List::new(Shared::new(model, snap), Rect::new(0.0, 0.0, 200.0, 52.0));
-        l.side = true;
-        let data = |n: u64, shown| {
-            let row = |id| {
-                Row::Playlist(SideEntry {
-                    id,
-                    name: format!("{id}"),
-                    songs: 1,
-                    playing: false,
-                })
-            };
-            Rc::new(ListData {
-                kind: ListKind::Playlists,
-                rows: (1..=n).chain([0]).map(row).collect(),
-                shown,
-                ..ListData::default()
-            })
-        };
-        l.set_data(data(5, Some(4)));
-        assert_eq!(l.selection().rows, [4]);
-        assert_eq!(l.row_top(4), Some(26.0), "scrolled to");
-        // The user scrolls away; a refresh leaves it there.
-        l.set_scroll_pos(0.0);
-        l.set_data(data(5, Some(4)));
-        assert_eq!((l.row_top(0), l.selection().rows), (Some(0.0), vec![4]));
-        l.set_data(data(5, None));
-        assert!(l.selection().rows.is_empty());
-        // "New playlist…" is not a playlist.
-        assert!(l.selectable(4) && !l.selectable(5));
-        // The scroll bar is there only if the rows need it.
-        assert_eq!((l.list_rect().r, l.sb_rect().w()), (200.0, SLIM_W));
-        l.side = false;
-        assert_eq!(l.list_rect().r, 200.0 - SCROLL_W);
-        l.set_data(data(1, None));
-        assert_eq!((l.list_rect().r, l.sb_rect().w()), (200.0, 0.0));
-        assert!(!l.sb_rect().contains(199.0, 10.0));
-    }
-
-    #[test]
-    fn albums_have_a_play_button_and_artists_only_their_name() {
-        let model = Rc::new(RefCell::new(FakeModel::new()));
-        let snap = Rc::new(Snap::read(&*model.borrow()));
-        let mut l = List::new(Shared::new(model, snap), Rect::new(1.0, 0.0, 200.0, 100.0));
-        l.side = true;
-        for (kind, height, button) in [
-            (ListKind::Albums, SIDE_ALBUM_ROW, true),
-            (ListKind::Artists, SIDE_ROW, false),
-        ] {
-            let row = Row::Album {
-                title: "Name".into(),
-                artist: String::new(),
-                year: 0,
-                songs: 1,
-                cover: CoverId::NONE,
-            };
-            l.set_data(Rc::new(ListData {
-                kind,
-                rows: vec![row],
-                ..ListData::default()
-            }));
-            assert_eq!(l.content_h(), height);
-            let b = l.album_button(0);
-            assert_eq!(l.on_button(0, b.cx(), b.cy()), button);
-        }
-    }
-
-    #[test]
-    fn a_slim_scroll_bar_goes_to_both_ends() {
-        let r = Rect::new(0.0, 0.0, SLIM_W, 200.0);
-        let mut sb = Sb {
-            total: 1000.0,
-            page: 200.0,
-            slim: true,
-            ..Sb::default()
-        };
-        let th = sb.thumb(r).unwrap();
-        assert_eq!((th.t, sb.part_at(r, 2.0)), (1.0, Some(SbPart::Thumb)));
-        assert_eq!(sb.part_at(r, 199.0), Some(SbPart::Track));
-        sb.press(r, 2.0);
-        assert_eq!((sb.drag(r, -50.0), sb.drag(r, 400.0)), (0.0, 800.0));
-        sb.pos = 800.0;
-        assert_eq!(sb.thumb(r).unwrap().b, 199.0);
     }
 }

@@ -9,8 +9,6 @@
 pub const MIN_W: f32 = 340.0;
 /// Minimum height of the main window, DIPs.
 pub const MIN_H: f32 = 480.0;
-/// Smallest window with the side list open: most names fit in both lists.
-pub const SIDE_MIN: (f32, f32) = (520.0, 560.0);
 /// Height of the main window when none is saved, DIPs.
 pub const DEFAULT_H: f32 = 640.0;
 /// Largest saved width or height taken seriously, DIPs.
@@ -25,32 +23,6 @@ const LCD_BARS: usize = 11;
 const LCD_BARS_MAX: usize = 20;
 /// Widest box of a line in the Lyrics view.
 const LYRIC_MAX_W: f32 = 520.0;
-
-/// A list narrower than this shows no artists beside the titles.
-pub const ARTIST_LIST_W: f32 = 290.0;
-
-/// What the side list and the songs beside it have at least.
-const SIDE_LEAST: f32 = 150.0;
-const SONGS_LEAST: f32 = 240.0;
-
-/// Width of the side list (with the line at its right) in a window `w` wide:
-/// as `chosen` with the mouse, or two fifths, but no less and no more than
-/// names need.
-pub fn side_width(w: f32, chosen: Option<f32>) -> f32 {
-    match chosen {
-        Some(c) => c.min(w - SONGS_LEAST).max(SIDE_LEAST).round(),
-        None => (w * 0.4).round().clamp(SIDE_LEAST, 280.0),
-    }
-}
-
-/// Width of the side list that opens beside songs `w` wide, which keep that
-/// width: the [`side_width`] of the window with both.
-pub fn side_added(w: f32, chosen: Option<f32>) -> f32 {
-    match chosen {
-        Some(c) => c.max(SIDE_LEAST).round(),
-        None => (w * 2.0 / 3.0).round().clamp(SIDE_LEAST, 280.0),
-    }
-}
 
 /// Height of the update banner (the info bar under the title bar), DIPs,
 /// with its top and bottom lines.
@@ -237,24 +209,6 @@ mod tests {
             let more = wp_ui::bars::width(bars) - wp_ui::bars::width(11);
             assert!(more <= x * 0.25, "NEXT gets three quarters: {x} {more}");
         }
-    }
-
-    #[test]
-    fn the_side_list_leaves_room_for_the_songs() {
-        let sizes = (side_added(MIN_W, None), side_width(567.0, None));
-        assert_eq!(sizes, (227.0, 227.0));
-        for w in MIN_W as i32..3000 {
-            let w = w as f32;
-            for chosen in [None, Some(10.0), Some(200.0), Some(700.0)] {
-                assert!(w - side_width(w, chosen) >= 190.0, "{w}");
-                // Opened and folded away, a window is as it was.
-                let by = side_added(w, chosen);
-                assert_eq!(side_width(w + by, chosen), by, "{w}");
-            }
-        }
-        // Dragged too far to either side.
-        assert_eq!(side_width(SIDE_MIN.0, Some(0.0)), 150.0);
-        assert_eq!(side_width(SIDE_MIN.0, Some(500.0)), 280.0);
     }
 
     #[test]

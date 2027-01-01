@@ -69,8 +69,8 @@ pub enum Tab {
     Playlist,
     /// Library albums (and an opened album).
     Albums,
-    /// Artists of the library (and an opened one).
-    Artists,
+    /// An artist's page (not in the strip).
+    Artist,
     /// Every song, A–Z.
     Songs,
     /// Play history, newest first, grouped by day.
@@ -79,24 +79,7 @@ pub enum Tab {
 
 impl Tab {
     /// All tabs in strip order.
-    pub const ALL: [Tab; 5] = [
-        Tab::Playlist,
-        Tab::Albums,
-        Tab::Artists,
-        Tab::Songs,
-        Tab::History,
-    ];
-
-    /// Position in the strip.
-    pub fn index(self) -> usize {
-        match self {
-            Tab::Playlist => 0,
-            Tab::Albums => 1,
-            Tab::Artists => 2,
-            Tab::Songs => 3,
-            Tab::History => 4,
-        }
-    }
+    pub const ALL: [Tab; 4] = [Tab::Playlist, Tab::Albums, Tab::Songs, Tab::History];
 }
 
 pub use crate::app::{Background, GlobalKeys};
@@ -136,13 +119,10 @@ pub struct ViewState {
     pub lyrics: bool,
     /// Albums tab: the title of the opened album page (`None` = album list).
     pub album: Option<String>,
-    /// Artists tab: the name of the opened artist (`None` = artist list).
+    /// The name of the artist whose page is open.
     pub artist: Option<String>,
     /// The playlist shown on the Playlist tab ([`PlaylistEntry::id`]).
     pub playlist: u64,
-    /// The side list is there ([`ViewModel::side`]): the playlists, albums
-    /// or artists beside the songs of the one that is shown.
-    pub side: bool,
     /// Search text of the list on screen ("" = none).
     pub search: String,
     /// Mini mode is on.
@@ -253,8 +233,7 @@ pub enum Row {
         /// 1; 0 in the other lists).
         plays: u32,
     },
-    /// An album of the Albums list, or an artist of the Artists list (the
-    /// name, and the number of albums in place of the artist).
+    /// An album of the Albums list.
     Album {
         /// Title.
         title: String,
@@ -267,21 +246,6 @@ pub enum Row {
         /// Cover.
         cover: CoverId,
     },
-    /// A playlist (side list).
-    Playlist(SideEntry),
-}
-
-/// A line of the side list on the Playlist tab.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SideEntry {
-    /// The playlist; 0: "New playlist…".
-    pub id: u64,
-    /// Name.
-    pub name: String,
-    /// Number of songs.
-    pub songs: usize,
-    /// The queue was started from it.
-    pub playing: bool,
 }
 
 impl Row {
@@ -299,10 +263,6 @@ pub enum ListKind {
     Playlist,
     /// Library albums (44px rows).
     Albums,
-    /// Library artists (rows as those of the albums).
-    Artists,
-    /// Playlists (side list only).
-    Playlists,
     /// An opened album: one group, numbers.
     Album,
     /// Every song, or those of an artist: cover, title, artist, time.
@@ -328,13 +288,6 @@ pub enum Summary {
     Albums {
         /// Albums.
         albums: usize,
-        /// Songs.
-        songs: usize,
-    },
-    /// "86 artists · 1,204 songs".
-    Artists {
-        /// Artists.
-        artists: usize,
         /// Songs.
         songs: usize,
     },
@@ -369,8 +322,6 @@ pub struct ListData {
     pub rows: Vec<Row>,
     /// The row of the song playing now (a `Track`, or the `Album` holding it).
     pub playing: Option<usize>,
-    /// Side list: the row whose songs are shown.
-    pub shown: Option<usize>,
     /// Bottom-strip counts.
     pub summary: Summary,
 }
@@ -491,12 +442,6 @@ pub struct SettingsState {
     pub bars: bool,
     /// Every song plays equally loud.
     pub same_loudness: bool,
-    /// "Artists tab".
-    pub artists_tab: bool,
-    /// "Side list".
-    pub side_list: bool,
-    /// Its width, if it was dragged to one.
-    pub side_width: Option<u32>,
     /// "Alt+J/K/L in any app".
     pub global_keys: GlobalKeys,
     /// The sleep timer, while it is on.
@@ -693,12 +638,6 @@ pub enum Command {
     SetTrayOnly(bool),
     /// "Alt+J/K/L in any app" on / off.
     SetGlobalKeys(bool),
-    /// "Side list" on / off.
-    SetSideList(bool),
-    /// The side list was dragged to this width (`None`: as the window).
-    SetSideWidth(Option<u32>),
-    /// "Artists tab" on / off.
-    SetArtistsTab(bool),
     /// "Jumping bars" on / off.
     SetBars(bool),
     /// "Same loudness for every song" on / off.
@@ -775,8 +714,6 @@ pub trait ViewModel: SongSource {
     fn lyrics(&self) -> Option<Rc<Lyrics>>;
     /// The rows of the list on screen for [`ViewModel::view`].
     fn list(&self) -> Rc<ListData>;
-    /// The side list for [`ViewState::side`] (empty without).
-    fn side(&self) -> Rc<ListData>;
     /// The songs after the current one.
     fn up_next(&self) -> UpNext;
     /// User playlists, in the user's order.

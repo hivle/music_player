@@ -251,9 +251,14 @@ fn a_context_menu_request_carries_the_point_and_the_widget() {
 fn what_scrolls_is_told_again_where_the_pointer_is() {
     let (mut ui, a, _) = ui_with_two();
     let mut h = Rec::default();
+    // (Not under the pointer: another window may be over it.)
+    assert!(ui.wheel(&mut h, 15.0, 15.0, -1.0));
+    assert_eq!(log(&ui, a), ["wheel"]);
+    ui.mouse_move(15.0, 15.0);
+    let before = log(&ui, a).len();
     assert!(!ui.wheel(&mut h, 15.0, 15.0, 1.0));
     assert!(ui.wheel(&mut h, 15.0, 15.0, -1.0));
-    assert_eq!(log(&ui, a), ["wheel", "wheel", "move"]);
+    assert_eq!(log(&ui, a)[before..], ["wheel", "wheel", "move"]);
 }
 
 #[test]

@@ -671,12 +671,6 @@ impl Ui {
         self.plat.set_size(pw, ph);
     }
 
-    /// The smallest size (DIPs) the user can give the window from now on; it
-    /// does not change the size it has.
-    pub fn set_min_size(&mut self, w: f32, h: f32) {
-        self.plat.set_min_size(w, h);
-    }
-
     /// The window rectangle in screen pixels.
     pub fn window_rect(&self) -> PxRect {
         self.plat.rect()
@@ -1403,7 +1397,7 @@ impl Ui {
                 self.with_widget(id, |w, cx| used = w.wheel(cx, notches));
             }
         }
-        if used && self.pressed.is_none() {
+        if used && self.pressed.is_none() && self.hover.is_some() {
             // Something else is under the pointer now.
             self.mouse_move(x, y);
         }
@@ -1561,12 +1555,6 @@ impl Ui {
 
     /// Whether the point is over a text field that takes input.
     #[cfg(not(windows))]
-    pub(crate) fn over_slide(&self, x: f32, y: f32) -> bool {
-        self.pressed
-            .or_else(|| self.widget_at(x, y))
-            .is_some_and(|id| self.widgets[id.0 as usize].slides())
-    }
-
     pub(crate) fn over_field(&self, x: f32, y: f32) -> bool {
         self.widget_at(x, y)
             .and_then(|id| self.get::<TextField>(id))

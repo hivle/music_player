@@ -302,9 +302,6 @@ fn cover_of(album: usize) -> CoverId {
     CoverId(album as u64 + 1)
 }
 
-/// Marks the id of a side list.
-const SIDE: u64 = 1 << 63;
-
 struct Playlist {
     id: u64,
     name: String,
@@ -458,9 +455,6 @@ impl FakeModel {
                 less_motion: false,
                 bars: true,
                 same_loudness: true,
-                artists_tab: false,
-                side_list: false,
-                side_width: None,
                 global_keys: GlobalKeys::Off,
                 sleep: None,
                 album_sort: AlbumSort::Artist,
@@ -692,17 +686,12 @@ impl FakeModel {
 
     /// The list on screen and, per row, the song it stands for.
     fn build(&self) -> (ListData, Vec<Option<Song>>) {
-        self.build_page(self.view.page())
-    }
-
-    /// ...with this page of an album or artist open.
-    fn build_page(&self, page: Option<&String>) -> (ListData, Vec<Option<Song>>) {
         let mut d = ListData {
             id: self.list_gen,
             ..ListData::default()
         };
         let mut map = Vec::new();
-        match (self.view.tab, page) {
+        match (self.view.tab, &self.view.album) {
             (Tab::Playlist, _) => {
                 d.kind = ListKind::Playlist;
                 d.plain = !self.view_of(self.view.playlist).headings();
@@ -760,30 +749,7 @@ impl FakeModel {
                     songs: 1204,
                 };
             }
-            (Tab::Artists, None) => {
-                d.kind = ListKind::Artists;
-                let mut names: Vec<&str> = ALBUMS.iter().map(|a| a.artist).collect();
-                names.sort_unstable();
-                names.dedup();
-                for name in names {
-                    let of: Vec<usize> = (0..ALBUMS.len())
-                        .filter(|&i| ALBUMS[i].artist == name)
-                        .collect();
-                    d.rows.push(Row::Album {
-                        title: name.into(),
-                        artist: String::new(),
-                        year: 0,
-                        songs: of.iter().map(|&i| ALBUMS[i].tracks.len()).sum(),
-                        cover: CoverId::NONE,
-                    });
-                    map.push(Some((of[0], 0)));
-                }
-                d.summary = Summary::Artists {
-                    artists: d.rows.len(),
-                    songs: 1204,
-                };
-            }
-            (Tab::Artists, _) => {
+            (Tab::Artist, _) => {
                 d.kind = ListKind::Songs;
                 let all = (0..ALBUMS.len())
                     .flat_map(|a| (0..ALBUMS[a].tracks.len()).map(move |t| (a, t)))
@@ -850,28 +816,11 @@ impl FakeModel {
         (d, map)
     }
 
-    /// The side list came or went: beside it a page is always open.
-    fn fix_side(&mut self) {
-        let v = &mut self.view;
-        v.side = self.settings.side_list && {
-            matches!(v.tab, Tab::Playlist | Tab::Albums | Tab::Artists)
-        };
-        let at = self.playing.map_or(0, |s| s.0);
-        if v.side && v.tab == Tab::Albums {
-            v.album.get_or_insert(ALBUMS[at].title.into());
-        }
-        if v.side && v.tab == Tab::Artists {
-            v.artist.get_or_insert(ALBUMS[at].artist.into());
-        }
-        self.invalidate_list();
-    }
-
     fn songs_of(&self, r: &Rows) -> Vec<Song> {
-        let (d, map) = match r.list {
-            l if l == self.list_gen => self.build(),
-            l if l == self.list_gen | SIDE => self.build_page(None),
-            _ => return Vec::new(),
-        };
+        if r.list != self.list_gen {
+            return Vec::new();
+        }
+        let (d, map) = self.build();
         let mut out = Vec::new();
         for &i in &r.rows {
             match (d.rows.get(i), map.get(i).copied().flatten()) {
@@ -1010,41 +959,6 @@ impl ViewModel for FakeModel {
 
     fn lyrics(&self) -> Option<Rc<Lyrics>> {
         self.lyrics.clone()
-    }
-
-    fn side(&self) -> Rc<ListData> {
-        let mut d = match (self.view.side, self.view.tab) {
-            (false, _) => ListData::default(),
-            (_, Tab::Playlist) => ListData {
-                kind: ListKind::Playlists,
-                shown: (self.playlists.iter()).position(|p| p.id == self.view.playlist),
-                rows: (self.playlists().into_iter())
-                    .map(|p| SideEntry {
-                        id: p.id,
-                        name: p.name,
-                        songs: p.songs,
-                        playing: p.playing,
-                    })
-                    .chain([SideEntry {
-                        id: 0,
-                        name: tr("New playlist…", "新建歌单…").into(),
-                        songs: 0,
-                        playing: false,
-                    }])
-                    .map(Row::Playlist)
-                    .collect(),
-                ..ListData::default()
-            },
-            _ => {
-                let mut d = self.build_page(None).0;
-                let page = self.view.page();
-                d.shown = (d.rows.iter())
-                    .position(|r| matches!(r, Row::Album { title, .. } if Some(title) == page));
-                d
-            }
-        };
-        d.id = self.list_gen | SIDE;
-        Rc::new(d)
     }
 
     fn list(&self) -> Rc<ListData> {
@@ -1223,7 +1137,7 @@ impl ViewModel for FakeModel {
                 self.view.album = None;
                 self.view.artist = None;
                 self.view.search.clear();
-                self.fix_side();
+                self.invalidate_list();
             }
             Command::SetLyrics(on) => self.view.lyrics = on,
             Command::PlayingAlbum => {
@@ -1237,17 +1151,12 @@ impl ViewModel for FakeModel {
                 }
             }
             Command::OpenArtist(name) => {
-                self.view.tab = Tab::Artists;
+                self.view.tab = Tab::Artist;
                 self.view.lyrics = false;
                 self.view.album = None;
                 self.view.artist = Some(name);
                 self.view.search.clear();
                 self.invalidate_list();
-            }
-            Command::OpenAlbum(r) if self.view.tab == Tab::Artists => {
-                if let Some(&(a, _)) = self.songs_of(&r).first() {
-                    self.apply(Command::OpenArtist(ALBUMS[a].artist.into()));
-                }
             }
             Command::OpenAlbum(r) => {
                 if let Some(&(a, _)) = self.songs_of(&r).first() {
@@ -1481,12 +1390,6 @@ impl ViewModel for FakeModel {
                     false => GlobalKeys::Off,
                 }
             }
-            Command::SetSideList(on) => {
-                self.settings.side_list = on;
-                self.fix_side();
-            }
-            Command::SetSideWidth(w) => self.settings.side_width = w,
-            Command::SetArtistsTab(on) => self.settings.artists_tab = on,
             Command::SetBars(on) => self.settings.bars = on,
             Command::SetPlaylistView(id, v) => {
                 self.views.retain(|x| x.0 != id);

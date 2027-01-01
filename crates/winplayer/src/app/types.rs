@@ -192,8 +192,8 @@ pub enum Tab {
     Playlist,
     /// The album list.
     Albums,
-    /// The artist list.
-    Artists,
+    /// An artist's page (no tab of the strip).
+    Artist,
     /// Every track.
     Songs,
     /// Play history.
@@ -205,7 +205,7 @@ impl Tab {
     pub const ALL: [Tab; 5] = [
         Tab::Playlist,
         Tab::Albums,
-        Tab::Artists,
+        Tab::Artist,
         Tab::Songs,
         Tab::History,
     ];
@@ -437,7 +437,7 @@ pub struct Nav {
     pub tab: Tab,
     /// Albums tab: the opened album page ([`wp_core::library::Album::key`]).
     pub album: Option<String>,
-    /// Artists tab: the opened artist ([`wp_core::artists::Artist::key`]).
+    /// Artist's page: the opened artist ([`wp_core::artists::Artist::key`]).
     pub artist: Option<String>,
     /// The playlist shown on the Playlist tab.
     pub playlist: Option<PlaylistId>,

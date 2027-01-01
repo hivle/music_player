@@ -145,14 +145,8 @@ pub mod keys {
     /// The jumping bars in the LCD and the mini strip (default true, unless
     /// the system asks for less motion). New with the Rust app.
     pub const BARS: &str = "window.bars";
-    /// The Artists tab is there.
-    pub const ARTISTS_TAB: &str = "window.artists_tab";
     /// Alt+J / K / L work in any application (Windows).
     pub const GLOBAL_KEYS: &str = "keys.global";
-    /// Playlists and albums beside their songs.
-    pub const SIDE_LIST: &str = "window.side_list";
-    /// Its width, if the user dragged it to one.
-    pub const SIDE_WIDTH: &str = "window.side_width";
     /// The desktop asked for less motion when it last told (Linux, where
     /// the answer comes after the window).
     pub const LESS_MOTION: &str = "desktop.less_motion";
@@ -1317,21 +1311,11 @@ impl App {
         Rc::clone(&c.1)
     }
 
-    /// The Artists tab: indices into [`Artists::all`], filtered by the tab's
-    /// search (every word must be in the name).
-    pub fn artist_rows(&self) -> Vec<usize> {
-        let q = text::fold_case(self.search(Tab::Artists));
-        let all = self.artists();
-        (0..all.all().len())
-            .filter(|&i| q.split_whitespace().all(|w| all.all()[i].key.contains(w)))
-            .collect()
-    }
-
     /// An artist's page: their songs, filtered by the tab's search.
     pub fn artist_songs(&self, key: &str) -> Vec<usize> {
         let all = self.artists();
         let mut songs = all.find(key).map_or_else(Vec::new, |a| a.tracks.clone());
-        let q = self.search(Tab::Artists);
+        let q = self.search(Tab::Artist);
         if !q.trim().is_empty() {
             let hits: HashSet<usize> = self.library.search_tracks(q).into_iter().collect();
             songs.retain(|t| hits.contains(t));
@@ -1569,19 +1553,6 @@ impl App {
         self.set_flag(keys::BARS, !self.less_motion(), on);
     }
 
-    /// "Artists tab" (off by default: an artist's page is there without it).
-    pub fn artists_tab(&self) -> bool {
-        self.settings.get_bool(keys::ARTISTS_TAB, false)
-    }
-
-    /// Sets "Artists tab".
-    pub fn set_artists_tab(&mut self, on: bool) {
-        self.set_flag(keys::ARTISTS_TAB, false, on);
-        if !on && self.nav.tab == Tab::Artists && self.nav.artist.is_none() {
-            self.set_tab(Tab::Albums);
-        }
-    }
-
     /// "Alt+J/K/L in any app" (off by default: other programs may want
     /// them).
     pub fn global_keys(&self) -> GlobalKeys {
@@ -1600,35 +1571,6 @@ impl App {
         if self.settings.get_bool(keys::GLOBAL_KEYS, false) {
             self.global_keys = self.host.global_keys(true);
         }
-    }
-
-    /// "Side list" (off by default).
-    pub fn side_list(&self) -> bool {
-        self.settings.get_bool(keys::SIDE_LIST, false)
-    }
-
-    /// Sets "Side list".
-    pub fn set_side_list(&mut self, on: bool) {
-        self.set_flag(keys::SIDE_LIST, false, on);
-    }
-
-    /// The width the side list was dragged to.
-    pub fn side_width(&self) -> Option<u32> {
-        let w = self.settings.get_int(keys::SIDE_WIDTH, 0);
-        u32::try_from(w).ok().filter(|&w| w > 0)
-    }
-
-    /// Sets that width (`None`: it goes with the window's).
-    pub fn set_side_width(&mut self, w: Option<u32>) {
-        if w == self.side_width() {
-            return;
-        }
-        match w {
-            Some(w) => self.settings.set_int(keys::SIDE_WIDTH, w as i32),
-            None => self.settings.remove(keys::SIDE_WIDTH),
-        }
-        let _ = self.settings.save();
-        self.emit(AppEvent::SettingsChanged);
     }
 
     /// The system asks for less motion.
@@ -2786,23 +2728,23 @@ impl App {
         self.emit(AppEvent::NavChanged);
     }
 
-    /// Opens an artist's page on the Artists tab.
+    /// Opens an artist's page.
     pub fn open_artist(&mut self, key: &str) {
-        if self.nav.tab != Tab::Artists {
+        if self.nav.tab != Tab::Artist {
             self.before_artist = self.nav.tab;
         }
-        self.nav.tab = Tab::Artists;
+        self.nav.tab = Tab::Artist;
         self.nav.lyrics = false;
         self.nav.album = None;
         self.nav.artist = Some(key.to_owned());
         self.emit(AppEvent::NavChanged);
     }
 
-    /// Back from the page of an album or artist to the list of them (without
-    /// an Artists tab: to the tab it was opened from).
+    /// Back from the page of an album to the albums, from an artist's to the
+    /// tab it was opened from.
     pub fn close_page(&mut self) {
         let (album, artist) = (self.nav.album.take(), self.nav.artist.take());
-        if artist.is_some() && !self.artists_tab() {
+        if artist.is_some() {
             self.nav.tab = self.before_artist;
         }
         if album.is_some() || artist.is_some() {

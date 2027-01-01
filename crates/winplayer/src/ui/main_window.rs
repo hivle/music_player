@@ -53,7 +53,7 @@ use super::list::{List, ListOut};
 use super::lyrics::{Content, LyricsView};
 use super::metrics;
 use super::model::*;
-use super::popup::{album_sort_label, Anchor, Kind, PopupReq, PromptFor};
+use super::popup::{album_sort_label, Anchor, Kind, PopupReq};
 use super::screens::{Demo, Do, Owner, Shared, Snap};
 use super::text::{self, tr};
 
@@ -413,67 +413,6 @@ impl Widget for Banner {
     }
 }
 
-/// The line between the side list and the songs, to drag (sends where it goes
-/// as [`EventKind::Scrolled`]).
-struct Divider {
-    base: WidgetBase,
-    /// Where it was taken, from its left edge.
-    at: f32,
-}
-
-/// Width of the [`Divider`], and where its line is in it.
-const DIVIDER_W: f32 = 6.0;
-const DIVIDER_LINE: f32 = 2.0;
-/// It was let go, or double-clicked.
-const DIVIDER_DONE: u32 = 0;
-const DIVIDER_RESET: u32 = 1;
-
-impl Widget for Divider {
-    fn base(&self) -> &WidgetBase {
-        &self.base
-    }
-    fn base_mut(&mut self) -> &mut WidgetBase {
-        &mut self.base
-    }
-    fn slides(&self) -> bool {
-        true
-    }
-    fn paint(&self, p: &mut Painter) {
-        if self.base.hovered || self.base.pressed {
-            let r = self.base.rect;
-            let l = r.l + DIVIDER_LINE - 0.5;
-            p.fill_rect(
-                Rect::new(l, r.t, l + 2.0, r.b),
-                p.theme.c(C::BtnHoverBorder),
-            );
-        }
-    }
-    fn mouse_down(&mut self, _cx: &mut Cx, x: f32, _y: f32) {
-        self.at = x - self.base.rect.l;
-    }
-    fn mouse_move(&mut self, cx: &mut Cx, x: f32, _y: f32) {
-        if self.base.pressed {
-            let line = x - self.at + DIVIDER_LINE;
-            cx.emit(EventKind::Scrolled(line.into()));
-        }
-    }
-    fn mouse_up(&mut self, cx: &mut Cx, _x: f32, _y: f32, _inside: bool) {
-        cx.emit(EventKind::Custom(DIVIDER_DONE));
-    }
-    fn capture_lost(&mut self, cx: &mut Cx) {
-        cx.emit(EventKind::Custom(DIVIDER_DONE));
-    }
-    fn double_click(&mut self, cx: &mut Cx, _x: f32, _y: f32) {
-        cx.emit(EventKind::Custom(DIVIDER_RESET));
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
-
 #[derive(Default, Clone, Copy)]
 struct Ids {
     caption: Option<WidgetId>,
@@ -496,11 +435,7 @@ struct Ids {
     picker: Option<WidgetId>,
     album_back: Option<WidgetId>,
     search: Option<WidgetId>,
-    side_btn: Option<WidgetId>,
     list: Option<WidgetId>,
-    /// The side list.
-    side: Option<WidgetId>,
-    divider: Option<WidgetId>,
     lyrics: Option<WidgetId>,
     open_folder: Option<WidgetId>,
     empty_add: Option<WidgetId>,
@@ -513,7 +448,7 @@ struct Ids {
 impl Ids {
     /// The widgets that move down with the update banner and are not
     /// placed afresh by [`MainWin::place`].
-    fn below_banner(&self) -> [Option<WidgetId>; 20] {
+    fn below_banner(&self) -> [Option<WidgetId>; 19] {
         [
             self.cover,
             self.lcd,
@@ -529,7 +464,6 @@ impl Ids {
             self.lyrics_btn,
             self.tabs,
             self.back,
-            self.side_btn,
             self.picker,
             self.album_back,
             self.search,
@@ -556,19 +490,9 @@ pub(super) struct MainWin {
     /// Height of the update banner now (0 without one): how far
     /// everything under the title bar is moved down from the design.
     top: f32,
-    /// Width of the side list (0 without).
-    side_w: f32,
-    /// The width it is being dragged to.
-    side_drag: Option<f32>,
-    /// The window before the side list opened.
-    before_side: Option<BeforeSide>,
-    /// The least size of the window now.
-    least: (f32, f32),
     /// Left edge of the search box (mockup x): after the picker, after the
     /// album page's Back button, or on the gutter.
     search_l: f32,
-    /// Room for the side list's arrow, first in the toolbar.
-    side_btn_w: f32,
     /// What the slim lyric line shows (lyrics identity, line, sung step),
     /// so a tick that changes nothing allocates nothing.
     lline_key: Option<(usize, usize, u32)>,
@@ -627,23 +551,15 @@ pub(super) fn close_tooltip(s: &SettingsState) -> &'static str {
     text::closing::tooltip(s.background.filter(|_| s.close_to_tray))
 }
 
-/// The tabs of the strip.
-fn shown_tabs(artists: bool) -> Vec<Tab> {
-    let mut v = Tab::ALL.to_vec();
-    v.retain(|&t| artists || t != Tab::Artists);
-    v
-}
-
-fn tab_items(tabs: &[Tab]) -> Vec<(Icon, String)> {
+fn tab_items() -> Vec<(Icon, String)> {
     let icon = |t| match t {
         Tab::Playlist => Icon::Playlist,
-        Tab::Albums => Icon::Albums,
-        Tab::Artists => Icon::Artists,
+        Tab::Albums | Tab::Artist => Icon::Albums,
         Tab::Songs => Icon::Songs,
         Tab::History => Icon::History,
     };
     let item = |&t: &Tab| (icon(t), tab_label(t).to_string());
-    tabs.iter().map(item).collect()
+    Tab::ALL.iter().map(item).collect()
 }
 
 /// What a list without rows says.
@@ -654,7 +570,7 @@ fn empty_list_text(v: &ViewState) -> &'static str {
     match v.tab {
         Tab::Playlist => tr("This playlist is empty", "这个歌单是空的"),
         Tab::History => tr("Nothing played yet", "还没有播放过歌曲"),
-        Tab::Albums | Tab::Artists | Tab::Songs => tr("No songs here", "这里没有歌曲"),
+        Tab::Albums | Tab::Artist | Tab::Songs => tr("No songs here", "这里没有歌曲"),
     }
 }
 
@@ -678,7 +594,7 @@ fn tab_label(t: Tab) -> &'static str {
     match t {
         Tab::Playlist => tr("Playlist", "歌单"),
         Tab::Albums => tr("Albums", "专辑"),
-        Tab::Artists => tr("Artists", "歌手"),
+        Tab::Artist => tr("Artist", "歌手"),
         Tab::Songs => tr("Songs", "歌曲"),
         Tab::History => tr("History", "历史"),
     }
@@ -700,9 +616,6 @@ fn summary_text(s: Summary) -> String {
         }
         Summary::Albums { albums, songs } => {
             format!("{} · {}", text::albums(albums), text::songs(songs))
-        }
-        Summary::Artists { artists, songs } => {
-            format!("{} · {}", text::artists(artists), text::songs(songs))
         }
         Summary::Library { songs } => format!("{} · A–Z", text::songs(songs)),
         Summary::History { plays, days } if days <= 1 => {
@@ -766,15 +679,14 @@ fn banner_tooltip(text: &str, notes: &str, clipped: bool) -> Option<String> {
 
 fn search_placeholder(s: &Snap) -> String {
     let v = &s.view;
-    // (Beside the side list the search is for that one.)
-    match (v.tab, v.page().filter(|_| !v.side)) {
+    match (v.tab, v.page()) {
         (Tab::Playlist, _) => {
             let name = s.shown_playlist().map_or("", |p| p.name.as_str());
             format!("{} {name}", tr("Search in", "搜索"))
         }
-        (Tab::Albums | Tab::Artists, Some(a)) => format!("{} {a}", tr("Search in", "搜索")),
+        (Tab::Albums | Tab::Artist, Some(a)) => format!("{} {a}", tr("Search in", "搜索")),
         (Tab::Albums, None) => tr("Search albums", "搜索专辑").into(),
-        (Tab::Artists, None) => tr("Search artists", "搜索歌手").into(),
+        (Tab::Artist, None) => String::new(),
         (Tab::Songs, _) => tr(
             "Search all songs by title, artist or album",
             "按歌名、歌手或专辑搜索全部歌曲",
@@ -783,23 +695,6 @@ fn search_placeholder(s: &Snap) -> String {
         (Tab::History, _) => tr("Search what you played", "搜索播放过的歌曲").into(),
     }
 }
-
-/// The window before the side list opened.
-struct BeforeSide {
-    /// Its size, and the one it got.
-    size: (f32, f32),
-    opened: (f32, f32),
-    /// Its corner in screen pixels, and where that went.
-    from: (i32, i32),
-    to: (i32, i32),
-}
-
-/// Width of the playlist (or album order) picker, and the left edge of the
-/// search box beside it.
-const PICKER_W: f32 = 118.0;
-const SEARCH_BY_PICKER: f32 = 131.0;
-/// Width of the arrow that shows and hides the side list.
-const SIDE_BTN_W: f32 = 16.0;
 
 impl MainWin {
     pub fn new(sh: Rc<Shared>) -> MainWin {
@@ -814,12 +709,7 @@ impl MainWin {
             w: metrics::MIN_W,
             h: metrics::DEFAULT_H,
             top: 0.0,
-            side_w: 0.0,
-            side_drag: None,
-            before_side: None,
-            least: (metrics::MIN_W, metrics::MIN_H),
             search_l: 131.0,
-            side_btn_w: 0.0,
             lline_key: None,
             bars: bars::Runner::default(),
         }
@@ -898,7 +788,7 @@ impl MainWin {
         ids.repeat = Some(ui.add(repeat));
         ids.lyrics_btn = Some(ui.add(lyrics));
 
-        let tabs = tab_items(&shown_tabs(false));
+        let tabs = tab_items();
         ids.tabs = Some(ui.add(Tabs::new(c(0.0, 194.0, 338.0, 24.0), tabs, 0)));
         let back = Button::new(c(8.0, 197.0, 0.0, 24.0), Some(Icon::Back), "");
         ids.back = Some(ui.add(back));
@@ -918,23 +808,10 @@ impl MainWin {
         let mut search = SearchBox::new(c(131.0, 221.0, 199.0, 22.0), "");
         search.clear_tip = tr("Clear", "清除").into();
         ids.search = Some(ui.add(search));
-        let mut sb = Button::new(c(8.0, 221.0, SIDE_BTN_W, 22.0), Some(Icon::SubMenu), "");
-        sb.icon_box = (5.0, 9.0);
-        sb.icon_advance = 5.0;
-        sb.pad = (4.0, 4.0);
-        ids.side_btn = Some(ui.add(sb));
 
         let mut list = List::new(self.sh.clone(), c(0.0, 246.0, 338.0, 368.0));
         list.scale = ui.scale();
         ids.list = Some(ui.add(list));
-        let mut side = List::new(self.sh.clone(), c(0.0, 218.0, 180.0, 396.0));
-        side.scale = ui.scale();
-        side.side = true;
-        ids.side = Some(ui.add(side));
-        ids.divider = Some(ui.add(Divider {
-            base: WidgetBase::new(Rect::new(0.0, 0.0, 0.0, 0.0)),
-            at: 0.0,
-        }));
         ids.lyrics = Some(ui.add(LyricsView::new(c(0.0, 224.0, 338.0, 390.0))));
 
         let mut of = Button::new(
@@ -980,109 +857,6 @@ impl MainWin {
         // Explorer drops play.
         ui.accept_files(true);
         self.built = true;
-    }
-
-    /// The side list was opened or folded away. It opens like a drawer: the
-    /// window gets wider by it, and narrower again, and the songs keep their
-    /// width.
-    fn side_switched(&mut self, ui: &mut Ui, on: bool) {
-        self.limit_size(ui, on);
-        if ui.is_minimized() {
-            return;
-        }
-        let (w, h) = ui.size();
-        let r = ui.window_rect();
-        if !on {
-            let before = self.before_side.take();
-            let same = |a: f32, b: f32| (a - b).abs() < 1.0;
-            let size = (
-                match &before {
-                    Some(b) if same(w, b.opened.0) => b.size.0,
-                    // (Resized since, or open since an earlier start.)
-                    _ => (w - metrics::side_width(w, self.side_chosen())).max(metrics::MIN_W),
-                },
-                match &before {
-                    Some(b) if same(h, b.opened.1) => b.size.1,
-                    _ => h,
-                },
-            );
-            let near = ui.to_px(8.0);
-            let to = match (before, ui.work_area()) {
-                // Where it was, if nobody has moved it.
-                (Some(b), _) if b.from != b.to && (r.left, r.top) == b.to => b.from,
-                // At the right edge of the screen it stays there.
-                (_, Some(wa)) if (r.right - wa.right).abs() <= near && r.left > wa.left => {
-                    (r.right - ui.to_px(size.0), r.top)
-                }
-                _ => (r.left, r.top),
-            };
-            if to != (r.left, r.top) {
-                ui.move_to(to.0, to.1);
-            }
-            ui.set_size(size.0, size.1);
-            return;
-        }
-        let mut opened = (w + metrics::side_added(w, self.side_chosen()), h);
-        if let Some(wa) = ui.work_area() {
-            // No room on the screen: it takes its width from the songs.
-            if ui.to_px(opened.0) > wa.right - wa.left {
-                opened.0 = w;
-            }
-        }
-        self.grow(ui, opened);
-    }
-
-    /// The width the side list is dragged to, or was.
-    fn side_chosen(&self) -> Option<f32> {
-        let saved = || self.snap.as_ref()?.settings.side_width;
-        self.side_drag.or_else(|| saved().map(|w| w as f32))
-    }
-
-    /// The window can be made no smaller than what the side list needs while
-    /// it is `on` (or than the screen, if that is smaller).
-    fn limit_size(&mut self, ui: &mut Ui, on: bool) {
-        let (mut w, mut h) = (metrics::MIN_W, metrics::MIN_H);
-        if on {
-            (w, h) = metrics::SIDE_MIN;
-            if let Some(wa) = ui.work_area() {
-                let s = ui.scale();
-                w = w.min((wa.right - wa.left) as f32 / s).max(metrics::MIN_W);
-                h = h.min((wa.bottom - wa.top) as f32 / s).max(metrics::MIN_H);
-            }
-        }
-        self.least = (w, h);
-        ui.set_min_size(w, h);
-    }
-
-    /// Gives the window this size, or the least it may have, and remembers
-    /// what it was.
-    fn grow(&mut self, ui: &mut Ui, (w, h): (f32, f32)) {
-        let (size, r, least) = (ui.size(), ui.window_rect(), self.least);
-        let opened = (w.max(least.0), h.max(least.1));
-        let from = (r.left, r.top);
-        let mut to = from;
-        // Not over the edge of the screen, if it was not there already.
-        if let Some(wa) = ui.work_area() {
-            if r.left >= wa.left {
-                to.0 = to.0.min(wa.right - ui.to_px(opened.0)).max(wa.left);
-            }
-            if r.top >= wa.top && opened.1 > size.1 {
-                to.1 = to.1.min(wa.bottom - ui.to_px(opened.1)).max(wa.top);
-            }
-        }
-        self.before_side = Some(BeforeSide {
-            size,
-            opened,
-            from,
-            to,
-        });
-        if opened == size {
-            return;
-        }
-        if to != from {
-            ui.move_to(to.0, to.1);
-        }
-        ui.set_size(opened.0, opened.1);
     }
 
     /// The strip's button that goes to the song playing now: left of the
@@ -1370,15 +1144,9 @@ impl MainWin {
         // Tabs / view bar.
         if let Some(id) = ids.tabs {
             ui.set_visible(id, !v.lyrics);
-            // (On an artist's page without an Artists tab none is selected.)
-            let tabs = shown_tabs(s.settings.artists_tab);
-            let at = tabs.iter().position(|&t| t == v.tab);
-            ui.update::<Tabs, _>(id, |t| {
-                if t.items.len() != tabs.len() {
-                    t.items = tab_items(&tabs);
-                }
-                t.selected = at.unwrap_or(tabs.len());
-            });
+            // (On an artist's page none is selected.)
+            let at = Tab::ALL.iter().position(|&t| t == v.tab);
+            ui.update::<Tabs, _>(id, |t| t.selected = at.unwrap_or(Tab::ALL.len()));
         }
         if let Some(id) = ids.back {
             ui.set_visible(id, v.lyrics);
@@ -1397,10 +1165,11 @@ impl MainWin {
 
         // Toolbar.
         let toolbar = !v.lyrics;
-        let album_page = toolbar && v.page().is_some() && !v.side;
+        // (An artist may be gone since.)
+        let album_page = toolbar && (v.page().is_some() || v.tab == Tab::Artist);
         // The playlist, or the order of the albums.
         let albums = v.tab == Tab::Albums && !album_page;
-        let picker = toolbar && ((v.tab == Tab::Playlist && !v.side) || albums);
+        let picker = toolbar && (v.tab == Tab::Playlist || albums);
         if let Some(id) = ids.picker {
             ui.set_visible(id, picker);
             ui.set_enabled(id, !v.empty_library);
@@ -1411,9 +1180,9 @@ impl MainWin {
                     .map_or((String::new(), false), |p| (p.name.clone(), p.playing))
             };
             ui.update::<Combo, _>(id, |cb| {
-                cb.icon = if albums { Icon::Albums } else { Icon::Playlist };
+                cb.icon = if albums { Icon::Sort } else { Icon::Playlist };
                 cb.base.tooltip = if albums {
-                    tr("The order of the albums", "专辑的排列顺序")
+                    tr("Sort the albums by…", "专辑排序方式…")
                 } else {
                     tr(
                         "Playlists (right-click: rename, sort, export…)",
@@ -1427,16 +1196,13 @@ impl MainWin {
         }
         if let Some(id) = ids.album_back {
             ui.set_visible(id, album_page);
-            let (label, tip) = match (v.artist.is_some(), s.settings.artists_tab) {
-                (false, _) => (
+            let (label, tip) = if v.tab == Tab::Artist {
+                (tr("Back", "返回"), tr("Back", "返回"))
+            } else {
+                (
                     tr("Albums", "专辑"),
                     tr("Back to all albums", "返回全部专辑"),
-                ),
-                (true, true) => (
-                    tr("Artists", "歌手"),
-                    tr("Back to all artists", "返回全部歌手"),
-                ),
-                (true, false) => (tr("Back", "返回"), tr("Back", "返回")),
+                )
             };
             ui.update::<Button, _>(id, |b| {
                 b.label = label.into();
@@ -1444,28 +1210,11 @@ impl MainWin {
                 b.base.rect.r = b.base.rect.l + b.preferred_width();
             });
         }
-        // The side list's arrow, on the tabs that can have one.
-        let side_btn = toolbar && matches!(v.tab, Tab::Playlist | Tab::Albums | Tab::Artists);
-        if let Some(id) = ids.side_btn {
-            ui.set_visible(id, side_btn);
-            ui.set_enabled(id, !v.empty_library);
-            let on = s.settings.side_list;
-            ui.update::<Button, _>(id, |b| {
-                b.icon = Some(if on { Icon::SubMenu } else { Icon::FoldAway });
-                b.base.tooltip = if on {
-                    tr("Hide the side list", "隐藏侧边列表")
-                } else {
-                    tr("Show the side list", "显示侧边列表")
-                }
-                .into();
-            });
-        }
-        self.side_btn_w = if side_btn { SIDE_BTN_W + 5.0 } else { 0.0 };
         if let Some(id) = ids.search {
             ui.set_visible(id, toolbar);
             ui.set_enabled(id, !v.empty_library);
             let l = if picker {
-                SEARCH_BY_PICKER
+                131.0
             } else if album_page {
                 let w = ui
                     .get::<Button>(ids.album_back.unwrap_or(id))
@@ -1491,32 +1240,6 @@ impl MainWin {
                 if ed.text(ui) != v.search && !ed.has_focus(ui) {
                     ed.set_text(ui, &v.search);
                 }
-            }
-        }
-
-        // Side list.
-        if let Some(id) = ids.side {
-            ui.set_visible(id, v.side && toolbar && !empty);
-            let scale = ui.scale();
-            ui.update::<List, _>(id, |l| {
-                l.scale = scale;
-                l.empty_text = tr("No matches", "没有匹配的结果").into();
-                l.set_data(s.side.clone());
-            });
-        }
-
-        if let Some(old) = &old {
-            let on = s.settings.side_list;
-            if old.settings.side_list != on {
-                self.side_switched(ui, on);
-            }
-        } else if s.settings.side_list {
-            // (Left open, maybe by a version without this limit.)
-            self.limit_size(ui, true);
-            let (size, least) = (ui.size(), self.least);
-            if size.0 < least.0 || size.1 < least.1 {
-                self.grow(ui, size);
-                self.before_side = None;
             }
         }
 
@@ -1644,48 +1367,6 @@ impl MainWin {
         let x = metrics::stretch(w);
         let gutter = 330.0 + x;
 
-        // The side list, under the tabs; the toolbar and the list beside it.
-        let there = self.snap.as_ref().is_some_and(|s| {
-            let v = &s.view;
-            v.side && !v.lyrics && !v.empty_library
-        });
-        let side = if there {
-            metrics::side_width(w, self.side_chosen())
-        } else {
-            0.0
-        };
-        if side != self.side_w {
-            self.side_w = side;
-            ui.invalidate();
-        }
-        if let Some(id) = ids.side {
-            ui.set_rect(id, Rect::new(1.0, bands.toolbar, side, bands.strip));
-            ui.update::<List, _>(id, |l| l.update_sb());
-        }
-        if let Some(id) = ids.divider {
-            ui.set_visible(id, side > 0.0);
-            let l = side - DIVIDER_LINE;
-            let r = Rect::new(l, bands.toolbar, l + DIVIDER_W, bands.strip);
-            ui.set_rect(id, r);
-        }
-        // What the toolbar has before its other parts.
-        let lead = side + self.side_btn_w;
-        // With little room beside it, the picker is its icon and arrow.
-        let picker = if side > 0.0 && w - side < 300.0 {
-            46.0
-        } else {
-            PICKER_W
-        };
-        if let Some(id) = ids.picker {
-            ui.set_rect(id, c(8.0 + lead, 221.0, picker, 22.0));
-        }
-        if let Some(id) = ids.tabs {
-            // (Five of them can use more than the design's width.)
-            let five = ui.get::<Tabs>(id).is_some_and(|t| t.items.len() > 4);
-            let tabs = if five { (w - 2.0).min(430.0) } else { 338.0 };
-            ui.set_rect(id, c(0.0, 194.0, tabs, 24.0));
-        }
-
         // Right-anchored: caption group, volume group, Lyrics toggle.
         if let Some(id) = ids.caption {
             let r = ui.get::<CaptionBar>(id).map(|b| b.base.rect);
@@ -1718,18 +1399,8 @@ impl MainWin {
         if let Some(id) = ids.seek {
             ui.set_rect(id, c(8.0, 137.0, 228.0 + x, 20.0));
         }
-        if let Some(id) = ids.side_btn {
-            ui.set_rect(id, c(8.0 + side, 221.0, SIDE_BTN_W, 22.0));
-        }
-        if let Some(id) = ids.album_back {
-            let w = ui.get::<Button>(id).map_or(0.0, |b| b.base.rect.w());
-            ui.set_rect(id, c(8.0 + lead, 221.0, w, 22.0));
-        }
         if let Some(id) = ids.search {
-            let mut l = self.search_l + lead;
-            if self.search_l == SEARCH_BY_PICKER {
-                l -= PICKER_W - picker;
-            }
+            let l = self.search_l;
             ui.set_rect(id, c(l, 221.0, gutter - l, 22.0));
             if let Some(ed) = &mut self.edit {
                 let r = ui.get::<SearchBox>(id).map(|s| s.edit_rect());
@@ -1742,7 +1413,7 @@ impl MainWin {
 
         let (list_top, lyrics_top) = (bands.list, bands.lyrics);
         if let Some(id) = ids.list {
-            ui.set_rect(id, Rect::new(1.0 + side, list_top, w - 1.0, bands.strip));
+            ui.set_rect(id, Rect::new(1.0, list_top, w - 1.0, bands.strip));
             ui.update::<List, _>(id, |l| l.update_sb());
         }
         if let Some(id) = ids.lyrics {
@@ -2054,60 +1725,9 @@ impl MainWin {
                 }
                 ListOut::Play(r) => self.sh.cmd(Command::Play(r)),
                 ListOut::OpenAlbum(r) => self.sh.cmd(Command::OpenAlbum(r)),
-                ListOut::Playlist(_) => {}
                 ListOut::Move(r, to) => self.sh.cmd(Command::Move(r, to)),
                 ListOut::Delete(r) => self.delete_rows(r),
             }
-        }
-    }
-
-    /// The search is for the side list, not for the songs beside it.
-    fn searches_side(&self) -> bool {
-        let s = self.snap();
-        s.view.side && s.view.tab != Tab::Playlist
-    }
-
-    fn side_out(&mut self, ui: &mut Ui) {
-        let Some(id) = self.ids.side else { return };
-        let outs = ui.update::<List, _>(id, |l| std::mem::take(&mut l.out));
-        for o in outs.unwrap_or_default() {
-            match o {
-                ListOut::Clicked => ui.set_focus(Some(id)),
-                ListOut::Play(r) => self.sh.cmd(Command::Play(r)),
-                ListOut::OpenAlbum(r) => self.sh.cmd(Command::OpenAlbum(r)),
-                ListOut::Playlist(0) => {
-                    let ask = PopupReq::Prompt(PromptFor::NewPlaylist);
-                    let anchor = Anchor::at(Owner::Main, 45.0, 60.0);
-                    self.sh.send(Do::Open(ask, anchor, 0));
-                }
-                ListOut::Playlist(id) => {
-                    self.drop_edit(ui);
-                    self.sh.cmd(Command::ShowPlaylist(id));
-                }
-                ListOut::Move(..) | ListOut::Delete(_) => {}
-            }
-        }
-    }
-
-    /// The menu of a row of the side list.
-    fn side_menu_at(&mut self, ui: &mut Ui, x: f32, y: f32) {
-        let Some(id) = self.ids.side else { return };
-        let data = self.snap().side.clone();
-        let row = ui.get::<List>(id).and_then(|l| l.row_at(y));
-        match row.and_then(|i| Some((i, data.rows.get(i)?))) {
-            Some((_, Row::Playlist(e))) if e.id != 0 => {
-                let anchor = Anchor::at(Owner::Main, x, y);
-                self.sh
-                    .send(Do::Open(PopupReq::PlaylistMenu(e.id), anchor, 0));
-            }
-            Some((i, Row::Album { .. })) => {
-                let rows = Rows {
-                    list: data.id,
-                    rows: vec![i],
-                };
-                self.open_context(rows, data.kind, x, y, y);
-            }
-            _ => {}
         }
     }
 
@@ -2130,12 +1750,13 @@ impl MainWin {
         let Some(rows) = self.list_mut(ui, |l| l.context_at(y)).flatten() else {
             return;
         };
-        self.open_context(rows, self.snap().list.kind, x, y, y);
+        self.open_context(rows, x, y, y);
     }
 
     /// Opens the row menu at the pointer (`x`, `y`): below it, or above
     /// with its bottom at `y_above` when it would cross the status strip.
-    fn open_context(&self, rows: Rows, kind: ListKind, x: f32, y: f32, y_above: f32) {
+    fn open_context(&self, rows: Rows, x: f32, y: f32, y_above: f32) {
+        let kind = self.snap().list.kind;
         let items = super::popup::context_len(kind);
         let h = super::popup::menu_height(&items);
         let below = y + 15.0 + h <= self.h - 25.0;
@@ -2166,7 +1787,7 @@ impl MainWin {
         ui.set_focus(Some(id));
         // The mockup's pointer is in the row; opening upward, the menu
         // ends just above the row.
-        self.open_context(rows, self.snap().list.kind, 132.0, y + 13.0, y - 1.0);
+        self.open_context(rows, 132.0, y + 13.0, y - 1.0);
     }
 
     /// Demo states without a pointer.
@@ -2333,24 +1954,15 @@ impl InputOwner for MainWin {
                     self.drop_edit(ui);
                     self.focus_list(ui);
                 } else if vk == VK_RETURN {
-                    // Play the first song (album) found.
-                    let s = self.snap();
-                    let found = if self.searches_side() {
-                        &s.side
-                    } else {
-                        &s.list
-                    };
-                    let first = found.rows.iter().position(|r| !r.is_header());
-                    let id = found.id;
+                    // Play the first song shown.
+                    let first = self.snap().list.rows.iter().position(|r| !r.is_header());
+                    let id = self.snap().list.id;
                     if let Some(i) = first {
                         self.sh.cmd(Command::Play(Rows {
                             list: id,
                             rows: vec![i],
                         }));
                     }
-                } else if self.searches_side() {
-                    ui.focus_window();
-                    ui.set_focus(self.ids.side);
                 } else {
                     self.focus_list(ui);
                 }
@@ -2423,12 +2035,7 @@ impl Handler for MainWin {
             if bw > 338.0 {
                 skin::tab_strip(p, c(338.0, 194.0 + top, bw - 338.0, 24.0));
             }
-            let side = self.side_w;
-            skin::toolbar(p, c(side, 218.0 + top, bw - side, 28.0));
-            if side > 0.0 {
-                let line = Rect::new(side, 219.0 + top, side + 1.0, h - 25.0);
-                p.fill_rect(line, t.c(C::ToolbarBottom));
-            }
+            skin::toolbar(p, c(0.0, 218.0 + top, bw, 28.0));
             if v.empty_library {
                 self.paint_empty(p);
             }
@@ -2521,7 +2128,6 @@ impl Handler for MainWin {
                 _ => self.sh.send(Do::CloseButton),
             },
             EventKind::Custom(_) if is(ids.list) => self.list_out(ui),
-            EventKind::Custom(_) if is(ids.side) => self.side_out(ui),
             EventKind::Custom(1) if is(ids.lyrics) => {
                 let t = ui.get::<LyricsView>(e.id).and_then(|l| l.seek_to);
                 if let Some(t) = t {
@@ -2576,24 +2182,6 @@ impl Handler for MainWin {
             EventKind::Clicked if is(ids.play) => self.sh.cmd(Command::PlayPause),
             EventKind::Clicked if is(ids.next) => self.sh.cmd(Command::Next),
             EventKind::Toggled(on) if is(ids.shuffle) => self.sh.cmd(Command::SetShuffle(on)),
-            EventKind::Scrolled(x) if is(ids.divider) => {
-                let w = metrics::side_width(ui.size().0, Some(x as f32));
-                if self.side_drag.replace(w) != Some(w) {
-                    self.place(ui);
-                }
-            }
-            EventKind::Custom(DIVIDER_RESET) if is(ids.divider) => {
-                self.side_drag = None;
-                self.sh.cmd(Command::SetSideWidth(None));
-            }
-            EventKind::Custom(_) if is(ids.divider) => {
-                if let Some(w) = self.side_drag.take() {
-                    self.sh.cmd(Command::SetSideWidth(Some(w as u32)));
-                }
-            }
-            EventKind::Clicked if is(ids.side_btn) => {
-                self.sh.cmd(Command::SetSideList(!s.settings.side_list));
-            }
             EventKind::Clicked if is(ids.repeat) => {
                 self.sh.cmd(Command::SetRepeat(s.player.repeat.next()));
             }
@@ -2601,8 +2189,7 @@ impl Handler for MainWin {
             EventKind::Clicked if is(ids.back) => self.sh.cmd(Command::SetLyrics(false)),
             EventKind::Selected(i) if is(ids.tabs) => {
                 self.drop_edit(ui);
-                let tabs = shown_tabs(s.settings.artists_tab);
-                if let Some(&t) = tabs.get(i) {
+                if let Some(&t) = Tab::ALL.get(i) {
                     self.sh.cmd(Command::SetTab(t));
                 }
             }
@@ -2611,11 +2198,7 @@ impl Handler for MainWin {
                     Tab::Albums => PopupReq::AlbumSort,
                     _ => PopupReq::Picker,
                 };
-                self.toggle_popup(
-                    Kind::Picker,
-                    req,
-                    Anchor::picker(self.top, self.side_w + self.side_btn_w),
-                );
+                self.toggle_popup(Kind::Picker, req, Anchor::picker(self.top));
             }
             EventKind::Clicked if is(ids.album_back) => self.sh.cmd(Command::CloseAlbum),
             EventKind::Clicked if is(ids.search) => self.focus_search(ui),
@@ -2654,8 +2237,6 @@ impl Handler for MainWin {
         let (x, y) = at.unwrap_or((40.0, 60.0));
         if widget.is_some() && widget == self.ids.list {
             self.context_menu_at(ui, x, y);
-        } else if widget.is_some() && widget == self.ids.side {
-            self.side_menu_at(ui, x, y);
         } else if widget.is_some() && widget == self.ids.picker {
             let v = &self.snap().view;
             let req = match v.tab {
@@ -2808,10 +2389,10 @@ impl Handler for MainWin {
                 if let Some(ed) = &self.edit {
                     ed.set_text(ui, "");
                 }
-            } else if v.page().is_some() && !v.side {
+            } else if v.page().is_some() {
                 self.sh.cmd(Command::CloseAlbum);
             }
-        } else if k.vk == VK_BACK && v.page().is_some() && !v.lyrics && !v.side {
+        } else if k.vk == VK_BACK && v.page().is_some() && !v.lyrics {
             self.sh.cmd(Command::CloseAlbum);
         } else {
             return false;

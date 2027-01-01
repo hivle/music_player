@@ -77,9 +77,6 @@ mod demo {
         fn list(&self) -> Rc<ListData> {
             self.fake.list()
         }
-        fn side(&self) -> Rc<ListData> {
-            self.fake.side()
-        }
         fn up_next(&self) -> UpNext {
             self.fake.up_next()
         }
@@ -288,16 +285,9 @@ mod demo {
         if args.iter().any(|a| a == "--paused") {
             fake.apply(Command::PlayPause);
         }
-        if args.iter().any(|a| a == "--side") {
-            fake.apply(Command::SetSideList(true));
-        }
         match screen.as_str() {
             "albums" => fake.apply(Command::SetTab(Tab::Albums)),
             "songs" => fake.apply(Command::SetTab(Tab::Songs)),
-            "artists" => {
-                fake.apply(Command::SetArtistsTab(true));
-                fake.apply(Command::SetTab(Tab::Artists));
-            }
             "artist" => fake.apply(Command::OpenArtist("林晓雨".into())),
             "history" => fake.apply(Command::SetTab(Tab::History)),
             "lyrics" => fake.apply(Command::SetLyrics(true)),

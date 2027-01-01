@@ -36,9 +36,9 @@ use crate::covers::Cover;
 use crate::shell;
 use crate::ui::model::{
     Command, CoverId, CoverImage, Language, ListData, ListKind, Lyrics, NowPlaying, PlayState,
-    Player, PlaylistEntry, PlaylistSort, PlaylistView, Repeat, Row, Rows, SettingsState, SideEntry,
-    SongKey, SongRow, SongSource, Songs, Summary, Tab, Target, UpNext, UpNextRow, UpdateInfo,
-    ViewModel, ViewState,
+    Player, PlaylistEntry, PlaylistSort, PlaylistView, Repeat, Row, Rows, SettingsState, SongKey,
+    SongRow, SongSource, Songs, Summary, Tab, Target, UpNext, UpNextRow, UpdateInfo, ViewModel,
+    ViewState,
 };
 use crate::ui::text::{title_starts, tr};
 use crate::uninstall::{self, Places};
@@ -89,8 +89,6 @@ enum RowRef {
     Lib(usize),
     /// A library album ([`Library::albums`] index).
     Album(usize),
-    /// A library artist ([`Artists::all`](wp_core::artists::Artists::all) index).
-    Artist(usize),
 }
 
 /// Which list is on screen.
@@ -101,22 +99,15 @@ enum Ctx {
     None,
     /// A user playlist or the history.
     List(ListRef),
-    /// The playlists (side list).
-    Playlists,
     /// The album list.
     Albums,
     /// An album page ([`wp_core::library::Album::key`]).
     Album(String),
-    /// The artist list.
-    Artists,
     /// An artist's page ([`wp_core::artists::Artist::key`]).
     Artist(String),
     /// Every song.
     Songs,
 }
-
-/// The ids of side lists are above this, those of the others below.
-const SIDE_IDS: u64 = 1 << 63;
 
 #[derive(Default)]
 struct ListCache {
@@ -179,10 +170,6 @@ pub struct Bridge {
     shell: Box<dyn Shell>,
     gen: Rc<Cell<u64>>,
     cache: RefCell<ListCache>,
-    /// The side list.
-    side: RefCell<ListCache>,
-    /// The album and the artist last shown beside it.
-    side_page: RefCell<[Option<String>; 2]>,
     /// See [`Bridge::sorted`].
     sorted: RefCell<SortCache>,
     /// How often [`Command::Locate`] was carried out.
@@ -206,7 +193,7 @@ fn ui_tab(t: app::Tab) -> Tab {
     match t {
         app::Tab::Playlist => Tab::Playlist,
         app::Tab::Albums => Tab::Albums,
-        app::Tab::Artists => Tab::Artists,
+        app::Tab::Artist => Tab::Artist,
         app::Tab::Songs => Tab::Songs,
         app::Tab::History => Tab::History,
     }
@@ -216,7 +203,7 @@ fn app_tab(t: Tab) -> app::Tab {
     match t {
         Tab::Playlist => app::Tab::Playlist,
         Tab::Albums => app::Tab::Albums,
-        Tab::Artists => app::Tab::Artists,
+        Tab::Artist => app::Tab::Artist,
         Tab::Songs => app::Tab::Songs,
         Tab::History => app::Tab::History,
     }
@@ -415,12 +402,6 @@ impl Bridge {
                 gen: u64::MAX,
                 ..ListCache::default()
             }),
-            side: RefCell::new(ListCache {
-                gen: u64::MAX,
-                next_id: SIDE_IDS,
-                ..ListCache::default()
-            }),
-            side_page: RefCell::default(),
             sorted: RefCell::default(),
             located: Cell::new(0),
             covers: RefCell::new(CoverIds::default()),
@@ -557,110 +538,29 @@ impl Bridge {
             .or_else(|| a.playlists().first().map(|l| l.id))
     }
 
-    /// The side list is there.
-    fn has_side(&self, a: &App) -> bool {
-        a.side_list() && {
-            matches!(
-                a.nav().tab,
-                app::Tab::Playlist | app::Tab::Albums | app::Tab::Artists
-            )
-        }
-    }
-
-    /// The album on the Albums tab, the artist on the Artists tab. Beside
-    /// the side list there is always one: the last, else that of the song
-    /// playing, else the first.
-    fn page_of(&self, a: &App) -> Option<String> {
-        let (n, lib) = (a.nav(), a.library());
-        let albums = match n.tab {
-            app::Tab::Albums => true,
-            app::Tab::Artists => false,
-            _ => return None,
-        };
-        let there = |k: &String| match albums {
-            true => lib.find_album(k).is_some(),
-            false => a.artists().find(k).is_some(),
-        };
-        let open = if albums { &n.album } else { &n.artist };
-        let open = open.clone().filter(there);
-        if !self.has_side(a) {
-            return open;
-        }
-        let mut last = self.side_page.borrow_mut();
-        let last = &mut last[usize::from(!albums)];
-        let page = open.or_else(|| last.clone().filter(there)).or_else(|| {
-            let now = a.now_playing();
-            if albums {
-                let playing = now.and_then(|t| album_of(lib, t));
-                let i = playing.or_else(|| a.album_rows().first().copied())?;
-                return Some(lib.albums().get(i)?.key.clone());
-            }
-            let all = a.artists();
-            let playing = now.and_then(|t| {
-                let r = all.credits(&t.artist).into_iter().next()?;
-                Some(all.find(&t.artist[r])?.key.clone())
-            });
-            let first = || Some(all.all().get(*a.artist_rows().first()?)?.key.clone());
-            playing.or_else(first)
-        });
-        last.clone_from(&page);
-        page
-    }
-
-    fn side_ctx(&self, a: &App) -> Ctx {
-        match a.nav().tab {
-            _ if !self.has_side(a) => Ctx::None,
-            app::Tab::Playlist => Ctx::Playlists,
-            app::Tab::Albums => Ctx::Albums,
-            app::Tab::Artists => Ctx::Artists,
-            _ => Ctx::None,
-        }
-    }
-
-    fn ctx_of(&self, a: &App) -> Ctx {
+    fn ctx_of(a: &App) -> Ctx {
         let n = a.nav();
         match n.tab {
             app::Tab::Playlist => {
                 Self::shown_playlist(a).map_or(Ctx::None, |id| Ctx::List(ListRef::User(id)))
             }
-            app::Tab::Albums => self.page_of(a).map_or(Ctx::Albums, Ctx::Album),
-            app::Tab::Artists => self.page_of(a).map_or(Ctx::Artists, Ctx::Artist),
+            app::Tab::Albums => match &n.album {
+                Some(k) if a.library().find_album(k).is_some() => Ctx::Album(k.clone()),
+                _ => Ctx::Albums,
+            },
+            app::Tab::Artist => n.artist.clone().map_or(Ctx::None, Ctx::Artist),
             app::Tab::Songs => Ctx::Songs,
             app::Tab::History => Ctx::List(ListRef::History),
         }
     }
 
-    fn build(&self, a: &App, ctx: Ctx) -> (ListData, Ctx, Vec<RowRef>) {
-        // (Beside the side list the search is for that one.)
-        let side = self.has_side(a);
+    fn build(&self, a: &App) -> (ListData, Ctx, Vec<RowRef>) {
+        let ctx = Self::ctx_of(a);
         let mut d = ListData::default();
         let mut map = Vec::new();
         let lib = a.library();
         match &ctx {
             Ctx::None => d.kind = ListKind::Playlist,
-            Ctx::Playlists => {
-                d.kind = ListKind::Playlists;
-                let shown = Self::shown_playlist(a);
-                for l in a.playlists() {
-                    if shown == Some(l.id) {
-                        d.shown = Some(d.rows.len());
-                    }
-                    d.rows.push(Row::Playlist(SideEntry {
-                        id: ui_pid(l.id),
-                        name: l.list.name.clone(),
-                        songs: l.list.len(),
-                        playing: *a.queue_source() == QueueSource::List(ListRef::User(l.id)),
-                    }));
-                    map.push(RowRef::Header);
-                }
-                d.rows.push(Row::Playlist(SideEntry {
-                    id: 0,
-                    name: tr("New playlist…", "新建歌单…").into(),
-                    songs: 0,
-                    playing: false,
-                }));
-                map.push(RowRef::Header);
-            }
             Ctx::List(ListRef::User(id)) => {
                 d.kind = ListKind::Playlist;
                 let r = ListRef::User(*id);
@@ -694,8 +594,6 @@ impl Bridge {
             }
             Ctx::Albums => {
                 d.kind = ListKind::Albums;
-                let page = self.page_of(a).filter(|_| side);
-                let shown = page.and_then(|k| lib.find_album(&k));
                 let playing = a
                     .now_playing()
                     .and_then(|t| lib.find_track(&t.path, if t.cue { t.start } else { 0.0 }))
@@ -704,9 +602,6 @@ impl Bridge {
                     let al = &lib.albums()[ai];
                     if playing == Some(ai) {
                         d.playing = Some(d.rows.len());
-                    }
-                    if shown == Some(ai) {
-                        d.shown = Some(d.rows.len());
                     }
                     d.rows.push(Row::Album {
                         title: al.title.clone(),
@@ -727,8 +622,8 @@ impl Bridge {
                 if let Some(ai) = lib.find_album(key) {
                     let al = &lib.albums()[ai];
                     let q = a.search(app::Tab::Albums);
-                    let hits: Option<HashSet<usize>> = (!side && !q.trim().is_empty())
-                        .then(|| lib.search_tracks(q).into_iter().collect());
+                    let hits: Option<HashSet<usize>> =
+                        (!q.trim().is_empty()).then(|| lib.search_tracks(q).into_iter().collect());
                     let shown: Vec<usize> = al
                         .tracks
                         .iter()
@@ -758,32 +653,9 @@ impl Bridge {
                     };
                 }
             }
-            Ctx::Artists => {
-                d.kind = ListKind::Artists;
-                let all = a.artists();
-                let page = self.page_of(a).filter(|_| side);
-                for i in a.artist_rows() {
-                    let x = &all.all()[i];
-                    if page.as_ref() == Some(&x.key) {
-                        d.shown = Some(d.rows.len());
-                    }
-                    d.rows.push(Row::Album {
-                        title: x.name.clone(),
-                        artist: String::new(),
-                        year: 0,
-                        songs: x.tracks.len(),
-                        cover: CoverId::NONE,
-                    });
-                    map.push(RowRef::Artist(i));
-                }
-                d.summary = Summary::Artists {
-                    artists: all.all().len(),
-                    songs: lib.tracks().len(),
-                };
-            }
             Ctx::Artist(key) => {
                 d.kind = ListKind::Songs;
-                let rows = self.artist_songs(a, key);
+                let rows = a.artist_songs(key);
                 let playing = a.now_playing().and_then(|t| lib_index(lib, t));
                 let mut seconds = 0u64;
                 for &ti in &rows {
@@ -834,15 +706,6 @@ impl Bridge {
             }
         }
         (d, ctx, map)
-    }
-
-    /// The songs on an artist's page.
-    fn artist_songs(&self, a: &App, key: &str) -> Vec<usize> {
-        if self.has_side(a) {
-            let all = a.artists();
-            return all.find(key).map_or_else(Vec::new, |x| x.tracks.clone());
-        }
-        a.artist_songs(key)
     }
 
     /// The rows of a playlist in the order it is shown in (sorted again only
@@ -1002,22 +865,14 @@ impl Bridge {
 
     /// Brings the cached list up to date.
     fn refresh_list(&self) {
-        self.refresh(&self.cache, |a| self.ctx_of(a));
-    }
-
-    fn refresh_side(&self) {
-        self.refresh(&self.side, |a| self.side_ctx(a));
-    }
-
-    fn refresh(&self, cache: &RefCell<ListCache>, ctx: impl Fn(&App) -> Ctx) {
         let gen = self.gen.get();
-        if cache.borrow().gen == gen {
+        if self.cache.borrow().gen == gen {
             return;
         }
-        let Some((mut data, ctx, map)) = self.read_opt(|a| self.build(a, ctx(a))) else {
+        let Some((mut data, ctx, map)) = self.read_opt(|a| self.build(a)) else {
             return;
         };
-        let mut c = cache.borrow_mut();
+        let mut c = self.cache.borrow_mut();
         c.gen = gen;
         let same_rows = c.ctx == ctx
             && (c.data.kind, c.data.plain, c.data.sorted) == (data.kind, data.plain, data.sorted)
@@ -1025,9 +880,7 @@ impl Bridge {
         if same_rows {
             data.id = c.data.id;
             c.map = map;
-            if (c.data.playing, c.data.shown, c.data.summary)
-                == (data.playing, data.shown, data.summary)
-            {
+            if c.data.playing == data.playing && c.data.summary == data.summary {
                 return;
             }
         } else {
@@ -1083,40 +936,24 @@ impl Bridge {
         }
     }
 
-    /// (`keep`: chosen in the side list, the search is for that.)
-    fn open_album(&self, key: &str, keep: bool) {
+    fn open_album(&self, key: &str) {
         self.call(|a| {
-            if !keep {
-                a.set_search(app::Tab::Albums, "");
-            }
+            a.set_search(app::Tab::Albums, "");
             a.open_album(key);
         });
     }
 
-    fn open_artist(&self, key: &str, keep: bool) {
+    fn open_artist(&self, key: &str) {
         self.call(|a| {
-            if !keep {
-                a.set_search(app::Tab::Artists, "");
-            }
+            a.set_search(app::Tab::Artist, "");
             a.open_artist(key);
         });
     }
 
-    /// The list or the side list, whichever `r` is of.
-    fn cache_of(&self, r: &Rows) -> &RefCell<ListCache> {
-        if r.list > SIDE_IDS {
-            &self.side
-        } else {
-            &self.cache
-        }
-    }
-
-    /// The rows of a list on screen (`r.list` must be the current list or
-    /// side list).
+    /// The rows of the list on screen (`r.list` must be the current list).
     fn rows_of(&self, r: &Rows) -> Option<(Ctx, Vec<RowRef>)> {
         self.refresh_list();
-        self.refresh_side();
-        let c = self.cache_of(r).borrow();
+        let c = self.cache.borrow();
         if r.list != c.data.id {
             return None;
         }
@@ -1173,11 +1010,6 @@ impl Bridge {
                             out.extend(al.tracks.iter().map(|&i| lib.tracks()[i].clone()));
                         }
                     }
-                    RowRef::Artist(i) => {
-                        if let Some(x) = a.artists().all().get(*i) {
-                            out.extend(x.tracks.iter().map(|&i| lib.tracks()[i].clone()));
-                        }
-                    }
                     RowRef::Header => {}
                 }
             }
@@ -1226,13 +1058,13 @@ impl Bridge {
         let single = r.rows.len() == 1;
         let header = single
             && self
-                .cache_of(r)
+                .cache
                 .borrow()
                 .map
                 .get(r.rows[0])
                 .is_some_and(|x| *x == RowRef::Header);
         match ctx {
-            Ctx::None | Ctx::Playlists => {}
+            Ctx::None => {}
             Ctx::List(l) => {
                 let rows = Self::list_rows_of(&refs);
                 if single && !header {
@@ -1300,21 +1132,6 @@ impl Bridge {
                     self.call(|a| a.play_library_tracks(&idx, 0));
                 }
             }
-            Ctx::Artists => {
-                let songs: Vec<usize> = self.read(|a| {
-                    let all = a.artists();
-                    let mut seen = HashSet::new();
-                    refs.iter()
-                        .filter_map(|r| match r {
-                            RowRef::Artist(i) => all.all().get(*i),
-                            _ => None,
-                        })
-                        .flat_map(|x| x.tracks.iter().copied())
-                        .filter(|&t| seen.insert(t))
-                        .collect()
-                });
-                self.call(|a| a.play_library_tracks(&songs, 0));
-            }
             Ctx::Songs | Ctx::Artist(_) => {
                 let lib_rows: Vec<usize> = refs
                     .iter()
@@ -1325,7 +1142,7 @@ impl Bridge {
                     .collect();
                 if single {
                     let all = self.read(|a| match &ctx {
-                        Ctx::Artist(key) => self.artist_songs(a, key),
+                        Ctx::Artist(key) => a.artist_songs(key),
                         _ => a.song_rows().to_vec(),
                     });
                     let start = all.iter().position(|&x| x == lib_rows[0]).unwrap_or(0);
@@ -1429,19 +1246,16 @@ impl ViewModel for Bridge {
     fn view(&self) -> ViewState {
         self.read(|a| {
             let n = a.nav();
-            let page = self.page_of(a);
-            let album = page.as_ref().filter(|_| n.tab == app::Tab::Albums);
-            let album = album.and_then(|k| {
+            let album = n.album.as_ref().and_then(|k| {
                 a.library()
                     .find_album(k)
                     .map(|i| a.library().albums()[i].title.clone())
             });
-            let artist = (page.as_ref().filter(|_| n.tab == app::Tab::Artists))
-                .and_then(|k| a.artists().find(k).map(|x| x.name.clone()));
+            let artist =
+                (n.artist.as_ref()).and_then(|k| a.artists().find(k).map(|x| x.name.clone()));
             let scanning = a.scan_status().scanning;
             ViewState {
                 artist,
-                side: self.has_side(a),
                 tab: ui_tab(n.tab),
                 lyrics: n.lyrics,
                 album,
@@ -1506,11 +1320,6 @@ impl ViewModel for Bridge {
         self.cache.borrow().data.clone()
     }
 
-    fn side(&self) -> Rc<ListData> {
-        self.refresh_side();
-        self.side.borrow().data.clone()
-    }
-
     fn up_next(&self) -> UpNext {
         self.read(|a| {
             if a.now_playing().is_none() {
@@ -1568,9 +1377,6 @@ impl ViewModel for Bridge {
             tray_icon: a.has_tray_icon(),
             less_motion: a.less_motion(),
             bars: a.bars(),
-            artists_tab: a.artists_tab(),
-            side_list: a.side_list(),
-            side_width: a.side_width(),
             global_keys: a.global_keys(),
             same_loudness: a.same_loudness(),
             sleep: a.sleep(),
@@ -1667,26 +1473,16 @@ impl ViewModel for Bridge {
                     Some(lib.albums().get(i)?.key.clone())
                 });
                 if let Some(k) = key.flatten() {
-                    self.open_album(&k, false);
+                    self.open_album(&k);
                 }
             }
             Command::OpenArtist(name) => {
                 let key = self.read_opt(|a| a.artists().find(&name).map(|x| x.key.clone()));
                 if let Some(k) = key.flatten() {
-                    self.open_artist(&k, false);
+                    self.open_artist(&k);
                 }
             }
             Command::OpenAlbum(r) => {
-                let keep = r.list > SIDE_IDS;
-                let artist = self.rows_of(&r).and_then(|(_, refs)| match refs.first() {
-                    Some(RowRef::Artist(i)) => {
-                        self.read(|a| a.artists().all().get(*i).map(|x| x.key.clone()))
-                    }
-                    _ => None,
-                });
-                if let Some(k) = artist {
-                    return self.open_artist(&k, keep);
-                }
                 let key = self.rows_of(&r).and_then(|(_, refs)| {
                     self.read_opt(|a| {
                         let lib = a.library();
@@ -1702,7 +1498,7 @@ impl ViewModel for Bridge {
                     .flatten()
                 });
                 if let Some(k) = key {
-                    self.open_album(&k, keep);
+                    self.open_album(&k);
                 }
             }
             Command::CloseAlbum => self.call(App::close_page),
@@ -1713,13 +1509,7 @@ impl ViewModel for Bridge {
             Command::SetMini(on) => self.call(|a| a.set_mini(on)),
 
             // ---- list rows ----
-            Command::Play(r) => {
-                self.play(&r);
-                if r.list > SIDE_IDS {
-                    // Beside the side list is what plays.
-                    self.command(Command::OpenAlbum(r));
-                }
-            }
+            Command::Play(r) => self.play(&r),
             Command::PlayNext(r) => {
                 if let Some((ctx, refs)) = self.rows_of(&r) {
                     let tracks = self.tracks_of(&ctx, &refs);
@@ -1860,12 +1650,6 @@ impl ViewModel for Bridge {
             Command::SetMenuBarTitle(on) => self.call(|a| a.set_menu_bar_title(on)),
             Command::SetTrayOnly(on) => self.call(|a| a.set_tray_only(on)),
             Command::SetGlobalKeys(on) => self.call(|a| a.set_global_keys(on)),
-            Command::SetSideList(on) => {
-                self.call(|a| a.set_side_list(on));
-                self.gen.set(self.gen.get() + 1);
-            }
-            Command::SetSideWidth(w) => self.call(|a| a.set_side_width(w)),
-            Command::SetArtistsTab(on) => self.call(|a| a.set_artists_tab(on)),
             Command::SetBars(on) => self.call(|a| a.set_bars(on)),
             Command::SetPlaylistView(id, view) => {
                 if let Some(id) = app_pid(id) {
@@ -2110,7 +1894,6 @@ mod tests {
                 Row::Day { label, count } => format!("<{label} {count}>"),
                 Row::Track { title, .. } => title.clone(),
                 Row::Album { title, songs, .. } => format!("{title}/{songs}"),
-                Row::Playlist(e) => format!("{}/{}", e.name, e.songs),
             })
             .collect()
     }
@@ -2396,7 +2179,7 @@ mod tests {
             Row::Group { cover, .. } | Row::Track { cover, .. } | Row::Album { cover, .. } => {
                 *cover
             }
-            Row::Day { .. } | Row::Playlist(_) => CoverId::NONE,
+            Row::Day { .. } => CoverId::NONE,
         }
     }
 
@@ -4318,127 +4101,6 @@ mod tests {
     }
 
     #[test]
-    fn the_side_list_is_there_beside_its_songs() {
-        let tmp = TempDir::new("bridge_side");
-        let mut f = fixture(
-            &tmp,
-            &[],
-            |m, _| {
-                for (file, title, artist, album) in [
-                    ("a1", "One", "Ann", "Early"),
-                    ("a2", "Two", "Ann", "Late"),
-                    ("a3", "Three", "Bob", "Solo"),
-                ] {
-                    let path = paths::join(m, &format!("{album}/{file}.wav"));
-                    write_wav_tagged(&path, 0.4, 8000, title, artist, album);
-                }
-            },
-            |_| {},
-        );
-        let names = |d: &ListData| {
-            let row = |r: &Row| match r {
-                Row::Album { title, .. } | Row::Track { title, .. } => title.clone(),
-                Row::Playlist(e) => format!("{}:{}", e.id, e.name),
-                _ => "-".into(),
-            };
-            d.rows.iter().map(row).collect::<Vec<_>>()
-        };
-        f.b.command(Command::SetTab(Tab::Albums));
-        // Off by default.
-        assert!(!f.b.settings().side_list);
-        assert_eq!(f.b.settings().side_width, None);
-        for w in [Some(212), None] {
-            f.b.command(Command::SetSideWidth(w));
-            assert_eq!(f.b.settings().side_width, w);
-        }
-        assert!(!f.b.view().side && f.b.side().rows.is_empty());
-        assert_eq!(names(&f.b.list()), ["Early", "Late", "Solo"]);
-        // The first album is open beside the albums.
-        f.b.command(Command::SetSideList(true));
-        let v = f.b.view();
-        assert_eq!((v.side, v.album.as_deref()), (true, Some("Early")));
-        let side = f.b.side();
-        assert_eq!(side.shown, Some(0));
-        assert_eq!(names(&side), ["Early", "Late", "Solo"]);
-        assert_eq!(names(&f.b.list()), ["-", "One"]);
-        assert_ne!(side.id, f.b.list().id);
-        // Another is chosen, in the side list.
-        f.b.command(Command::OpenAlbum(rows(&side, &[2])));
-        assert_eq!(f.b.side().shown, Some(2));
-        assert_eq!(names(&f.b.list()), ["-", "Three"]);
-        // The search is for the albums; the songs stay.
-        f.b.command(Command::Search("a".into()));
-        let side = f.b.side();
-        assert_eq!(
-            (names(&side), side.shown),
-            (vec!["Early".to_string(), "Late".into()], None)
-        );
-        assert_eq!(names(&f.b.list()), ["-", "Three"]);
-        // Choosing a match keeps the search.
-        f.b.command(Command::OpenAlbum(rows(&side, &[1])));
-        assert_eq!(
-            (f.b.view().search.as_str(), f.b.side().shown),
-            ("a", Some(1))
-        );
-        assert_eq!(names(&f.b.list()), ["-", "Two"]);
-        // Rows of either list play. An album of the side list is shown, too.
-        f.b.command(Command::Play(rows(&f.b.side(), &[0])));
-        assert_eq!(f.b.now_playing().unwrap().title, "One");
-        assert_eq!(
-            (f.b.view().search.as_str(), f.b.side().shown),
-            ("a", Some(0))
-        );
-        assert_eq!(names(&f.b.list()), ["-", "One"]);
-        f.b.command(Command::OpenAlbum(rows(&f.b.side(), &[1])));
-        f.b.command(Command::Play(rows(&f.b.list(), &[1])));
-        assert_eq!(f.b.now_playing().unwrap().title, "Two");
-        f.b.command(Command::Search(String::new()));
-        // Artists: that of the song playing. All songs of theirs, also while
-        // the artists are searched.
-        f.b.command(Command::SetArtistsTab(true));
-        f.b.command(Command::SetTab(Tab::Artists));
-        assert_eq!(
-            (names(&f.b.side()), f.b.side().shown),
-            (vec!["Ann".to_string(), "Bob".into()], Some(0))
-        );
-        f.b.command(Command::Search("bob".into()));
-        assert_eq!(names(&f.b.side()), ["Bob"]);
-        assert_eq!(names(&f.b.list()), ["One", "Two"]);
-        // Playlists, and one to make at the end.
-        f.b.command(Command::SetTab(Tab::Playlist));
-        f.b.command(Command::NewPlaylist("Mix".into()));
-        f.b.command(Command::NewPlaylist("Gym".into()));
-        let side = f.b.side();
-        let last = side.rows.len() - 1;
-        assert!(matches!(&side.rows[last], Row::Playlist(e) if e.id == 0));
-        assert_eq!(side.shown, Some(last - 1), "the new one");
-        let Row::Playlist(first) = &side.rows[0] else {
-            panic!()
-        };
-        f.b.command(Command::ShowPlaylist(first.id));
-        assert_eq!(f.b.side().shown, Some(0));
-        // Songs and History are as ever.
-        for t in [Tab::Songs, Tab::History] {
-            f.b.command(Command::SetTab(t));
-            assert!(!f.b.view().side && f.b.side().rows.is_empty());
-        }
-        // Switched off again: the albums.
-        f.b.command(Command::SetTab(Tab::Albums));
-        assert!(f.b.view().side);
-        f.b.command(Command::SetSideList(false));
-        assert!(!f.b.view().side && f.b.side().rows.is_empty());
-        assert_eq!(names(&f.b.list()), ["Early", "Late", "Solo"]);
-        // (Its page stays if the album was chosen since.)
-        f.b.command(Command::SetSideList(true));
-        assert_eq!(f.b.view().album.as_deref(), Some("Late"), "the last one");
-        f.b.command(Command::OpenAlbum(rows(&f.b.side(), &[2])));
-        f.b.command(Command::SetSideList(false));
-        assert_eq!(names(&f.b.list()), ["-", "Three"]);
-        f.b.command(Command::CloseAlbum);
-        assert_eq!(names(&f.b.list()), ["Early", "Late", "Solo"]);
-    }
-
-    #[test]
     fn artists_have_pages_that_the_header_leads_to() {
         let tmp = TempDir::new("bridge_artists");
         let mut f = fixture(
@@ -4460,36 +4122,11 @@ mod tests {
         let page = |b: &Bridge| {
             let row = |r: &Row| match r {
                 Row::Track { title, artist, .. } => format!("{title}/{artist}"),
-                Row::Album {
-                    title,
-                    artist,
-                    songs,
-                    ..
-                } => format!("{title}/{artist}/{songs}"),
                 _ => String::new(),
             };
             b.list().rows.iter().map(row).collect::<Vec<_>>()
         };
-        assert!(!f.b.settings().artists_tab, "off by default");
-        f.b.command(Command::SetArtistsTab(true));
-        f.b.command(Command::SetTab(Tab::Artists));
-        let l = f.b.list();
-        assert_eq!(l.kind, ListKind::Artists);
-        assert_eq!(
-            l.summary,
-            Summary::Artists {
-                artists: 3,
-                songs: 4
-            }
-        );
-        let all = page(&f.b);
-        assert_eq!(all[0], "Ann//2");
-        assert!(all[1].eq_ignore_ascii_case("bob//2"), "{all:?}");
-        assert_eq!(all[2], "Tyler, The Creator//1");
-        // The search, and a page (which begins without it).
-        f.b.command(Command::Search("AN".into()));
-        assert_eq!(page(&f.b), ["Ann//2"]);
-        f.b.command(Command::OpenAlbum(rows(&f.b.list(), &[0])));
+        f.b.command(Command::OpenArtist("Ann".into()));
         assert_eq!(page(&f.b), ["One/Early", "Two/Late"]);
         let v = f.b.view();
         assert_eq!((v.artist.as_deref(), v.search.as_str()), (Some("Ann"), ""));
@@ -4505,17 +4142,11 @@ mod tests {
         let v = f.b.view();
         assert_eq!((v.tab, v.album.as_deref()), (Tab::Albums, Some("Late")));
         assert_eq!(v.artist, None);
-        // Back: to the list of the artists...
-        f.b.command(Command::OpenArtist("Bob".into()));
-        assert_eq!(page(&f.b), ["Two/Late", "Three/Solo"]);
-        f.b.command(Command::CloseAlbum);
-        assert_eq!(f.b.list().kind, ListKind::Artists);
-        // ...which is left when its tab goes; then back to where one was.
-        f.b.command(Command::SetArtistsTab(false));
-        assert_eq!(f.b.view().tab, Tab::Albums);
+        // Back is to where one was.
         f.b.command(Command::SetTab(Tab::History));
         f.b.command(Command::OpenArtist("Bob".into()));
-        assert_eq!(f.b.view().tab, Tab::Artists);
+        assert_eq!(f.b.view().tab, Tab::Artist);
+        assert_eq!(page(&f.b), ["Two/Late", "Three/Solo"]);
         f.b.command(Command::CloseAlbum);
         assert_eq!(f.b.view().tab, Tab::History);
         // Nobody of that name: nothing happens.

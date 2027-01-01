@@ -263,9 +263,8 @@ impl Anchor {
 
     /// The picker drop-down: under the picker (`top`: the height of the
     /// update banner, which moves the picker down).
-    /// (`side`: what is left of it, the side list and its arrow.)
-    pub fn picker(top: f32, side: f32) -> Anchor {
-        Anchor::at(Owner::Main, 9.0 + side, 244.0 + top)
+    pub fn picker(top: f32) -> Anchor {
+        Anchor::at(Owner::Main, 9.0, 244.0 + top)
     }
 
     /// Up next: under the LCD (`top` as for [`Anchor::picker`]).
@@ -930,20 +929,6 @@ pub(super) fn build(req: &PopupReq, s: &Snap) -> Body {
                         Act::Cmd(Command::SetBars(!st.bars)),
                     ),
                     |e| e.mark = check(st.bars),
-                ),
-                with(
-                    entry(
-                        tr("Artists tab", "歌手标签页"),
-                        Act::Cmd(Command::SetArtistsTab(!st.artists_tab)),
-                    ),
-                    |e| e.mark = check(st.artists_tab),
-                ),
-                with(
-                    entry(
-                        tr("Side list", "侧边列表"),
-                        Act::Cmd(Command::SetSideList(!st.side_list)),
-                    ),
-                    |e| e.mark = check(st.side_list),
                 ),
                 with(
                     entry(

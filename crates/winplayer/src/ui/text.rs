@@ -163,17 +163,6 @@ pub fn plays(n: u32) -> String {
     }
 }
 
-/// "1 artist" / "13 artists" / "13 位歌手".
-pub fn artists(n: usize) -> String {
-    if is_chinese() {
-        format!("{} 位歌手", count(n))
-    } else if n == 1 {
-        "1 artist".to_string()
-    } else {
-        format!("{} artists", count(n))
-    }
-}
-
 /// "1 album" / "13 albums" / "13 张专辑".
 pub fn albums(n: usize) -> String {
     if is_chinese() {
