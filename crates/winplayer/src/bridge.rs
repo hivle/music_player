@@ -4382,9 +4382,15 @@ mod tests {
             ("a", Some(1))
         );
         assert_eq!(names(&f.b.list()), ["-", "Two"]);
-        // Rows of either list play.
+        // Rows of either list play. An album of the side list is shown, too.
         f.b.command(Command::Play(rows(&f.b.side(), &[0])));
         assert_eq!(f.b.now_playing().unwrap().title, "One");
+        assert_eq!(
+            (f.b.view().search.as_str(), f.b.side().shown),
+            ("a", Some(0))
+        );
+        assert_eq!(names(&f.b.list()), ["-", "One"]);
+        f.b.command(Command::OpenAlbum(rows(&f.b.side(), &[1])));
         f.b.command(Command::Play(rows(&f.b.list(), &[1])));
         assert_eq!(f.b.now_playing().unwrap().title, "Two");
         f.b.command(Command::Search(String::new()));
@@ -4431,12 +4437,6 @@ mod tests {
         assert_eq!(names(&f.b.list()), ["-", "Three"]);
         f.b.command(Command::CloseAlbum);
         assert_eq!(names(&f.b.list()), ["Early", "Late", "Solo"]);
-        // Playing one of the side list shows it, too.
-        f.b.command(Command::SetSideList(true));
-        f.b.command(Command::OpenAlbum(rows(&f.b.side(), &[0])));
-        f.b.command(Command::Play(rows(&f.b.side(), &[1])));
-        assert_eq!(f.b.view().album.as_deref(), Some("Late"));
-        assert_eq!(f.b.now().map(|n| n.album), Some("Late".to_owned()));
     }
 
     #[test]
