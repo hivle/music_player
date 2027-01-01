@@ -47,6 +47,13 @@ const SCROLL_W: f32 = skin::SB_WIDTH;
 const ROW: f32 = 22.0;
 /// A playlist of the side list.
 const SIDE_ROW: f32 = 26.0;
+/// An album (or an artist), and one in the side list.
+const ALBUM_ROW: f32 = 44.0;
+const SIDE_ALBUM_ROW: f32 = 48.0;
+/// The slim scroll bar over the right edge of the side list: where it takes
+/// the mouse, and its thumb.
+const SLIM_W: f32 = 10.0;
+const SLIM_THUMB: f32 = 5.0;
 
 /// Scroll bar state (track, arrows, thumb drag).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,21 +64,34 @@ pub(super) struct Sb {
     pub hover: Option<SbPart>,
     pub pressed: Option<SbPart>,
     grab: f32,
+    /// Only a thin thumb: no arrows.
+    slim: bool,
 }
 
 impl Sb {
+    fn arrow(&self) -> f32 {
+        if self.slim {
+            0.0
+        } else {
+            skin::SB_ARROW
+        }
+    }
+
     fn max(&self) -> f32 {
         (self.total - self.page).max(0.0)
     }
 
     pub fn thumb(&self, r: Rect) -> Option<Rect> {
+        // (That one leaves room for the arrows.)
+        let out = skin::SB_ARROW - self.arrow();
+        let r = Rect::new(r.l, r.t - out, r.r, r.b + out);
         skin::scroll_thumb(r, self.total, self.page, self.pos)
     }
 
     pub fn part_at(&self, r: Rect, y: f32) -> Option<SbPart> {
-        if y < r.t + skin::SB_ARROW {
+        if y < r.t + self.arrow() {
             Some(SbPart::Up)
-        } else if y >= r.b - skin::SB_ARROW {
+        } else if y >= r.b - self.arrow() {
             Some(SbPart::Down)
         } else if self.thumb(r).is_some_and(|t| y >= t.t && y < t.b) {
             Some(SbPart::Thumb)
@@ -107,8 +127,8 @@ impl Sb {
         let Some(th) = self.thumb(r) else {
             return self.pos;
         };
-        let track_t = r.t + skin::SB_ARROW + 1.0;
-        let track_h = (r.h() - 2.0 * skin::SB_ARROW - 2.0 - th.h()).max(1.0);
+        let track_t = r.t + self.arrow() + 1.0;
+        let track_h = (r.h() - 2.0 * self.arrow() - 2.0 - th.h()).max(1.0);
         ((y - self.grab - track_t) / track_h).clamp(0.0, 1.0) * self.max()
     }
 }
@@ -150,6 +170,8 @@ pub(super) struct List {
     /// It is the side list: the row that is shown beside it is the one
     /// selected, and the keys show another.
     pub side: bool,
+    /// The mouse is over it (the side list shows its scroll bar then).
+    near: bool,
 }
 
 fn is_header(r: &Row) -> bool {
@@ -179,6 +201,7 @@ impl List {
             out: Vec::new(),
             empty_text: String::new(),
             side: false,
+            near: false,
         }
     }
 
@@ -274,7 +297,8 @@ impl List {
                         24.0
                     }
                 }
-                Row::Album { .. } => 44.0,
+                Row::Album { .. } if self.side => SIDE_ALBUM_ROW,
+                Row::Album { .. } => ALBUM_ROW,
                 Row::Playlist(_) => SIDE_ROW,
                 Row::Track { .. } => ROW,
             };
@@ -315,18 +339,25 @@ impl List {
         self.tops.last().copied().unwrap_or(0.0)
     }
 
-    /// Width of the scroll bar: it is there if the rows need one.
+    /// The rows do not all fit: there is a scroll bar.
+    fn scrolls(&self) -> bool {
+        self.content_h() > self.base.rect.h()
+    }
+
+    /// Width of the scroll bar.
     fn sb_w(&self) -> f32 {
-        if self.content_h() > self.base.rect.h() {
-            SCROLL_W
-        } else {
-            0.0
+        match (self.scrolls(), self.side) {
+            (false, _) => 0.0,
+            (true, false) => SCROLL_W,
+            (true, true) => SLIM_W,
         }
     }
 
     fn list_rect(&self) -> Rect {
         let r = self.base.rect;
-        Rect::new(r.l, r.t, r.r - self.sb_w(), r.b)
+        // (The slim one is over the rows.)
+        let bar = if self.side { 0.0 } else { self.sb_w() };
+        Rect::new(r.l, r.t, r.r - bar, r.b)
     }
 
     /// How much wider the rows are than in the design (338 wide list).
@@ -343,6 +374,7 @@ impl List {
     pub fn update_sb(&mut self) {
         let page = self.base.rect.h();
         self.scroll = self.scroll.clamp(0.0, (self.content_h() - page).max(0.0));
+        self.sb.slim = self.side;
         self.sb.total = self.content_h();
         self.sb.page = page;
         self.sb.pos = self.scroll;
@@ -565,7 +597,9 @@ impl List {
 
     fn album_button(&self, i: usize) -> Rect {
         let r = self.row_rect(i);
-        Rect::xywh(r.r - 8.0 - 24.0, (r.cy() - 12.0).round(), 24.0, 24.0)
+        // (Clear of the slim scroll bar.)
+        let right = if self.side { SLIM_W + 2.0 } else { 8.0 };
+        Rect::xywh(r.r - right - 24.0, (r.cy() - 12.0).round(), 24.0, 24.0)
     }
 
     // ---- painting ----
@@ -657,7 +691,8 @@ impl List {
                 cover,
             } => {
                 let col = skin::row(p, r, st);
-                let cov = Rect::xywh(r.l + 8.0, r.t + 4.0, 36.0, 36.0);
+                let mid = (r.h() - ALBUM_ROW) / 2.0;
+                let cov = Rect::xywh(r.l + 8.0, r.t + mid + 4.0, 36.0, 36.0);
                 draw::cover(p, &self.sh, *cover, cov, self.scale, Frame::Flat);
                 let right = if st.hover {
                     let b = self.album_button(i);
@@ -695,7 +730,7 @@ impl List {
                 // No artist and no year (loose files): the title alone,
                 // centred on the cover.
                 let alone = artist.is_empty() && *year == 0;
-                let ty = if alone { r.t + 14.0 } else { r.t + 6.5 };
+                let ty = r.t + mid + if alone { 14.0 } else { 6.5 };
                 let tcol = if st.selected {
                     col.text
                 } else if playing {
@@ -950,7 +985,18 @@ impl Widget for List {
         }
         p.pop_clip();
         let sr = self.sb_rect();
-        if !sr.is_empty() {
+        if self.side {
+            let held = self.sb.pressed.is_some();
+            if let (true, Some(th)) = (self.near || held, self.sb.thumb(sr)) {
+                let th = Rect::new(th.r - 2.0 - SLIM_THUMB, th.t, th.r - 2.0, th.b);
+                let on = held || self.sb.hover == Some(SbPart::Thumb);
+                // (Edged, so that it shows on a selected row too.)
+                let edge = th.inflate(1.0, 1.0);
+                p.fill_round(edge, 3.5, t.c(C::ListBg).fade(0.7));
+                let c = t.c(C::Text2).fade(if on { 1.0 } else { 0.6 });
+                p.fill_round(th, SLIM_THUMB / 2.0, c);
+            }
+        } else if !sr.is_empty() {
             skin::scrollbar(p, sr, self.sb.thumb(sr), self.sb.hover, self.sb.pressed);
         }
     }
@@ -1000,7 +1046,8 @@ impl Widget for List {
             matches!(self.data.rows[i], Row::Album { .. })
                 && self.album_button(i).inflate(1.0, 1.0).contains(x, y)
         });
-        if h != self.hover || sbh != self.sb.hover || btn != self.hover_btn {
+        let came = !std::mem::replace(&mut self.near, true) && self.side;
+        if came || h != self.hover || sbh != self.sb.hover || btn != self.hover_btn {
             if btn != self.hover_btn {
                 cx.tooltip_changed();
             }
@@ -1021,7 +1068,9 @@ impl Widget for List {
     }
 
     fn mouse_leave(&mut self, cx: &mut Cx) {
-        if self.hover.take().is_some() || self.sb.hover.take().is_some() {
+        let left = std::mem::take(&mut self.near) && self.side;
+        let row = self.hover.take().is_some();
+        if self.sb.hover.take().is_some() || row || left {
             cx.invalidate();
         }
         self.hover_btn = false;
@@ -1344,9 +1393,29 @@ mod tests {
         // "New playlist…" is not a playlist.
         assert!(l.selectable(4) && !l.selectable(5));
         // The scroll bar is there only if the rows need it.
+        assert_eq!((l.list_rect().r, l.sb_rect().w()), (200.0, SLIM_W));
+        l.side = false;
         assert_eq!(l.list_rect().r, 200.0 - SCROLL_W);
-        l.set_data(data(1, Some(1)));
+        l.set_data(data(1, None));
         assert_eq!((l.list_rect().r, l.sb_rect().w()), (200.0, 0.0));
         assert!(!l.sb_rect().contains(199.0, 10.0));
+    }
+
+    #[test]
+    fn a_slim_scroll_bar_goes_to_both_ends() {
+        let r = Rect::new(0.0, 0.0, SLIM_W, 200.0);
+        let mut sb = Sb {
+            total: 1000.0,
+            page: 200.0,
+            slim: true,
+            ..Sb::default()
+        };
+        let th = sb.thumb(r).unwrap();
+        assert_eq!((th.t, sb.part_at(r, 2.0)), (1.0, Some(SbPart::Thumb)));
+        assert_eq!(sb.part_at(r, 199.0), Some(SbPart::Track));
+        sb.press(r, 2.0);
+        assert_eq!((sb.drag(r, -50.0), sb.drag(r, 400.0)), (0.0, 800.0));
+        sb.pos = 800.0;
+        assert_eq!(sb.thumb(r).unwrap().b, 199.0);
     }
 }

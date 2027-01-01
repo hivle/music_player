@@ -496,6 +496,8 @@ pub(super) struct MainWin {
     top: f32,
     /// Width of the side list (0 without).
     side_w: f32,
+    /// The window before the side list opened.
+    before_side: Option<BeforeSide>,
     /// Left edge of the search box (mockup x): after the picker, after the
     /// album page's Back button, or on the gutter.
     search_l: f32,
@@ -716,6 +718,16 @@ fn search_placeholder(s: &Snap) -> String {
     }
 }
 
+/// The window before the side list opened.
+struct BeforeSide {
+    /// Its width, and the one it got.
+    w: f32,
+    opened: f32,
+    /// Its left edge in screen pixels, and where that went.
+    from: i32,
+    to: i32,
+}
+
 /// Width of the playlist (or album order) picker, and the left edge of the
 /// search box beside it.
 const PICKER_W: f32 = 118.0;
@@ -737,6 +749,7 @@ impl MainWin {
             h: metrics::DEFAULT_H,
             top: 0.0,
             side_w: 0.0,
+            before_side: None,
             search_l: 131.0,
             side_btn_w: 0.0,
             lline_key: None,
@@ -895,6 +908,53 @@ impl MainWin {
         // Explorer drops play.
         ui.accept_files(true);
         self.built = true;
+    }
+
+    /// The side list was opened or folded away. It opens like a drawer: the
+    /// window gets wider by it, and narrower again, and the songs keep their
+    /// width.
+    fn side_switched(&mut self, ui: &mut Ui, on: bool) {
+        if ui.is_minimized() {
+            return;
+        }
+        let (w, h) = ui.size();
+        let r = ui.window_rect();
+        if !on {
+            let w = match self.before_side.take() {
+                Some(b) if (w - b.opened).abs() < 1.0 => {
+                    if r.left == b.to && b.from != b.to {
+                        ui.move_to(b.from, r.top);
+                    }
+                    b.w
+                }
+                // (Resized since, or open since an earlier start.)
+                _ => (w - metrics::side_width(w)).max(metrics::MIN_W),
+            };
+            ui.set_size(w, h);
+            return;
+        }
+        let opened = w + metrics::side_added(w);
+        let px = ui.to_px(opened);
+        let (opened, to) = match ui.work_area() {
+            // No room on the screen: it takes its width from the songs.
+            Some(wa) if px > wa.right - wa.left => (w, r.left),
+            // Not over the edge of the screen, if it was not there already.
+            Some(wa) if r.left >= wa.left => (opened, r.left.min(wa.right - px)),
+            _ => (opened, r.left),
+        };
+        self.before_side = Some(BeforeSide {
+            w,
+            opened,
+            from: r.left,
+            to,
+        });
+        if opened == w {
+            return;
+        }
+        if to != r.left {
+            ui.move_to(to, r.top);
+        }
+        ui.set_size(opened, h);
     }
 
     /// The strip's button that goes to the song playing now: left of the
@@ -1315,6 +1375,13 @@ impl MainWin {
                 l.empty_text = tr("No matches", "没有匹配的结果").into();
                 l.set_data(s.side.clone());
             });
+        }
+
+        if let Some(old) = &old {
+            let on = s.settings.side_list;
+            if old.settings.side_list != on {
+                self.side_switched(ui, on);
+            }
         }
 
         // List / Lyrics view / empty state.
