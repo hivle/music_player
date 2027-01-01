@@ -134,6 +134,12 @@ impl PlatformWin {
         });
     }
 
+    pub(crate) fn set_min_size(&self, w: f32, h: f32) {
+        if let Some(s) = shared_of(self.0) {
+            s.min_size.set((w, h));
+        }
+    }
+
     pub(crate) fn move_to(&self, x: i32, y: i32) {
         if self.is_minimized() {
             return self.move_restored_to(x, y);

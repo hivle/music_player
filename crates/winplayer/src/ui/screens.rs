@@ -317,11 +317,6 @@ impl Shared {
         }
     }
 
-    /// There is no such cover, as far as is known.
-    pub fn no_cover(&self, id: CoverId) -> bool {
-        self.model.try_borrow().is_ok_and(|m| m.no_cover(id))
-    }
-
     /// A cover image near `px` pixels and a serial unique to that image
     /// (the bitmap cache key), or `None` (not decoded yet / no cover).
     pub fn cover(&self, id: CoverId, px: u32) -> Option<(Rc<CoverImage>, u64)> {
@@ -1309,7 +1304,7 @@ impl Screens {
             Demo::Uninstall => sh.send(Do::AskUninstall),
             Demo::Picker => {
                 let top = main.with::<MainWin, _>(|h, _| h.top()).unwrap_or(0.0);
-                sh.send(Do::Open(PopupReq::Picker, Anchor::picker(top, 0.0), 0));
+                sh.send(Do::Open(PopupReq::Picker, Anchor::picker(top, 21.0), 0));
                 self.hover_popup(2);
             }
             Demo::UpNext => {

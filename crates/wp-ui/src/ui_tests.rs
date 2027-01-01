@@ -41,6 +41,15 @@ impl Widget for Probe {
             cx.emit(EventKind::Clicked);
         }
     }
+    fn mouse_move(&mut self, _cx: &mut Cx, _x: f32, _y: f32) {
+        if self.log.last().is_some_and(|l| l == "wheel") {
+            self.log.push("move".into());
+        }
+    }
+    fn wheel(&mut self, _cx: &mut Cx, notches: f32) -> bool {
+        self.log.push("wheel".into());
+        notches < 0.0
+    }
     fn capture_lost(&mut self, _cx: &mut Cx) {
         self.log.push("capture lost".into());
     }
@@ -236,6 +245,15 @@ fn a_context_menu_request_carries_the_point_and_the_widget() {
             ((8, 24), None, None)
         ]
     );
+}
+
+#[test]
+fn what_scrolls_is_told_again_where_the_pointer_is() {
+    let (mut ui, a, _) = ui_with_two();
+    let mut h = Rec::default();
+    assert!(!ui.wheel(&mut h, 15.0, 15.0, 1.0));
+    assert!(ui.wheel(&mut h, 15.0, 15.0, -1.0));
+    assert_eq!(log(&ui, a), ["wheel", "wheel", "move"]);
 }
 
 #[test]

@@ -9,6 +9,8 @@
 pub const MIN_W: f32 = 340.0;
 /// Minimum height of the main window, DIPs.
 pub const MIN_H: f32 = 480.0;
+/// Smallest window with the side list open: most names fit in both lists.
+pub const SIDE_MIN: (f32, f32) = (520.0, 560.0);
 /// Height of the main window when none is saved, DIPs.
 pub const DEFAULT_H: f32 = 640.0;
 /// Largest saved width or height taken seriously, DIPs.

@@ -185,6 +185,13 @@ impl PlatformWin {
         });
     }
 
+    pub(crate) fn set_min_size(&self, w: f32, h: f32) {
+        self.on(|s, win| {
+            s.min_size.set((w, h));
+            s.set_limits(win);
+        });
+    }
+
     pub(crate) fn move_to(&self, x: i32, y: i32) {
         self.on(|_, win| native::place(win, (x, y), None));
     }
@@ -1470,6 +1477,8 @@ struct Shared {
     id: Cell<u64>,
     win: RefCell<Option<Rc<WinitWindow>>>,
     opts: WindowOptions,
+    /// As in the options, or what it was changed to.
+    min_size: Cell<(f32, f32)>,
     dpi: Cell<u32>,
     /// The client area, which is the window (px).
     size: Cell<(i32, i32)>,
@@ -1583,7 +1592,7 @@ impl Shared {
     }
 
     fn min_px(&self) -> (i32, i32) {
-        let (w, h) = self.opts.min_size;
+        let (w, h) = self.min_size.get();
         let w = if self.opts.resize == Resize::Vertical {
             self.opts.size.0
         } else {
@@ -1924,6 +1933,7 @@ impl Window {
         let shared = Rc::new(Shared {
             id: Cell::new(id),
             win: RefCell::new(Some(win.clone())),
+            min_size: Cell::new(opts.min_size),
             opts,
             dpi: Cell::new(dpi),
             size: Cell::new((0, 0)),

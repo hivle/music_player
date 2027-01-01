@@ -671,6 +671,12 @@ impl Ui {
         self.plat.set_size(pw, ph);
     }
 
+    /// The smallest size (DIPs) the user can give the window from now on; it
+    /// does not change the size it has.
+    pub fn set_min_size(&mut self, w: f32, h: f32) {
+        self.plat.set_min_size(w, h);
+    }
+
     /// The window rectangle in screen pixels.
     pub fn window_rect(&self) -> PxRect {
         self.plat.rect()
@@ -1396,6 +1402,10 @@ impl Ui {
             if self.widgets[id.0 as usize].base().enabled {
                 self.with_widget(id, |w, cx| used = w.wheel(cx, notches));
             }
+        }
+        if used && self.pressed.is_none() {
+            // Something else is under the pointer now.
+            self.mouse_move(x, y);
         }
         if !used {
             used = h.wheel(self, x, y, notches);

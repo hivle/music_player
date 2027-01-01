@@ -32,7 +32,7 @@ use crate::app::{
     self, track_title, App, AppEvent, Background, CloseAction, EnginePlayState, ListRef,
     PlaylistId, QueueSource,
 };
-use crate::covers::{Cover, CoverState};
+use crate::covers::Cover;
 use crate::shell;
 use crate::ui::model::{
     Command, CoverId, CoverImage, Language, ListData, ListKind, Lyrics, NowPlaying, PlayState,
@@ -1615,13 +1615,6 @@ impl ViewModel for Bridge {
             _ => None,
         })
         .flatten()
-    }
-
-    fn no_cover(&self, id: CoverId) -> bool {
-        let Some(path) = self.cover_path(id) else {
-            return true;
-        };
-        self.read(|a| a.covers().state(&a.cover_source(&path), 1) == CoverState::None)
     }
 
     fn spectrum(&self, bands: usize, dt: f32, show: &mut dyn FnMut(&[f32], &[f32])) -> bool {

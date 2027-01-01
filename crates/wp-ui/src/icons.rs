@@ -84,7 +84,7 @@ pub enum Icon {
     /// Submenu ▸, 4 × 7 (uses the colour).
     SubMenu,
     /// The same to the left, ◂ (uses the colour).
-    SubMenuLeft,
+    FoldAway,
     /// Small ×, 8 (uses the colour).
     Remove,
     /// Scroll-bar up arrow, 7 × 4 (uses the colour).
@@ -120,7 +120,7 @@ impl Icon {
             Icon::Repeat | Icon::RepeatOne => (18.0, 16.0),
             Icon::PlayingMark | Icon::Grip => (12.0, 12.0),
             Icon::NoteMark => (10.0, 12.0),
-            Icon::SubMenu | Icon::SubMenuLeft => (4.0, 7.0),
+            Icon::SubMenu | Icon::FoldAway => (4.0, 7.0),
             Icon::Remove => (8.0, 8.0),
             _ => (16.0, 16.0),
         }
@@ -503,7 +503,7 @@ pub fn draw(p: &mut Painter, icon: Icon, dest: Rect, color: Rgba) {
             p.fill_ellipse(circle(7.0, 7.0, 1.1), Rgba::WHITE.with_alpha(0.55));
         }
         Icon::SubMenu => p.fill_path(SUB, color),
-        Icon::SubMenuLeft => p.fill_path(FOLD, color),
+        Icon::FoldAway => p.fill_path(FOLD, color),
         Icon::Remove => p.stroke_path(REMOVE, color, 1.5, Stroke::Round),
         Icon::ScrollUp => p.fill_path(SB_UP, color),
         Icon::ScrollDown => p.fill_path(DD, color),

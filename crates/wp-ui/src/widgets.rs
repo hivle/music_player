@@ -61,13 +61,7 @@ pub enum ButtonStyle {
     Push,
     /// No frame at rest; framed on hover (status strip).
     Flat,
-    /// A slim tab at the left edge of what it is over, with the icon only:
-    /// the handle of a drawer. It takes the mouse a little beside it too.
-    Handle,
 }
-
-/// How much of a [`ButtonStyle::Handle`] is drawn.
-const HANDLE_W: f32 = 8.0;
 
 /// A push button or toggle with an optional icon and label.
 pub struct Button {
@@ -161,24 +155,6 @@ impl Widget for Button {
         let t = p.theme;
         let r = self.base.rect;
         let st = state_of(&self.base);
-        if self.style == ButtonStyle::Handle {
-            // (Its left end is under the edge.)
-            p.push_clip(r);
-            let body = Rect::new(r.l - 4.0, r.t, r.l + HANDLE_W, r.b - 1.0);
-            skin::push_button(p, body, st, false, false, false);
-            if let Some(icon) = self.icon {
-                let (w, h) = icon.size();
-                let at = Rect::new(r.l, r.t, r.l + HANDLE_W - 1.0, r.b - 1.0);
-                let down = st == State::Pressed;
-                let role = if down { C::BtnCheckedText } else { C::BtnGlyph };
-                icons::draw(p, icon, at.centered(w, h), t.c(role));
-            }
-            p.pop_clip();
-            if self.base.focused && self.base.show_focus {
-                skin::focus_ring(p, Rect::new(r.l, r.t, r.l + HANDLE_W, r.b), 1.0, false);
-            }
-            return;
-        }
         let (mut text, dy) = skin::push_button(
             p,
             r,
