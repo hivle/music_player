@@ -1304,7 +1304,7 @@ impl Screens {
             Demo::Uninstall => sh.send(Do::AskUninstall),
             Demo::Picker => {
                 let top = main.with::<MainWin, _>(|h, _| h.top()).unwrap_or(0.0);
-                sh.send(Do::Open(PopupReq::Picker, Anchor::picker(top, 0.0), 0));
+                sh.send(Do::Open(PopupReq::Picker, Anchor::picker(top, 21.0), 0));
                 self.hover_popup(2);
             }
             Demo::UpNext => {

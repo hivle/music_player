@@ -263,7 +263,7 @@ impl Anchor {
 
     /// The picker drop-down: under the picker (`top`: the height of the
     /// update banner, which moves the picker down).
-    /// (`side`: the width of the side list, left of it.)
+    /// (`side`: what is left of it, the side list and its arrow.)
     pub fn picker(top: f32, side: f32) -> Anchor {
         Anchor::at(Owner::Main, 9.0 + side, 244.0 + top)
     }

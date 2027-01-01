@@ -920,16 +920,25 @@ impl MainWin {
         let (w, h) = ui.size();
         let r = ui.window_rect();
         if !on {
-            let w = match self.before_side.take() {
-                Some(b) if (w - b.opened).abs() < 1.0 => {
-                    if r.left == b.to && b.from != b.to {
-                        ui.move_to(b.from, r.top);
-                    }
-                    b.w
-                }
+            let before = self.before_side.take();
+            let w = match &before {
+                Some(b) if (w - b.opened).abs() < 1.0 => b.w,
                 // (Resized since, or open since an earlier start.)
                 _ => (w - metrics::side_width(w)).max(metrics::MIN_W),
             };
+            let near = ui.to_px(8.0);
+            let to = match (before, ui.work_area()) {
+                // Where it was, if nobody has moved it.
+                (Some(b), _) if b.from != b.to && r.left == b.to => b.from,
+                // At the right edge of the screen it stays there.
+                (_, Some(wa)) if (r.right - wa.right).abs() <= near && r.left > wa.left => {
+                    r.right - ui.to_px(w)
+                }
+                _ => r.left,
+            };
+            if to != r.left {
+                ui.move_to(to, r.top);
+            }
             ui.set_size(w, h);
             return;
         }
@@ -2450,7 +2459,11 @@ impl Handler for MainWin {
                     Tab::Albums => PopupReq::AlbumSort,
                     _ => PopupReq::Picker,
                 };
-                self.toggle_popup(Kind::Picker, req, Anchor::picker(self.top, self.side_w));
+                self.toggle_popup(
+                    Kind::Picker,
+                    req,
+                    Anchor::picker(self.top, self.side_w + self.side_btn_w),
+                );
             }
             EventKind::Clicked if is(ids.album_back) => self.sh.cmd(Command::CloseAlbum),
             EventKind::Clicked if is(ids.search) => self.focus_search(ui),
