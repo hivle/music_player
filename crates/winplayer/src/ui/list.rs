@@ -145,12 +145,27 @@ pub(super) struct List {
     pub empty_text: String,
 }
 
-/// The play button of an album under the mouse: a small square one, not to
-/// be taken for the player's own.
+/// The play button of an album under the mouse: a small one with the word,
+/// not to be taken for the player's own.
 fn play_button(p: &mut Painter, r: Rect, s: State) {
-    let (_, dy) = skin::push_button(p, r.inset(1.0), s, false, false, false);
-    let at = r.centered(10.0, 10.0).offset(0.5, dy);
-    icons::draw(p, Icon::RowPlay, at, p.theme.c(C::BtnGlyph));
+    let b = r.inset(1.0);
+    let (text, dy) = skin::push_button(p, b, s, false, false, false);
+    let g = Rect::xywh(b.l + 7.0, (b.cy() - 4.5).round() + dy, 9.0, 9.0);
+    icons::draw(p, Icon::RowPlay, g, draw::accent(p));
+    let at = Rect::new(b.l + PLAY_TEXT, b.t + dy, b.r, b.b + dy - 1.0);
+    p.text(
+        play_label(),
+        at,
+        &TextStyle::role(Font::Row).no_ellipsis(),
+        text,
+    );
+}
+
+/// Where the word begins in it, from its frame.
+const PLAY_TEXT: f32 = 20.0;
+
+fn play_label() -> &'static str {
+    tr("Play", "播放")
 }
 
 fn is_header(r: &Row) -> bool {
@@ -548,7 +563,9 @@ impl List {
 
     fn album_button(&self, i: usize) -> Rect {
         let r = self.row_rect(i);
-        Rect::xywh(r.r - 8.0 - 24.0, (r.cy() - 12.0).round(), 24.0, 24.0)
+        let text = draw::text_w(play_label(), &TextStyle::role(Font::Row)).ceil();
+        let w = 1.0 + PLAY_TEXT + text + 8.0;
+        Rect::xywh(r.r - 8.0 - w, (r.cy() - 12.0).round(), w, 24.0)
     }
 
     // ---- painting ----
@@ -1186,6 +1203,31 @@ mod tests {
             }));
             assert_eq!((l.list_rect().r, l.sb_rect().w()), (200.0 - bar, bar));
         }
+    }
+
+    #[test]
+    fn the_play_button_of_an_album_has_room_for_its_word() {
+        let model = Rc::new(RefCell::new(FakeModel::new()));
+        let snap = Rc::new(Snap::read(&*model.borrow()));
+        let mut l = List::new(Shared::new(model, snap), Rect::new(0.0, 0.0, 338.0, 368.0));
+        let album = Row::Album {
+            title: "A".into(),
+            artist: "B".into(),
+            year: 0,
+            songs: 1,
+            cover: CoverId::NONE,
+        };
+        l.set_data(Rc::new(ListData {
+            kind: ListKind::Albums,
+            rows: vec![album],
+            ..ListData::default()
+        }));
+        let (row, b) = (l.row_rect(0), l.album_button(0));
+        let word = draw::text_w(play_label(), &TextStyle::role(Font::Row));
+        assert!(b.w() - 2.0 >= PLAY_TEXT + word + 4.0, "{b:?}");
+        assert!(b.r < row.r && b.t > row.t && b.b < row.b, "{b:?}");
+        // It leaves the names most of the row.
+        assert!(b.w() < 80.0, "{b:?}");
     }
 
     #[test]
