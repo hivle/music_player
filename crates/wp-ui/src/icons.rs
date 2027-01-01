@@ -83,6 +83,8 @@ pub enum Icon {
     Radio,
     /// Submenu ▸, 4 × 7 (uses the colour).
     SubMenu,
+    /// The same to the left, ◂ (uses the colour).
+    FoldAway,
     /// Small ×, 8 (uses the colour).
     Remove,
     /// Scroll-bar up arrow, 7 × 4 (uses the colour).
@@ -118,7 +120,7 @@ impl Icon {
             Icon::Repeat | Icon::RepeatOne => (18.0, 16.0),
             Icon::PlayingMark | Icon::Grip => (12.0, 12.0),
             Icon::NoteMark => (10.0, 12.0),
-            Icon::SubMenu => (4.0, 7.0),
+            Icon::SubMenu | Icon::FoldAway => (4.0, 7.0),
             Icon::Remove => (8.0, 8.0),
             _ => (16.0, 16.0),
         }
@@ -188,6 +190,7 @@ const FOLDER_PLUS: &str =
 const PLUS: &str = "M6.5 2.5 H9.5 V6.5 H13.5 V9.5 H9.5 V13.5 H6.5 V9.5 H2.5 V6.5 H6.5 Z";
 const BACK: &str = "M7.6 1.8 L1.8 7 L7.6 12.2 V9 H12.4 V5 H7.6 Z";
 const SUB: &str = "M0 0 L4 3.5 L0 7 Z";
+const FOLD: &str = "M4 0 L0 3.5 L4 7 Z";
 const REMOVE: &str = "M1.2 1.2 L6.8 6.8 M6.8 1.2 L1.2 6.8";
 const T_PREV: &str = "M12 2.5 L5 7 L12 11.5 Z";
 const T_NEXT: &str = "M2 2.5 L9 7 L2 11.5 Z";
@@ -500,6 +503,7 @@ pub fn draw(p: &mut Painter, icon: Icon, dest: Rect, color: Rgba) {
             p.fill_ellipse(circle(7.0, 7.0, 1.1), Rgba::WHITE.with_alpha(0.55));
         }
         Icon::SubMenu => p.fill_path(SUB, color),
+        Icon::FoldAway => p.fill_path(FOLD, color),
         Icon::Remove => p.stroke_path(REMOVE, color, 1.5, Stroke::Round),
         Icon::ScrollUp => p.fill_path(SB_UP, color),
         Icon::ScrollDown => p.fill_path(DD, color),

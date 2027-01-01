@@ -181,8 +181,6 @@ pub struct Bridge {
     cache: RefCell<ListCache>,
     /// The side list.
     side: RefCell<ListCache>,
-    /// There is room for it ([`Command::SideRoom`]).
-    side_room: Cell<bool>,
     /// The album and the artist last shown beside it.
     side_page: RefCell<[Option<String>; 2]>,
     /// See [`Bridge::sorted`].
@@ -422,7 +420,6 @@ impl Bridge {
                 next_id: SIDE_IDS,
                 ..ListCache::default()
             }),
-            side_room: Cell::new(false),
             side_page: RefCell::default(),
             sorted: RefCell::default(),
             located: Cell::new(0),
@@ -562,7 +559,7 @@ impl Bridge {
 
     /// The side list is there.
     fn has_side(&self, a: &App) -> bool {
-        self.side_room.get() && a.side_list() && {
+        a.side_list() && {
             matches!(
                 a.nav().tab,
                 app::Tab::Playlist | app::Tab::Albums | app::Tab::Artists
@@ -1857,11 +1854,9 @@ impl ViewModel for Bridge {
             Command::SetMenuBarTitle(on) => self.call(|a| a.set_menu_bar_title(on)),
             Command::SetTrayOnly(on) => self.call(|a| a.set_tray_only(on)),
             Command::SetGlobalKeys(on) => self.call(|a| a.set_global_keys(on)),
-            Command::SetSideList(on) => self.call(|a| a.set_side_list(on)),
-            Command::SideRoom(on) => {
-                if self.side_room.replace(on) != on {
-                    self.gen.set(self.gen.get() + 1);
-                }
+            Command::SetSideList(on) => {
+                self.call(|a| a.set_side_list(on));
+                self.gen.set(self.gen.get() + 1);
             }
             Command::SetArtistsTab(on) => self.call(|a| a.set_artists_tab(on)),
             Command::SetBars(on) => self.call(|a| a.set_bars(on)),
@@ -4342,16 +4337,12 @@ mod tests {
             d.rows.iter().map(row).collect::<Vec<_>>()
         };
         f.b.command(Command::SetTab(Tab::Albums));
-        // Off by default, whatever room there is; and with no room.
+        // Off by default.
         assert!(!f.b.settings().side_list);
-        f.b.command(Command::SideRoom(true));
-        assert!(!f.b.view().side && f.b.side().rows.is_empty());
-        f.b.command(Command::SideRoom(false));
-        f.b.command(Command::SetSideList(true));
         assert!(!f.b.view().side && f.b.side().rows.is_empty());
         assert_eq!(names(&f.b.list()), ["Early", "Late", "Solo"]);
-        // Room: the first album is open beside the albums.
-        f.b.command(Command::SideRoom(true));
+        // The first album is open beside the albums.
+        f.b.command(Command::SetSideList(true));
         let v = f.b.view();
         assert_eq!((v.side, v.album.as_deref()), (true, Some("Early")));
         let side = f.b.side();
@@ -4413,17 +4404,17 @@ mod tests {
             f.b.command(Command::SetTab(t));
             assert!(!f.b.view().side && f.b.side().rows.is_empty());
         }
-        // Too narrow again: the album that was open has its page.
+        // Switched off again: the albums.
         f.b.command(Command::SetTab(Tab::Albums));
         assert!(f.b.view().side);
-        f.b.command(Command::SideRoom(false));
+        f.b.command(Command::SetSideList(false));
         assert!(!f.b.view().side && f.b.side().rows.is_empty());
         assert_eq!(names(&f.b.list()), ["Early", "Late", "Solo"]);
         // (Its page stays if the album was chosen since.)
-        f.b.command(Command::SideRoom(true));
+        f.b.command(Command::SetSideList(true));
         assert_eq!(f.b.view().album.as_deref(), Some("Late"), "the last one");
         f.b.command(Command::OpenAlbum(rows(&f.b.side(), &[2])));
-        f.b.command(Command::SideRoom(false));
+        f.b.command(Command::SetSideList(false));
         assert_eq!(names(&f.b.list()), ["-", "Three"]);
         f.b.command(Command::CloseAlbum);
         assert_eq!(names(&f.b.list()), ["Early", "Late", "Solo"]);

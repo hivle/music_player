@@ -24,15 +24,13 @@ const LCD_BARS_MAX: usize = 20;
 /// Widest box of a line in the Lyrics view.
 const LYRIC_MAX_W: f32 = 520.0;
 
-/// The side list is there in a window at least this wide, DIPs.
-pub const SIDE_MIN_W: f32 = 540.0;
-/// What a narrower window becomes when the side list is switched on.
-pub const SIDE_START_W: f32 = 600.0;
+/// A list narrower than this shows no artists beside the titles.
+pub const ARTIST_LIST_W: f32 = 290.0;
 
 /// Width of the side list (with the line at its right) in a window `w` wide:
 /// a third, but no less and no more than names need.
 pub fn side_width(w: f32) -> f32 {
-    (w / 3.0).round().clamp(180.0, 280.0)
+    (w / 3.0).round().clamp(132.0, 280.0)
 }
 
 /// Height of the update banner (the info bar under the title bar), DIPs,
@@ -224,12 +222,11 @@ mod tests {
 
     #[test]
     fn the_side_list_leaves_room_for_the_songs() {
-        assert_eq!(side_width(SIDE_START_W), 200.0);
-        for w in SIDE_MIN_W as i32..3000 {
+        assert_eq!(side_width(600.0), 200.0);
+        for w in MIN_W as i32..3000 {
             let w = w as f32;
-            // The toolbar and the rows keep what the narrowest window has.
-            assert!(w - side_width(w) >= MIN_W, "{w}");
-            assert!((180.0..=280.0).contains(&side_width(w)), "{w}");
+            assert!(w - side_width(w) >= 1.5 * side_width(w), "{w}");
+            assert!((132.0..=280.0).contains(&side_width(w)), "{w}");
         }
     }
 

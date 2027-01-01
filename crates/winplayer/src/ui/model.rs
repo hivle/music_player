@@ -693,8 +693,6 @@ pub enum Command {
     SetGlobalKeys(bool),
     /// "Side list" on / off.
     SetSideList(bool),
-    /// The window has room for the side list and it is switched on, or not.
-    SideRoom(bool),
     /// "Artists tab" on / off.
     SetArtistsTab(bool),
     /// "Jumping bars" on / off.

@@ -361,7 +361,6 @@ pub struct FakeModel {
     started: Option<(Instant, f64)>,
     list_cache: RefCell<Option<Rc<ListData>>>,
     list_gen: u64,
-    side_room: bool,
     covers: RefCell<HashMap<(CoverId, u32), Rc<CoverImage>>>,
     /// Somebody looks at the jumping bars (for tests).
     pub watched: Cell<bool>,
@@ -475,7 +474,6 @@ impl FakeModel {
             started: None,
             list_cache: RefCell::new(None),
             list_gen: 1,
-            side_room: false,
             covers: RefCell::new(HashMap::new()),
             watched: Cell::new(false),
             log: Vec::new(),
@@ -854,7 +852,7 @@ impl FakeModel {
     /// The side list came or went: beside it a page is always open.
     fn fix_side(&mut self) {
         let v = &mut self.view;
-        v.side = self.side_room && self.settings.side_list && {
+        v.side = self.settings.side_list && {
             matches!(v.tab, Tab::Playlist | Tab::Albums | Tab::Artists)
         };
         let at = self.playing.map_or(0, |s| s.0);
@@ -1484,10 +1482,6 @@ impl ViewModel for FakeModel {
             }
             Command::SetSideList(on) => {
                 self.settings.side_list = on;
-                self.fix_side();
-            }
-            Command::SideRoom(on) => {
-                self.side_room = on;
                 self.fix_side();
             }
             Command::SetArtistsTab(on) => self.settings.artists_tab = on,

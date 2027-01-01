@@ -315,9 +315,18 @@ impl List {
         self.tops.last().copied().unwrap_or(0.0)
     }
 
+    /// Width of the scroll bar: it is there if the rows need one.
+    fn sb_w(&self) -> f32 {
+        if self.content_h() > self.base.rect.h() {
+            SCROLL_W
+        } else {
+            0.0
+        }
+    }
+
     fn list_rect(&self) -> Rect {
         let r = self.base.rect;
-        Rect::new(r.l, r.t, r.r - SCROLL_W, r.b)
+        Rect::new(r.l, r.t, r.r - self.sb_w(), r.b)
     }
 
     /// How much wider the rows are than in the design (338 wide list).
@@ -327,7 +336,7 @@ impl List {
 
     fn sb_rect(&self) -> Rect {
         let r = self.base.rect;
-        Rect::new(r.r - SCROLL_W, r.t, r.r, r.b)
+        Rect::new(r.r - self.sb_w(), r.t, r.r, r.b)
     }
 
     /// Call after the rectangle changed.
@@ -587,7 +596,9 @@ impl List {
                 let cov = Rect::xywh(r.l + 8.0, (inner.cy() - 11.0).round(), 22.0, 22.0);
                 draw::cover(p, &self.sh, *cover, cov, self.scale, Frame::Flat);
                 let bold = TextStyle::role(Font::GroupTitle);
-                let tw = draw::text_w(title, &bold).min(170.0 + self.stretch());
+                // (A narrow list: the artist gets what the title can spare.)
+                let most = (170.0 + self.stretch()).min(r.w() - 38.0 - 60.0);
+                let tw = draw::text_w(title, &bold).min(most);
                 let ty = (inner.cy() - 8.0).round();
                 p.text_drop(
                     title,
@@ -733,7 +744,7 @@ impl List {
                 let at = Rect::xywh(r.l + 8.0, (r.cy() - side / 2.0).round(), side, side);
                 icons::draw(p, icon, at, col.text);
                 let mut right = r.r - 8.0;
-                if !new {
+                if !new && r.w() >= 140.0 {
                     let n = text::count(e.songs);
                     let meta = TextStyle::role(Font::AlbumMeta).right().no_ellipsis();
                     let w = draw::text_w(&n, &meta).ceil() + 1.0;
@@ -805,7 +816,8 @@ impl List {
                 };
                 // Songs / History: the artist column, wider in a wider list.
                 let artist_l = r.r - 44.0 - metrics::artist_column(self.stretch());
-                let title_r = if art { artist_l - 8.0 } else { r.r - 44.0 };
+                let by = art && self.base.rect.w() >= metrics::ARTIST_LIST_W;
+                let title_r = if by { artist_l - 8.0 } else { r.r - 44.0 };
                 let title_l = r.l + 38.0;
                 let mut title_end = title_r;
                 // History: how often that day, right after the title, which
@@ -835,7 +847,7 @@ impl List {
                     col.text,
                     col.drop,
                 );
-                if art {
+                if by {
                     p.text_drop(
                         artist,
                         Rect::new(artist_l, ty, r.r - 44.0, ty + 20.0),
@@ -938,7 +950,9 @@ impl Widget for List {
         }
         p.pop_clip();
         let sr = self.sb_rect();
-        skin::scrollbar(p, sr, self.sb.thumb(sr), self.sb.hover, self.sb.pressed);
+        if !sr.is_empty() {
+            skin::scrollbar(p, sr, self.sb.thumb(sr), self.sb.hover, self.sb.pressed);
+        }
     }
 
     fn mouse_move(&mut self, cx: &mut Cx, x: f32, y: f32) {
@@ -1329,5 +1343,10 @@ mod tests {
         assert!(l.selection().rows.is_empty());
         // "New playlist…" is not a playlist.
         assert!(l.selectable(4) && !l.selectable(5));
+        // The scroll bar is there only if the rows need it.
+        assert_eq!(l.list_rect().r, 200.0 - SCROLL_W);
+        l.set_data(data(1, Some(1)));
+        assert_eq!((l.list_rect().r, l.sb_rect().w()), (200.0, 0.0));
+        assert!(!l.sb_rect().contains(199.0, 10.0));
     }
 }
