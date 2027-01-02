@@ -108,8 +108,10 @@ pub const VARIOUS_ARTISTS: &str = "Various Artists";
 
 /// First line of an index file. The C++ app wrote `WPLIBINDEX 1` to
 /// `library.idx`; this format lives in its own file and is never mixed.
-const INDEX_HEADER: &str = "WPLIBINDEX-RS 1";
-const INDEX_FIELDS: usize = 16;
+const INDEX_HEADER: &str = "WPLIBINDEX-RS 2";
+/// Versions up to 2.1.26: records without the last field.
+const INDEX_HEADER_1: &str = "WPLIBINDEX-RS 1";
+const INDEX_FIELDS: usize = 17;
 /// Index files larger than this are not loaded (20 000 tracks take ~4 MB).
 const INDEX_READ_LIMIT: u64 = 256 << 20;
 /// Times and durations above this (ms, ~31 years) are corrupt.
@@ -594,6 +596,7 @@ fn take_props(t: &mut TrackInfo, r: &TagFields) {
     t.bitrate = positive(r.bitrate);
     t.sample_rate = positive(r.sample_rate);
     t.channels = positive(r.channels);
+    t.bits = positive(r.bits);
     t.state = TrackState::Loaded;
 }
 
@@ -678,6 +681,7 @@ fn same_track(a: &TrackInfo, b: &TrackInfo) -> bool {
         && a.bitrate == b.bitrate
         && a.sample_rate == b.sample_rate
         && a.channels == b.channels
+        && a.bits == b.bits
         && a.state == b.state
 }
 
@@ -1457,7 +1461,15 @@ impl Library {
         self.scan = Arc::clone(&state);
 
         let mut known = IdMap::with_capacity_and_hasher(self.tracks.len(), IdBuild::default());
-        for (t, m) in self.tracks.iter().zip(&self.meta) {
+        // (Not those of an older index that lack something: all of them come
+        // from the scan, read or from the cache.)
+        let loaded = |t: &TrackInfo| t.state == TrackState::Loaded;
+        for (t, m) in self
+            .tracks
+            .iter()
+            .zip(&self.meta)
+            .filter(|(t, _)| loaded(t))
+        {
             known.insert(m.hash, known_value(m.mtime, t.cue));
         }
         let job = ScanJob {
@@ -1865,7 +1877,9 @@ impl Library {
         let data = paths::read_file(file, INDEX_READ_LIMIT)?;
         let mut lines = data.split(|&b| b == b'\n');
         let header = lines.next().unwrap_or_default();
-        if header.strip_suffix(b"\r").unwrap_or(header) != INDEX_HEADER.as_bytes() {
+        let header = header.strip_suffix(b"\r").unwrap_or(header);
+        let old = header == INDEX_HEADER_1.as_bytes();
+        if !old && header != INDEX_HEADER.as_bytes() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "not a library index of this version",
@@ -1880,8 +1894,8 @@ impl Library {
         let mut seen = IdSet::with_capacity_and_hasher(records.len(), IdBuild::default());
         for line in records {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
-            let Some((t, mtime)) = std::str::from_utf8(line).ok().and_then(parse_index_record)
-            else {
+            let record = std::str::from_utf8(line).ok();
+            let Some((t, mtime)) = record.and_then(|l| parse_index_record(l, old)) else {
                 continue;
             };
             let hash = track_hash(&t.path, t.start);
@@ -1902,7 +1916,8 @@ impl Library {
 // ---------------------------------------------------------------------------
 // Index records
 //   path mtime cue start_ms end_ms title artist album album_artist year disc
-//   track duration_ms bitrate sample_rate channels   (tab-separated, \-escaped)
+//   track duration_ms bitrate sample_rate channels bits   (tab-separated,
+//   \-escaped; bits is "-" for a track whose file has to be read again)
 // ---------------------------------------------------------------------------
 
 fn push_escaped(out: &mut String, s: &str) {
@@ -1978,7 +1993,7 @@ fn push_index_record(out: &mut String, t: &TrackInfo, mtime: i64) {
         out.push('\t');
         push_escaped(out, s);
     }
-    let _ = writeln!(
+    let _ = write!(
         out,
         "\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         positive(t.year),
@@ -1989,20 +2004,27 @@ fn push_index_record(out: &mut String, t: &TrackInfo, mtime: i64) {
         positive(t.sample_rate),
         positive(t.channels)
     );
+    let _ = match t.state {
+        TrackState::Unloaded => writeln!(out, "\t-"),
+        _ => writeln!(out, "\t{}", positive(t.bits)),
+    };
 }
 
-/// One index record → the track and its file's mtime.
-fn parse_index_record(line: &str) -> Option<(TrackInfo, i64)> {
+/// One index record → the track and its file's mtime. `old`: one without
+/// the bits. Where those are missing the track is `Unloaded`: what shows it
+/// reads its tags, and so does the next scan.
+fn parse_index_record(line: &str, old: bool) -> Option<(TrackInfo, i64)> {
     let mut f = [""; INDEX_FIELDS];
+    let fields = INDEX_FIELDS - usize::from(old);
     let mut n = 0;
     for part in line.split('\t') {
-        if n == INDEX_FIELDS {
+        if n == fields {
             return None;
         }
         f[n] = part;
         n += 1;
     }
-    if n != INDEX_FIELDS {
+    if n != fields {
         return None;
     }
     let path = unescape(f[0]).filter(|p| !p.is_empty())?;
@@ -2011,6 +2033,12 @@ fn parse_index_record(line: &str) -> Option<(TrackInfo, i64)> {
         "1" => true,
         "0" => false,
         _ => return None,
+    };
+    let bits = match f[16] {
+        "" if old && tags::may_have_bits(&path) => None,
+        "" if old => Some(0),
+        "-" => None,
+        n => Some(parse_count(n)?),
     };
     let (start_ms, end_ms) = (parse_ms(f[3])?, parse_ms(f[4])?);
     let mut t = TrackInfo {
@@ -2027,7 +2055,12 @@ fn parse_index_record(line: &str) -> Option<(TrackInfo, i64)> {
         bitrate: parse_count(f[13])?,
         sample_rate: parse_count(f[14])?,
         channels: parse_count(f[15])?,
-        state: TrackState::Loaded,
+        bits: bits.unwrap_or(0),
+        state: if bits.is_some() {
+            TrackState::Loaded
+        } else {
+            TrackState::Unloaded
+        },
         ..TrackInfo::default()
     };
     if cue {

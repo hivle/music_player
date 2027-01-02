@@ -1975,15 +1975,18 @@ impl PopupWin {
                 r.r - 1.0 - 6.0 - tw - 6.0
             };
             let st = TextStyle::role(Font::MenuItem);
+            let bw = draw::badge_w(row.quality);
             let tw = draw::text_w(&row.title, &st);
-            let room = right - x0;
+            let room = right - x0 - bw;
             p.text(
                 &row.title,
-                Rect::new(x0, top, right, top + 24.0),
+                Rect::new(x0, top, right - bw, top + 24.0),
                 &st,
                 t.c(C::MenuText),
             );
-            let aw = room - tw - 4.0;
+            draw::badge(p, row.quality, x0 + tw.min(room), top + 12.0, None);
+            let tw = tw + if bw > 0.0 { bw + 2.0 } else { 0.0 };
+            let aw = right - x0 - tw - 4.0;
             if aw >= 40.0 && !row.artist.is_empty() {
                 p.text(
                     &row.artist,

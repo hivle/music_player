@@ -734,6 +734,7 @@ impl List {
                 artist,
                 seconds,
                 cover,
+                quality,
                 played_at,
                 plays,
             } => {
@@ -772,15 +773,18 @@ impl List {
                 let artist_l = r.r - 44.0 - metrics::artist_column(self.stretch());
                 let title_r = if art { artist_l - 8.0 } else { r.r - 44.0 };
                 let title_l = r.l + 38.0;
-                let mut title_end = title_r;
-                // History: how often that day, right after the title, which
-                // is cut to leave it its room.
+                // The badge right after the title, which is cut to leave it
+                // its room.
+                let bw = draw::badge_w(*quality);
+                let mut title_end = (title_r - bw).max(title_l);
+                let tw = draw::text_w(title, &fs).ceil();
+                // History: how often that day, after that.
                 if *plays > 1 {
                     let s = text::plays(*plays);
                     let st2 = TextStyle::role(Font::AlbumMeta).no_ellipsis();
                     let w = draw::text_w(&s, &st2).ceil() + 1.0;
-                    title_end = (title_r - w - 6.0).max(title_l);
-                    let x = (title_l + draw::text_w(title, &fs).ceil() + 6.0).min(title_end + 6.0);
+                    title_end = (title_end - w - 6.0).max(title_l);
+                    let x = (title_l + tw).min(title_end) + bw + 6.0;
                     p.text_drop(
                         &s,
                         Rect::new(x, ty, x + w, ty + 20.0),
@@ -800,6 +804,8 @@ impl List {
                     col.text,
                     col.drop,
                 );
+                let one = st.selected.then(|| t.c(C::RowSelText));
+                draw::badge(p, *quality, (title_l + tw).min(title_end), ty + 10.0, one);
                 if art {
                     p.text_drop(
                         artist,
@@ -1241,6 +1247,7 @@ mod tests {
             artist: "Artist".into(),
             seconds: 100,
             cover: CoverId::NONE,
+            quality: None,
             played_at: at.into(),
             plays,
         };

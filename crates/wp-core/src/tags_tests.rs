@@ -748,6 +748,7 @@ fn sample_result(title: &str, n: i32) -> TagFields {
         bitrate: 320,
         sample_rate: 44100,
         channels: 2,
+        bits: n % 2 * 16,
     }
 }
 
@@ -758,6 +759,7 @@ fn same(a: &TagFields, b: &TagFields) -> bool {
         && a.track_no == b.track_no
         && (a.duration - b.duration).abs() < 0.0015
         && a.bitrate == b.bitrate
+        && a.bits == b.bits
         && a.sample_rate == b.sample_rate
         && a.channels == b.channels
         && a.album_artist == b.album_artist
@@ -818,7 +820,7 @@ fn cache_save_load_round_trip() {
         c.save().expect("save");
     }
     let raw = fs::read(&file).expect("cache file");
-    assert!(raw.starts_with(b"WPTAGCACHE-RS 1\n"));
+    assert!(raw.starts_with(b"WPTAGCACHE-RS 2\n"));
     assert!(!paths::exists(&format!("{file}.tmp")));
 
     let c = TagCache::new();
@@ -937,6 +939,52 @@ fn cache_tolerates_corruption() {
     assert_eq!(out.artist, "周");
     assert_eq!(c.lookup("/truncated.mp3", st(1, 5)), None);
     assert_eq!(c.lookup("/badesc.mp3", st(1, 5)), None);
+}
+
+#[test]
+fn bits_of_lossless_files_only() {
+    for (name, bits) in [
+        ("tagged.flac", 16),
+        ("base.wav", 16),
+        ("tagged.aiff", 16),
+        ("base.mp3", 0),
+        ("tagged.m4a", 0), // AAC
+        ("tagged.ogg", 0),
+        ("tagged.opus", 0),
+    ] {
+        assert_eq!(must_read(name).bits, bits, "{name}");
+    }
+}
+
+#[test]
+fn cache_of_the_version_before() {
+    // Its records lack the bits per sample: the files that may have some
+    // are read again, the others are kept.
+    let d = TempDir::new("cache_v1");
+    let file = d.path("tagcache.rs.txt");
+    let rest = "\t1\t2\t1\tt\ta\tal\t1\t1000\t320\t44100\t2\taa\t2000\t1\n";
+    fs::write(
+        &file,
+        format!(
+            "WPTAGCACHE-RS 1\n/a.mp3{rest}/b.flac{rest}/c.M4A{rest}/d.opus{rest}\
+             /e.flac\t1\t2\t0\t\t\t\t0\t0\t0\t0\t0\t\t0\t0\n"
+        ),
+    )
+    .unwrap();
+    let c = TagCache::new();
+    c.load(&file).expect("load");
+    let hit = |p: &str| c.lookup(p, st(1, 2));
+    assert_eq!(hit("/a.mp3").expect("hit").expect("tags").bitrate, 320);
+    assert!(hit("/d.opus").is_some());
+    assert_eq!(hit("/e.flac"), Some(None)); // not audio: still so
+    assert!(hit("/b.flac").is_none() && hit("/c.M4A").is_none());
+    // Written in the new format, with them.
+    c.store("/b.flac", st(1, 2), Some(&sample_result("b", 1)));
+    c.save().expect("save");
+    let c = TagCache::new();
+    c.load(&file).expect("load");
+    assert_eq!(c.len(), 4);
+    assert_eq!(c.lookup("/b.flac", st(1, 2)).unwrap().unwrap().bits, 16);
 }
 
 #[test]
@@ -1434,13 +1482,14 @@ fn cache_records_fuzz() {
             bitrate: 320,
             sample_rate: 48000,
             channels: 2,
+            bits: 16,
         }),
         used: false,
     };
     let mut line = String::new();
     push_record(&mut line, "C:\\Music\\a.mp3", &entry);
     let line = line.trim_end_matches('\n').to_owned();
-    assert!(parse_record(&line).is_some());
+    assert!(parse_record(&line, false).is_some());
     let pieces: &[&[u8]] = &[
         b"\t",
         b"\\",
@@ -1478,10 +1527,10 @@ fn cache_records_fuzz() {
         let Ok(s) = std::str::from_utf8(&b) else {
             continue;
         };
-        if let Some((path, e)) = parse_record(s) {
+        if let Some((path, e)) = parse_record(s, false) {
             let mut again = String::new();
             push_record(&mut again, &path, &e);
-            let (p2, e2) = parse_record(again.trim_end_matches('\n')).unwrap();
+            let (p2, e2) = parse_record(again.trim_end_matches('\n'), false).unwrap();
             assert_eq!(p2, path);
             assert!(e2.size == e.size && e2.mtime == e.mtime && same_tags(&e2.tags, &e.tags));
         }

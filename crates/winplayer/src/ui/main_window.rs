@@ -100,6 +100,42 @@ impl Widget for Hotspot {
     }
 }
 
+/// A place in the header that only has a tooltip: the window is dragged by it
+/// as by what is around it.
+struct Tip {
+    base: WidgetBase,
+}
+
+impl Widget for Tip {
+    fn base(&self) -> &WidgetBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut WidgetBase {
+        &mut self.base
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn paint(&self, _p: &mut Painter) {}
+    fn hit_test(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+    fn tip_only(&self, x: f32, y: f32) -> bool {
+        self.base.rect.contains(x, y)
+    }
+}
+
+/// How wide the title in the header is, with `room` for it and its badge,
+/// and the badge.
+fn header_title(n: &NowPlaying, room: f32) -> (f32, f32) {
+    let badge = draw::badge_w(n.quality);
+    let w = draw::text_w(&n.title, &TextStyle::role(Font::HeaderTitle)).ceil();
+    (w.min(room - badge), (badge - draw::BADGE_GAP).max(0.0))
+}
+
 /// A name in the header that leads to its album or artist: underlined under
 /// the pointer. (The window paints the text.)
 struct Link {
@@ -419,6 +455,7 @@ struct Ids {
     cover: Option<WidgetId>,
     /// The [`Link`]s: title, album, artists.
     links: [Option<WidgetId>; 6],
+    badge: Option<WidgetId>,
     lcd: Option<WidgetId>,
     lline: Option<WidgetId>,
     seek: Option<WidgetId>,
@@ -727,6 +764,10 @@ impl MainWin {
                 to: None,
             }));
         }
+        // The badge after the title: what is known of the sound.
+        ids.badge = Some(ui.add(Tip {
+            base: WidgetBase::new(Rect::default()),
+        }));
         ids.lcd = Some(ui.add(Lcd::new(c(80.0, 72.0, 250.0, 26.0))));
         let mut ll = LyricLine::new(c(8.0, 104.0, 322.0, 22.0));
         ll.base.tooltip = tr("Show full lyrics", "显示完整歌词").into();
@@ -867,6 +908,21 @@ impl MainWin {
                 links.push((c(l, y + self.top, r - l, h), to, tip));
             }
         };
+        if let (Some(id), Some(n)) = (self.ids.badge, &s.now) {
+            let (end, w) = header_title(n, right - 80.0);
+            ui.set_visible(id, w > 0.0);
+            ui.set_rect(
+                id,
+                c(80.0 + end + draw::BADGE_GAP, 34.0 + self.top, w, 16.0),
+            );
+            let other = ui.get::<Tip>(id).is_some_and(|t| t.base.tooltip != n.sound);
+            if other {
+                ui.update::<Tip, _>(id, |t| t.base.tooltip.clone_from(&n.sound));
+                ui.refresh_tooltip(); // the pointer may be on it
+            }
+        } else if let Some(id) = self.ids.badge {
+            ui.set_visible(id, false);
+        }
         if let Some(n) = &s.now {
             let meta = TextStyle::role(Font::HeaderMeta);
             // Where `text[at]` begins and how wide it is. (Measured to its
@@ -877,7 +933,7 @@ impl MainWin {
             };
             if n.album_page {
                 let tip = tr("Go to the album", "转到专辑");
-                let w = draw::text_w(&n.title, &TextStyle::role(Font::HeaderTitle));
+                let (w, _) = header_title(n, right - 80.0);
                 add(80.0, 33.0, w, 18.0, Command::PlayingAlbum, tip.into());
                 let (artist, before) = if n.artist.is_empty() {
                     (0.0, "")
@@ -1827,9 +1883,11 @@ impl MainWin {
         match &s.now {
             Some(n) => {
                 draw::cover(p, &self.sh, n.cover, cov, scale, Frame::Raised);
+                let (end, _) = header_title(n, tw);
+                draw::badge(p, n.quality, 81.0 + end, 43.0 + top, None);
                 p.text_drop(
                     &n.title,
-                    c(80.0, 33.0, tw, 18.0),
+                    c(80.0, 33.0, tw - draw::badge_w(n.quality), 18.0),
                     &TextStyle::role(Font::HeaderTitle),
                     t.c(C::HeaderTitle),
                     drop,

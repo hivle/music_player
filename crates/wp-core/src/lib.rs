@@ -9,11 +9,13 @@
 //! `cargo test -p wp-core --no-default-features --features lrc`.
 #![forbid(unsafe_code)]
 
+mod alac;
 pub mod artists;
 pub mod formats;
 mod ogg;
 pub mod paths;
 mod pinyin;
+pub mod quality;
 pub mod settings;
 pub mod text;
 pub mod track;

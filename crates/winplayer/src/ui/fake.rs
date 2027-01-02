@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use wp_core::quality::Quality;
 
 use super::model::*;
 use super::text::{title_starts, tr};
@@ -371,6 +372,16 @@ impl Default for FakeModel {
     }
 }
 
+/// Most songs are lossless; some albums are Hi-Res, MP3 or ordinary.
+fn quality_of(s: Song) -> Option<Quality> {
+    match s.0 % 5 {
+        1 => Some(Quality::HiRes),
+        2 => Some(Quality::High),
+        3 => None,
+        _ => Some(Quality::Lossless),
+    }
+}
+
 impl FakeModel {
     /// The mockup's state: "Chill 放松" playing 纸飞机与灯塔 at 1:23 (frozen
     /// there), Repeat all, volume 70 %.
@@ -653,6 +664,7 @@ impl FakeModel {
             artist: artist_of(s).into(),
             seconds: secs(t.1),
             cover: cover_of(s.0),
+            quality: quality_of(s),
             played_at: played_at.into(),
             plays: 0,
         }
@@ -905,6 +917,7 @@ impl SongSource for FakeModel {
             title: ALBUMS[s.0].tracks[s.1].0.into(),
             artist: artist_of(s).into(),
             seconds: secs(ALBUMS[s.0].tracks[s.1].1),
+            quality: quality_of(s),
         })
         .collect()
     }
@@ -950,6 +963,8 @@ impl ViewModel for FakeModel {
             credits: std::iter::once(0..artist_of(s).len()).collect(),
             year: a.year,
             cover: cover_of(s.0),
+            quality: quality_of(s),
+            sound: "FLAC · 16-bit · 44.1 kHz · 912 kbps".into(),
             lrc_name: format!("{title}.lrc"),
             from: self.queue_name.clone(),
             index: self.queue.iter().position(|x| *x == s).map_or(0, |i| i + 1),
@@ -986,6 +1001,7 @@ impl ViewModel for FakeModel {
                     artist: artist_of(s).into(),
                     seconds: secs(ALBUMS[s.0].tracks[s.1].1),
                     cover: cover_of(s.0),
+                    quality: quality_of(s),
                 })
                 .collect(),
             total: rest.len(),

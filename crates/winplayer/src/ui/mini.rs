@@ -9,6 +9,7 @@
 use std::any::Any;
 use std::rc::Rc;
 
+use wp_core::quality::Quality;
 use wp_ui::bars::{self as wp_bars, Bars};
 use wp_ui::geom::Rect;
 use wp_ui::gfx::TextStyle;
@@ -37,6 +38,8 @@ use super::text::{self, tr};
 struct MiniLcd {
     base: WidgetBase,
     title: String,
+    /// The badge after the title.
+    quality: Option<Quality>,
     artist: String,
     elapsed: String,
     progress: f32,
@@ -196,12 +199,12 @@ impl Widget for MiniLcd {
                 return;
             }
         }
-        p.text(
-            &self.title,
-            Rect::new(l, top, r, top + 16.0),
-            &TextStyle::role(Font::MiniTitle),
-            t.c(C::LcdText),
-        );
+        let st = TextStyle::role(Font::MiniTitle);
+        let title_r = r - draw::badge_w(self.quality);
+        let title = Rect::new(l, top, title_r, top + 16.0);
+        p.text(&self.title, title, &st, t.c(C::LcdText));
+        let end = (l + draw::text_w(&self.title, &st).ceil()).min(title_r);
+        draw::badge(p, self.quality, end, title.cy(), Some(t.c(C::LcdText2)));
         let segw = seg7::width_for_height(&self.elapsed, TIME_H);
         if self.bars.is_none() {
             p.text(
@@ -316,6 +319,7 @@ impl MiniWin {
         ids.lcd = Some(ui.add(MiniLcd {
             base: WidgetBase::new(c(63.0, 7.0, 124.0, 48.0)),
             title: String::new(),
+            quality: None,
             artist: String::new(),
             elapsed: "--:--".into(),
             progress: 0.0,
@@ -375,6 +379,11 @@ impl MiniWin {
             };
             ui.update::<MiniLcd, _>(id, |l| {
                 l.title = title;
+                l.quality = s
+                    .now
+                    .as_ref()
+                    .filter(|_| !p.no_sound)
+                    .and_then(|n| n.quality);
                 l.artist = artist;
             });
             self.show_bars(ui, s, p);
@@ -784,6 +793,7 @@ mod tests {
         let mut lcd = MiniLcd {
             base: WidgetBase::new(c(63.0, 7.0, 124.0, 48.0)),
             title: String::new(),
+            quality: None,
             artist: String::new(),
             elapsed: String::new(),
             progress: 0.0,

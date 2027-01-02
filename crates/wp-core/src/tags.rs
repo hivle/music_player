@@ -415,7 +415,7 @@ impl Parsed {
                     None,
                     None,
                     some(t.sample_rate),
-                    None,
+                    (t.bits > 0).then_some(t.bits),
                     channels,
                     None,
                 )
@@ -1233,6 +1233,15 @@ fn read_impl(path: &str) -> Result<TagFields, ReadError> {
     );
     r.sample_rate = clamp(props.sample_rate().unwrap_or(0));
     r.channels = props.channels().map_or(0, i32::from);
+    let bits = props.bit_depth().or_else(|| match p {
+        // Not AAC, or ALAC it did not understand.
+        Parsed::Mp4(f) if f.properties().codec().is_none() => {
+            let file = File::open(Path::new(path)).ok()?;
+            crate::alac::bits(&mut BufReader::new(file))
+        }
+        _ => None,
+    });
+    r.bits = bits.map_or(0, i32::from);
     Ok(r)
 }
 
@@ -1670,8 +1679,10 @@ pub const CACHE_FILE_NAME: &str = "tagcache.rs.txt";
 
 /// First line of a cache file. The C++ app's `tagcache.txt` used
 /// `WPTAGCACHE 2`; this format lives in a separate file and is never mixed.
-const CACHE_HEADER: &str = "WPTAGCACHE-RS 1";
-const CACHE_FIELDS: usize = 15;
+const CACHE_HEADER: &str = "WPTAGCACHE-RS 2";
+/// Versions up to 2.1.26: records without the last field.
+const CACHE_HEADER_1: &str = "WPTAGCACHE-RS 1";
+const CACHE_FIELDS: usize = 16;
 /// Entries for files not seen in this session (deleted, moved, in playlists
 /// that were removed) pile up as a library changes. Once a cache is this
 /// large and mostly such entries, `save` drops them.
@@ -1737,6 +1748,7 @@ fn same_tags(a: &Option<TagFields>, b: &Option<TagFields>) -> bool {
                 && a.bitrate == b.bitrate
                 && a.sample_rate == b.sample_rate
                 && a.channels == b.channels
+                && a.bits == b.bits
         }
         _ => false,
     }
@@ -1793,18 +1805,20 @@ fn parse_count(s: &str) -> Option<i32> {
 }
 
 /// One record: path size mtime ok title artist album track duration_ms
-/// bitrate sample_rate channels album_artist year disc_no.
-fn parse_record(line: &str) -> Option<(String, CacheEntry)> {
+/// bitrate sample_rate channels album_artist year disc_no bits. `old`: without
+/// the bits.
+fn parse_record(line: &str, old: bool) -> Option<(String, CacheEntry)> {
     let mut f = [""; CACHE_FIELDS];
+    let fields = CACHE_FIELDS - usize::from(old);
     let mut n = 0;
     for part in line.split('\t') {
-        if n == CACHE_FIELDS {
+        if n == fields {
             return None;
         }
         f[n] = part;
         n += 1;
     }
-    if n != CACHE_FIELDS {
+    if n != fields {
         return None;
     }
     let path = unescape(f[0]).filter(|p| !p.is_empty())?;
@@ -1830,6 +1844,7 @@ fn parse_record(line: &str) -> Option<(String, CacheEntry)> {
         album_artist: unescape(f[12])?,
         year: parse_count(f[13])?,
         disc_no: parse_count(f[14])?,
+        bits: if old { 0 } else { parse_count(f[15])? },
     };
     Some((
         path,
@@ -1868,7 +1883,13 @@ fn push_record(out: &mut String, path: &str, e: &CacheEntry) {
         t.channels.max(0)
     );
     push_escaped(out, &t.album_artist);
-    let _ = writeln!(out, "\t{}\t{}", t.year.max(0), t.disc_no.max(0));
+    let _ = writeln!(
+        out,
+        "\t{}\t{}\t{}",
+        t.year.max(0),
+        t.disc_no.max(0),
+        t.bits.max(0)
+    );
 }
 
 /// An Ogg file in which nothing was found. Versions up to 2.1.12 overlooked
@@ -1883,6 +1904,25 @@ fn untagged_ogg(path: &str, tags: &Option<TagFields>) -> bool {
         )
 }
 
+/// Whether files of this kind may have bits per sample ([`TagFields::bits`]),
+/// which versions up to 2.1.26 did not read: one of those is read again.
+pub(crate) fn may_have_bits(path: &str) -> bool {
+    matches!(
+        paths::extension_lower(path).as_str(),
+        ".flac"
+            | ".wav"
+            | ".wave"
+            | ".aif"
+            | ".aiff"
+            | ".alac"
+            | ".m4a"
+            | ".m4b"
+            | ".mp4"
+            | ".ogg"
+            | ".oga"
+    )
+}
+
 impl TagCache {
     /// An empty cache with no file.
     pub fn new() -> TagCache {
@@ -1893,14 +1933,16 @@ impl TagCache {
     /// already stored win: they are newer). Fails if the file is missing,
     /// unreadable or not a cache of this version (`InvalidData`); the file is
     /// still remembered, so the next [`save`](Self::save) replaces it.
-    /// Corrupt records are skipped. A cache that was clean stays clean.
+    /// Corrupt records are skipped. Of a cache of the version before, the
+    /// files that version did not read all of are left out. A cache that was clean stays clean.
     pub fn load(&self, file: &str) -> io::Result<()> {
         lock(&self.state).file = file.to_owned();
         let data = paths::read_file(file, CACHE_READ_LIMIT)?;
         let mut lines = data.split(|&b| b == b'\n');
         let header = lines.next().unwrap_or_default();
         let header = header.strip_suffix(b"\r").unwrap_or(header);
-        if header != CACHE_HEADER.as_bytes() {
+        let old = header == CACHE_HEADER_1.as_bytes();
+        if !old && header != CACHE_HEADER.as_bytes() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "not a tag cache of this version",
@@ -1919,8 +1961,9 @@ impl TagCache {
             let Ok(line) = std::str::from_utf8(line) else {
                 continue;
             };
-            if let Some((path, entry)) = parse_record(line) {
-                if untagged_ogg(&path, &entry.tags) {
+            if let Some((path, entry)) = parse_record(line, old) {
+                let lacks_bits = old && entry.tags.is_some() && may_have_bits(&path);
+                if lacks_bits || untagged_ogg(&path, &entry.tags) {
                     continue;
                 }
                 st.map.entry(path).or_insert(entry);

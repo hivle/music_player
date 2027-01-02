@@ -1,6 +1,7 @@
 //! Drawing helpers shared by the screens: covers, text measuring, the
 //! check mark.
 
+use wp_core::quality::Quality;
 use wp_ui::geom::Rect;
 use wp_ui::gfx::{self, TextStyle};
 use wp_ui::paint::{Painter, Stroke};
@@ -42,6 +43,53 @@ pub(super) fn cover(p: &mut Painter, sh: &Shared, id: CoverId, r: Rect, scale: f
 /// Text width in DIPs.
 pub(super) fn text_w(s: &str, st: &TextStyle) -> f32 {
     gfx::measure(s, st).0
+}
+
+const BADGE_PAD: f32 = 3.0;
+
+fn badge_text(q: Quality) -> (&'static str, TextStyle) {
+    let s = match q {
+        Quality::HiRes => "Hi-Res",
+        Quality::Lossless => "SQ",
+        Quality::High => "HQ",
+    };
+    (s, TextStyle::new(9.0).bold().center().no_ellipsis())
+}
+
+/// The room a song's badge takes after its title, with the gap before it.
+pub(super) fn badge_w(q: Option<Quality>) -> f32 {
+    q.map_or(0.0, |q| {
+        let (s, st) = badge_text(q);
+        BADGE_GAP + text_w(s, &st).ceil() + 2.0 * BADGE_PAD
+    })
+}
+
+/// The gap between a title and its badge.
+pub(super) const BADGE_GAP: f32 = 5.0;
+
+/// The badge of a song's quality after its title, which ends at `x`: on the
+/// selection and on the LCD in the colour of the text there.
+pub(super) fn badge(p: &mut Painter, q: Option<Quality>, x: f32, cy: f32, one: Option<Rgba>) {
+    let Some(q) = q else { return };
+    let (s, st) = badge_text(q);
+    let t = p.theme;
+    let col = one.unwrap_or_else(|| match q {
+        Quality::HiRes => t.c(C::HiRes),
+        Quality::Lossless => t.c(C::PlayingText),
+        Quality::High => t.c(C::Text2),
+    });
+    let l = (x + BADGE_GAP).round();
+    let w = badge_w(Some(q)) - BADGE_GAP;
+    let r = Rect::xywh(l, (cy - 6.0).round(), w, 12.0);
+    p.stroke_round(
+        r,
+        2.0,
+        Rgba {
+            a: col.a * 0.7,
+            ..col
+        },
+    );
+    p.text(s, Rect::new(r.l, r.cy() - 8.0, r.r, r.cy() + 8.0), &st, col);
 }
 
 /// A font role at its alternate (bold) weight.

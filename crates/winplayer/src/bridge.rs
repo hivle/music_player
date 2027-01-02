@@ -25,6 +25,7 @@ use wp_core::history::song_key;
 use wp_core::library::Library;
 use wp_core::paths;
 use wp_core::playlist::Playlist;
+use wp_core::quality;
 use wp_core::text;
 use wp_core::track::TrackInfo;
 
@@ -523,6 +524,7 @@ impl Bridge {
             artist: t.artist.clone(),
             seconds: track_seconds(t).round() as u32,
             cover: self.cover_id(&t.path),
+            quality: quality::of(t),
             played_at: String::new(),
             plays: 0,
         }
@@ -697,6 +699,7 @@ impl Bridge {
                         artist: t.artist.clone(),
                         seconds: track_seconds(t).round() as u32,
                         cover: self.cover_id(&t.path),
+                        quality: quality::of(t),
                         played_at: String::new(),
                         plays: 0,
                     });
@@ -791,6 +794,7 @@ impl Bridge {
                 seconds: track_seconds(t).round() as u32,
                 // Its own: songs of one album may have different ones.
                 cover: self.cover_id(&t.path),
+                quality: quality::of(t),
                 played_at: String::new(),
                 plays: 0,
             });
@@ -1205,6 +1209,7 @@ impl SongSource for Bridge {
                         title: track_title(t).to_owned(),
                         artist: t.artist.clone(),
                         seconds: track_seconds(t).round() as u32,
+                        quality: quality::of(t),
                     })
                 })
                 .collect()
@@ -1302,6 +1307,8 @@ impl ViewModel for Bridge {
                 credits: a.artists().credits(&t.artist),
                 year: if t.year > 0 { t.year } else { g.year },
                 cover: self.cover_id(&t.path),
+                quality: quality::of(t),
+                sound: quality::details(t),
                 lrc_name: a.lyrics_file_hint().unwrap_or_default(),
                 from: Self::source_name(a),
                 index: a.now_playing_row().map_or(0, |r| r + 1),
@@ -1338,6 +1345,7 @@ impl ViewModel for Bridge {
                         artist: t.artist.clone(),
                         seconds: track_seconds(t).round() as u32,
                         cover: self.cover_id(&t.path),
+                        quality: quality::of(t),
                     })
                     .collect(),
                 total: un.rows.len() + un.more,
@@ -1988,6 +1996,7 @@ mod tests {
                 artist: String::new(),
                 seconds: 0,
                 cover: cover_of(&s.rows[3]),
+                quality: Some(wp_core::quality::Quality::Lossless), // a WAV
                 played_at: String::new(),
                 plays: 0,
             }

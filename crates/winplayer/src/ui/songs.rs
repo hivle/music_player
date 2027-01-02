@@ -422,12 +422,10 @@ impl SongList {
         } else {
             TextStyle::role(Font::Row)
         };
-        p.text(
-            &row.title,
-            line(first.r + 6.0, artist_l - 6.0),
-            &st,
-            col.text,
-        );
+        let title = line(first.r + 6.0, artist_l - 6.0 - draw::badge_w(row.quality));
+        p.text(&row.title, title, &st, col.text);
+        let end = (title.l + draw::text_w(&row.title, &st).ceil()).min(title.r);
+        draw::badge(p, row.quality, end, title.cy(), None);
         if !row.artist.is_empty() {
             let st = TextStyle::role(Font::AlbumMeta);
             p.text(&row.artist, line(artist_l, time_l), &st, t.c(C::Text2));
@@ -484,6 +482,7 @@ mod tests {
                 title: s.1.clone(),
                 artist: String::new(),
                 seconds: 0,
+                quality: None,
             };
             self.songs.iter().skip(first).take(n).map(row).collect()
         }

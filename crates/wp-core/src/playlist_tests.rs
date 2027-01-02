@@ -1300,6 +1300,7 @@ fn tag_results_modify_only_what_is_saved() {
         bitrate: 320,
         sample_rate: 44_100,
         channels: 2,
+        bits: 16,
     };
     let v = pl.version();
     pl.apply_tags(a, &tags_a);
@@ -1523,6 +1524,7 @@ fn agreeing_tags(g: &mut Gen, t: &TrackInfo) -> TagFields {
         bitrate: g.below(2) as i32 * 320,
         sample_rate: g.below(2) as i32 * 44_100,
         channels: g.below(3) as i32,
+        bits: g.below(25) as i32,
     }
 }
 

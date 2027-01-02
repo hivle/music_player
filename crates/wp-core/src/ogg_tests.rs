@@ -137,6 +137,7 @@ fn flac_in_ogg() {
     let file = pages(1, &[&first, &c, &p, b"\xFF\xF8audio"]).concat();
     let t = read(&mut Cursor::new(file)).unwrap();
     assert_eq!((t.sample_rate, t.channels, t.duration), (44_100, 2, 10.0));
+    assert_eq!(t.bits, 16);
     assert_eq!(t.comments, [("TITLE".to_owned(), "Deep".to_owned())]);
     assert_eq!(t.pictures, [(3, JPEG.to_vec())]);
 }

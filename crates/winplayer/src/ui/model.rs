@@ -20,7 +20,9 @@
 pub use crate::app::{PlaylistSort, PlaylistView, Sleep};
 pub use crate::update::{Failure as UpdateFailure, Step as UpdateStep};
 use std::rc::Rc;
+
 pub use wp_core::library::AlbumSort;
+use wp_core::quality::Quality;
 
 pub use wp_core::lrc::Lyrics;
 
@@ -181,6 +183,10 @@ pub struct NowPlaying {
     pub year: i32,
     /// Its cover.
     pub cover: CoverId,
+    /// The badge after the title.
+    pub quality: Option<Quality>,
+    /// What is known of its sound ("FLAC · 16-bit · 44.1 kHz").
+    pub sound: String,
     /// The lyrics file the app looks for next to the song
     /// (`<file stem>.lrc`), shown when there are no lyrics.
     pub lrc_name: String,
@@ -227,6 +233,8 @@ pub enum Row {
         seconds: u32,
         /// Cover (Songs / History first column).
         cover: CoverId,
+        /// The badge after the title.
+        quality: Option<Quality>,
         /// History: the clock time it was played ("21:40").
         played_at: String,
         /// History: how often it was played that day (shown when more than
@@ -352,6 +360,8 @@ pub struct UpNextRow {
     pub seconds: u32,
     /// Cover.
     pub cover: CoverId,
+    /// The badge after the title.
+    pub quality: Option<Quality>,
 }
 
 /// The songs after the current one, in play order (follows Shuffle; songs
@@ -403,6 +413,8 @@ pub struct SongRow {
     pub artist: String,
     /// Length in seconds (0 = unknown).
     pub seconds: u32,
+    /// The badge after the title.
+    pub quality: Option<Quality>,
 }
 
 /// Settings shown in the settings menu.

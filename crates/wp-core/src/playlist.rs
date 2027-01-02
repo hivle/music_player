@@ -936,6 +936,7 @@ impl Playlist {
         take_int(&mut t.bitrate, tags.bitrate);
         take_int(&mut t.sample_rate, tags.sample_rate);
         take_int(&mut t.channels, tags.channels);
+        take_int(&mut t.bits, tags.bits);
         let seconds = if !t.cue {
             Some(tags.duration)
         } else if t.end <= 0.0 {

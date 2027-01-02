@@ -22,6 +22,8 @@ pub(crate) struct OggTags {
     pub sample_rate: u32,
     /// Of FLAC in Ogg (0 = unknown).
     pub channels: u8,
+    /// Bits per sample, of FLAC in Ogg (0 = unknown).
+    pub bits: u8,
     /// Seconds, of FLAC in Ogg (0 = unknown).
     pub duration: f64,
 }
@@ -114,6 +116,7 @@ impl OggTags {
                     ]);
                     self.sample_rate = (bits >> 44) as u32;
                     self.channels = ((bits >> 41) & 7) as u8 + 1;
+                    self.bits = ((bits >> 36) & 31) as u8 + 1;
                     let samples = bits & 0xF_FFFF_FFFF;
                     if self.sample_rate > 0 {
                         self.duration = samples as f64 / f64::from(self.sample_rate);

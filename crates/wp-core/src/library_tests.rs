@@ -1879,6 +1879,63 @@ fn perf_20k_tracks() {
 }
 
 #[test]
+fn index_of_the_version_before() {
+    // Without the bits per sample. It shows at once, and the next scan
+    // completes it, whether the tag cache knows the files by then or not.
+    let d = TempDir::new("index_v1");
+    let music = d.path("music");
+    copy_fixture(&d, "library/box_d1_t1.flac", "music/a.flac", 10);
+    mp3(&d, "music/b.mp3", 10, t("B", "X", "Y"));
+    let folders = vec![music];
+    let mut lib = Library::new();
+    lib.set_folders(folders.clone());
+    scan_and_apply(&mut lib, None);
+    let bits = |lib: &Library| {
+        let mut v: Vec<_> = lib.tracks().iter().map(|t| (t.bits, t.state)).collect();
+        v.sort_by_key(|x| x.0);
+        v
+    };
+    let whole = [(0, TrackState::Loaded), (16, TrackState::Loaded)];
+    assert_eq!(bits(&lib), whole);
+    let index = d.path("library.rs.idx");
+    lib.save_index(&index).unwrap();
+    let now = fs::read_to_string(&index).unwrap();
+    assert!(now.starts_with("WPLIBINDEX-RS 2\n"));
+    let mut before = String::from("WPLIBINDEX-RS 1\n");
+    for line in now.lines().skip(1) {
+        before.push_str(line.rsplit_once('\t').unwrap().0);
+        before.push('\n');
+    }
+    for known in [false, true] {
+        fs::write(&index, &before).unwrap();
+        let mut lib = Library::new();
+        lib.set_folders(folders.clone());
+        lib.load_index(&index).unwrap();
+        assert_eq!(lib.tracks().len(), 2);
+        assert!(bits(&lib).contains(&(0, TrackState::Unloaded)));
+        assert!(bits(&lib).contains(&(0, TrackState::Loaded)));
+        // Closed before the scan: it is still known that they are missing.
+        lib.save_index(&index).unwrap();
+        lib.load_index(&index).unwrap();
+        assert!(bits(&lib).contains(&(0, TrackState::Unloaded)));
+        let cache = Arc::new(TagCache::new());
+        if known {
+            for t in lib.tracks() {
+                let stat = paths::file_stat(&t.path).unwrap();
+                cache.store(&t.path, stat, tags::read(&t.path).as_ref());
+            }
+        }
+        scan_and_apply(&mut lib, Some(&cache));
+        assert_eq!(bits(&lib), whole, "{known}");
+        check_consistent(&lib);
+        // And from then on nothing changes.
+        let version = lib.version();
+        scan_and_apply(&mut lib, Some(&cache));
+        assert_eq!(lib.version(), version);
+    }
+}
+
+#[test]
 fn index_records_fuzz() {
     // Mutated index records never panic; whatever parses writes back to the
     // same record.
@@ -1898,13 +1955,14 @@ fn index_records_fuzz() {
         bitrate: 900,
         sample_rate: 44100,
         channels: 2,
+        bits: 24,
         state: TrackState::Loaded,
         ..TrackInfo::default()
     };
     let mut line = String::new();
     push_index_record(&mut line, &good, 1_700_000_000);
     let line = line.trim_end_matches('\n').to_owned();
-    assert!(parse_index_record(&line).is_some());
+    assert!(parse_index_record(&line, false).is_some());
     let pieces: &[&[u8]] = &[
         b"\t",
         b"\\",
@@ -1943,11 +2001,11 @@ fn index_records_fuzz() {
         let Ok(s) = std::str::from_utf8(&b) else {
             continue;
         };
-        if let Some((t, mtime)) = parse_index_record(s) {
+        if let Some((t, mtime)) = parse_index_record(s, false) {
             let mut again = String::new();
             push_index_record(&mut again, &t, mtime);
             assert_eq!(
-                parse_index_record(again.trim_end_matches('\n')),
+                parse_index_record(again.trim_end_matches('\n'), false),
                 Some((t, mtime))
             );
         }

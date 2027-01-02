@@ -43,6 +43,8 @@ pub struct TrackInfo {
     /// Hz
     pub sample_rate: i32,
     pub channels: i32,
+    /// Bits per sample of a lossless file; 0 = unknown, or a compressed one.
+    pub bits: i32,
     pub state: TrackState,
 }
 
@@ -65,6 +67,8 @@ pub struct TagFields {
     /// Hz
     pub sample_rate: i32,
     pub channels: i32,
+    /// Bits per sample of a lossless file; 0 = unknown, or a compressed one.
+    pub bits: i32,
 }
 
 impl TrackInfo {
