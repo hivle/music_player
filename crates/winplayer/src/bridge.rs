@@ -623,7 +623,7 @@ impl Bridge {
                 d.kind = ListKind::Album;
                 if let Some(ai) = lib.find_album(key) {
                     let al = &lib.albums()[ai];
-                    let q = a.search(app::Tab::Albums);
+                    let q = a.shown_search();
                     let hits: Option<HashSet<usize>> =
                         (!q.trim().is_empty()).then(|| lib.search_tracks(q).into_iter().collect());
                     let shown: Vec<usize> = al
@@ -941,10 +941,7 @@ impl Bridge {
     }
 
     fn open_album(&self, key: &str) {
-        self.call(|a| {
-            a.set_search(app::Tab::Albums, "");
-            a.open_album(key);
-        });
+        self.call(|a| a.open_album(key));
     }
 
     fn open_artist(&self, key: &str) {
@@ -1265,7 +1262,7 @@ impl ViewModel for Bridge {
                 lyrics: n.lyrics,
                 album,
                 playlist: Self::shown_playlist(a).map_or(0, ui_pid),
-                search: a.search(n.tab).to_owned(),
+                search: a.shown_search().to_owned(),
                 mini: n.mini,
                 located: self.located.get(),
                 empty_library: a.library().tracks().is_empty() && a.queue().is_empty() && !scanning,
@@ -1510,10 +1507,7 @@ impl ViewModel for Bridge {
                 }
             }
             Command::CloseAlbum => self.call(App::close_page),
-            Command::Search(s) => self.call(|a| {
-                let tab = a.nav().tab;
-                a.set_search(tab, &s);
-            }),
+            Command::Search(s) => self.call(|a| a.set_shown_search(&s)),
             Command::SetMini(on) => self.call(|a| a.set_mini(on)),
 
             // ---- list rows ----
@@ -2970,13 +2964,25 @@ mod tests {
                 songs: 4
             }
         );
-        // Opening an album from a search clears the search (the page would
-        // otherwise hide the songs that do not match it).
+        // An album opened from a search has none of its own (the page would
+        // otherwise hide the songs that do not match); Back shows what was
+        // found again.
         f.b.command(Command::OpenAlbum(rows(&a, &[0])));
         assert_eq!(f.b.view().search, "");
         assert_eq!(f.b.view().album.as_deref(), Some("夜航"));
         assert_eq!(titles(&f.b.list()), ["[夜航]", "灯塔"]);
+        f.b.command(Command::Search("dusk".into()));
+        assert_eq!(titles(&f.b.list()), ["[夜航]"]);
         f.b.command(Command::CloseAlbum);
+        assert_eq!(f.b.view().search, "夜");
+        assert_eq!(titles(&f.b.list()), ["夜航/1"]);
+        // (Also with the tab instead of Back, and after another tab.)
+        f.b.command(Command::OpenAlbum(rows(&f.b.list(), &[0])));
+        assert_eq!(f.b.view().search, "");
+        f.b.command(Command::SetTab(Tab::Songs));
+        f.b.command(Command::SetTab(Tab::Albums));
+        assert_eq!(f.b.view().search, "夜");
+        f.b.command(Command::Search(String::new()));
         f.b.command(Command::OpenAlbum(rows(&f.b.list(), &[0])));
         // Typing on an album page searches inside the album.
         f.b.command(Command::Search("noon".into()));

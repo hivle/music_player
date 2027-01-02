@@ -475,6 +475,8 @@ pub struct App {
 
     nav: Nav,
     search: [String; 5],
+    /// The search on the page of an album; that of the albums stays under it.
+    page_search: String,
     artists: std::cell::RefCell<(u64, Rc<Artists>)>,
     /// The tab an artist's page was opened from.
     before_artist: Tab,
@@ -669,6 +671,7 @@ impl App {
             lyric_line: None,
             nav: Nav::default(),
             search: Default::default(),
+            page_search: String::new(),
             artists: std::cell::RefCell::new((u64::MAX, Rc::default())),
             before_artist: Tab::Albums,
             songs_order: std::cell::RefCell::new((u64::MAX, Rc::new(Vec::new()))),
@@ -1283,6 +1286,14 @@ impl App {
     /// A tab's search text.
     pub fn search(&self, tab: Tab) -> &str {
         &self.search[tab.index()]
+    }
+
+    /// The search text of what is shown: an album's page has its own.
+    pub fn shown_search(&self) -> &str {
+        match self.nav.album {
+            Some(_) => &self.page_search,
+            None => self.search(self.nav.tab),
+        }
     }
 
     /// The Albums tab: album indices ([`Library::albums`]) in the
@@ -2719,8 +2730,10 @@ impl App {
         self.emit(AppEvent::NavChanged);
     }
 
-    /// Opens an album page on the Albums tab.
+    /// Opens an album page on the Albums tab, with nothing searched on it (it
+    /// would hide songs). The search of the albums is there again after it.
     pub fn open_album(&mut self, key: &str) {
+        self.page_search.clear();
         self.nav.tab = Tab::Albums;
         self.nav.lyrics = false;
         self.nav.album = Some(key.to_owned());
@@ -2791,7 +2804,7 @@ impl App {
             _ if known => self.set_tab(Tab::Songs),
             _ => self.set_tab(Tab::History),
         }
-        self.set_search(self.nav.tab, "");
+        self.set_shown_search("");
     }
 
     /// Opens / closes the Lyrics view.
@@ -2817,6 +2830,17 @@ impl App {
         }
         self.search[tab.index()] = text.to_owned();
         self.emit(AppEvent::SearchChanged(tab));
+    }
+
+    /// Sets the search text of what is shown ([`shown_search`](Self::shown_search)).
+    pub fn set_shown_search(&mut self, text: &str) {
+        let tab = self.nav.tab;
+        if self.nav.album.is_none() {
+            self.set_search(tab, text);
+        } else if self.page_search != text {
+            self.page_search = text.to_owned();
+            self.emit(AppEvent::SearchChanged(tab));
+        }
     }
 
     // ---- session ------------------------------------------------------------

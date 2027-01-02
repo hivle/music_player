@@ -361,6 +361,11 @@ impl List {
         }
     }
 
+    /// How far it is scrolled.
+    pub fn scroll_pos(&self) -> f32 {
+        self.scroll
+    }
+
     /// Restores a scroll offset.
     pub fn set_scroll_pos(&mut self, y: f32) {
         self.set_scroll(y);

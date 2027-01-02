@@ -528,6 +528,9 @@ pub(super) struct MainWin {
     /// Left edge of the search box (mockup x): after the picker, after the
     /// album page's Back button, or on the gutter.
     search_l: f32,
+    /// Where the list was when a page was opened from it, for Back: its tab,
+    /// playlist and search, and how far it was scrolled.
+    under_page: Option<(Tab, u64, String, f32)>,
     /// What the slim lyric line shows (lyrics identity, line, sung step),
     /// so a tick that changes nothing allocates nothing.
     lline_key: Option<(usize, usize, u32)>,
@@ -745,6 +748,7 @@ impl MainWin {
             h: metrics::DEFAULT_H,
             top: 0.0,
             search_l: 131.0,
+            under_page: None,
             lline_key: None,
             bars: bars::Runner::default(),
         }
@@ -999,6 +1003,11 @@ impl MainWin {
             self.build(ui);
         }
         let old = self.snap.replace(s.clone());
+        // Another list than before: a tab, a page or a playlist was opened.
+        let moved = old.as_ref().is_some_and(|o| {
+            let (a, b) = (&o.view, &s.view);
+            (a.tab, a.page(), a.playlist) != (b.tab, b.page(), b.playlist)
+        });
         let ids = self.ids;
         // Where things are now; `place` below moves them if the banner
         // comes or goes.
@@ -1240,9 +1249,11 @@ impl MainWin {
             self.search_l = l;
             let ph = search_placeholder(s);
             let text = v.search.clone();
+            // What is being typed stays, except where another list is shown.
+            let keep = !moved && self.edit.as_ref().is_some_and(|ed| ed.has_focus(ui));
             ui.update::<SearchBox, _>(id, |sb| {
                 sb.placeholder = ph;
-                if sb.text != text && !sb.focused_edit {
+                if sb.text != text && !keep {
                     sb.text = text.clone();
                 }
             });
@@ -1251,7 +1262,7 @@ impl MainWin {
             } else if let Some(ed) = &self.edit {
                 // `place` below moves it with the search box.
                 ed.set_placeholder(ui, &search_placeholder(s));
-                if ed.text(ui) != v.search && !ed.has_focus(ui) {
+                if ed.text(ui) != v.search && !keep {
                     ed.set_text(ui, &v.search);
                 }
             }
@@ -1261,21 +1272,31 @@ impl MainWin {
         if let Some(id) = ids.list {
             ui.set_visible(id, !v.lyrics && !empty);
             let list = s.list.clone();
-            let tab_changed = old
-                .as_ref()
-                .is_some_and(|o| o.view.tab != v.tab || o.view.page() != v.page());
             let empty_text = empty_list_text(v);
             let located = old.as_ref().is_some_and(|o| o.view.located != v.located);
-            let playlist_changed = old.as_ref().is_some_and(|o| o.view.playlist != v.playlist);
             let sort = s.settings.album_sort;
             let sorted = old.as_ref().is_some_and(|o| o.settings.album_sort != sort);
             let scale = ui.scale();
+            if let Some(o) = old.as_ref().map(|o| &o.view) {
+                if o.page().is_none() && v.page().is_some() {
+                    let at = ui.get::<List>(id).map_or(0.0, |l| l.scroll_pos());
+                    self.under_page = Some((o.tab, o.playlist, o.search.clone(), at));
+                }
+            }
+            let mut top = 0.0;
+            if v.page().is_none() && moved {
+                if let Some((tab, playlist, search, at)) = self.under_page.take() {
+                    if (tab, playlist, &search) == (v.tab, v.playlist, &v.search) && !sorted {
+                        top = at;
+                    }
+                }
+            }
             ui.update::<List, _>(id, |l| {
                 l.scale = scale;
                 l.empty_text = empty_text.into();
                 l.set_data(list);
-                if tab_changed || playlist_changed || sorted {
-                    l.set_scroll_pos(0.0);
+                if moved || sorted {
+                    l.set_scroll_pos(top);
                 }
                 if let Some(i) = l.playing().filter(|_| located) {
                     l.reveal(i);
