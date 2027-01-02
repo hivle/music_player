@@ -305,8 +305,9 @@ do_direct() {
     wait_window start || { ended start "nothing"; return; }
     look 1-playing
     where 1-playing
-    press 299 176; look 2-lyrics
-    press 299 176
+    # (The lyric line under the cover opens the lyrics, Back closes them.)
+    press 150 115; look 2-lyrics
+    press 40 209
     before="$(windows)"
     press 224 11; look 3-settings-menu
     if [ "$(windows)" -gt "$before" ]; then good "a click opened the settings menu"
@@ -463,7 +464,7 @@ do_debug() {
     fresh theme=light
     run debug "$DEBUG/WinPlayer" "$FIRST"
     wait_window debug && look debug
-    press 299 176; press 224 11; look debug-clicked
+    press 150 115; press 224 11; look debug-clicked
     kill -TERM "$PID" 2>/dev/null; ended debug SIGTERM
 }
 

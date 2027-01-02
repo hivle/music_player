@@ -18,7 +18,7 @@
 //! meta and LCD, the lyric line, the seek bar, the search box, the list
 //! rows and the Lyrics view. The cover, the transport buttons, Shuffle /
 //! Repeat, the tabs and the playlist picker stay where they are at the
-//! left; the caption group, the volume group, the Lyrics toggle, the scroll
+//! left; the caption group, the volume group, the scroll
 //! bar, the status text and the size grip stay on the right gutter; the
 //! empty states stay centred. Resizing only re-places widgets
 //! ([`MainWin::place`]) and repaints.
@@ -429,7 +429,6 @@ struct Ids {
     next: Option<WidgetId>,
     shuffle: Option<WidgetId>,
     repeat: Option<WidgetId>,
-    lyrics_btn: Option<WidgetId>,
     tabs: Option<WidgetId>,
     back: Option<WidgetId>,
     picker: Option<WidgetId>,
@@ -448,7 +447,7 @@ struct Ids {
 impl Ids {
     /// The widgets that move down with the update banner and are not
     /// placed afresh by [`MainWin::place`].
-    fn below_banner(&self) -> [Option<WidgetId>; 19] {
+    fn below_banner(&self) -> [Option<WidgetId>; 18] {
         [
             self.cover,
             self.lcd,
@@ -461,7 +460,6 @@ impl Ids {
             self.next,
             self.shuffle,
             self.repeat,
-            self.lyrics_btn,
             self.tabs,
             self.back,
             self.picker,
@@ -734,11 +732,11 @@ impl MainWin {
         ll.base.tooltip = tr("Show full lyrics", "显示完整歌词").into();
         ids.lline = Some(ui.add(ll));
 
-        ids.seek = Some(ui.add(SeekBar::new(c(8.0, 137.0, 228.0, 20.0))));
-        let mut spk = IconButton::new(c(252.0, 139.0, 16.0, 16.0), Icon::Speaker, C::Speaker);
+        ids.seek = Some(ui.add(SeekBar::new(c(8.0, 137.0, 322.0, 20.0))));
+        let mut spk = IconButton::new(c(262.0, 167.0, 16.0, 16.0), Icon::Speaker, C::Speaker);
         spk.base.tooltip = tr("Mute", "静音").into();
         ids.speaker = Some(ui.add(spk));
-        ids.volume = Some(ui.add(Slider::new(c(274.0, 139.0, 56.0, 16.0), 0.7, 11.0)));
+        ids.volume = Some(ui.add(Slider::new(c(282.0, 167.0, 48.0, 16.0), 0.7, 11.0)));
 
         let mut prev = RoundButton::new(c(8.0, 163.0, 24.0, 24.0), Transport::Prev, false, 10.0);
         prev.base.tooltip = text::skip_tip(false);
@@ -763,15 +761,9 @@ impl MainWin {
         repeat.pad = (5.0, 6.0);
         repeat.icon_box = (18.0, 16.0);
         repeat.icon_advance = 16.0;
-        let mut lyrics =
-            Button::toggle(c(0.0, 163.0, 0.0, 24.0), Icon::Lyrics, tr("Lyrics", "歌词"));
-        lyrics.base.tooltip = tr("Full lyrics", "完整歌词").into();
-        // (`fit_controls` places the other two.)
-        let lw = lyrics.preferred_width();
-        lyrics.base.rect = c(330.0 - lw, 163.0, lw, 24.0);
+        // (`fit_controls` places these two.)
         ids.shuffle = Some(ui.add(shuffle));
         ids.repeat = Some(ui.add(repeat));
-        ids.lyrics_btn = Some(ui.add(lyrics));
 
         let tabs = tab_items();
         ids.tabs = Some(ui.add(Tabs::new(c(0.0, 194.0, 338.0, 24.0), tabs, 0)));
@@ -1107,17 +1099,6 @@ impl MainWin {
                 b.base.tooltip = repeat_tip(p.repeat).into();
             });
         }
-        if let Some(id) = ids.lyrics_btn {
-            ui.update::<Button, _>(id, |b| {
-                b.checked = v.lyrics;
-                b.icon = Some(if v.lyrics {
-                    Icon::LyricsOn
-                } else {
-                    Icon::Lyrics
-                });
-            });
-        }
-
         // Tabs / view bar.
         if let Some(id) = ids.tabs {
             ui.set_visible(id, !v.lyrics);
@@ -1289,9 +1270,9 @@ impl MainWin {
         ui.invalidate();
     }
 
-    /// Width of the seek bar (DIPs): the design's 228 plus the stretch.
+    /// Width of the seek bar (DIPs): the design's 322 plus the stretch.
     fn seek_w(&self) -> f32 {
-        228.0 + metrics::stretch(self.w)
+        322.0 + metrics::stretch(self.w)
     }
 
     /// Height of the update banner now (0 without one).
@@ -1344,7 +1325,10 @@ impl MainWin {
         let x = metrics::stretch(w);
         let gutter = 330.0 + x;
 
-        // Right-anchored: caption group, volume group, Lyrics toggle.
+        // Right-anchored: caption group, volume group (a longer slider where
+        // there is room).
+        let volume_w = 48.0 + x.min(24.0);
+        let volume_l = gutter - volume_w - 20.0;
         if let Some(id) = ids.caption {
             let r = ui.get::<CaptionBar>(id).map(|b| b.base.rect);
             if let Some(r) = r {
@@ -1352,16 +1336,12 @@ impl MainWin {
             }
         }
         if let Some(id) = ids.speaker {
-            ui.set_rect(id, c(252.0 + x, 139.0, 16.0, 16.0));
+            ui.set_rect(id, c(volume_l, 167.0, 16.0, 16.0));
         }
         if let Some(id) = ids.volume {
-            ui.set_rect(id, c(274.0 + x, 139.0, 56.0, 16.0));
+            ui.set_rect(id, c(volume_l + 20.0, 167.0, volume_w, 16.0));
         }
-        if let Some(id) = ids.lyrics_btn {
-            let lw = ui.get::<Button>(id).map_or(0.0, |b| b.base.rect.w());
-            ui.set_rect(id, c(gutter - lw, 163.0, lw, 24.0));
-        }
-        self.fit_controls(ui, top, gutter);
+        self.fit_controls(ui, top, volume_l - 8.0);
 
         // Stretching: LCD, lyric line, seek bar, search box.
         if let Some(id) = ids.lcd {
@@ -1375,7 +1355,7 @@ impl MainWin {
             ui.set_rect(id, c(8.0, 104.0, 322.0 + x, 22.0));
         }
         if let Some(id) = ids.seek {
-            ui.set_rect(id, c(8.0, 137.0, 228.0 + x, 20.0));
+            ui.set_rect(id, c(8.0, 137.0, 322.0 + x, 20.0));
         }
         if let Some(id) = ids.search {
             let l = self.search_l;
@@ -1633,17 +1613,15 @@ impl MainWin {
     }
 
     /// Shuffle and Repeat with their names, between the transport buttons and
-    /// Lyrics: closer together in a narrow window, and only the icons where
+    /// the volume (from `end`): closer together in a narrow window, and only the icons where
     /// the words of a language or a font are too long even so.
-    fn fit_controls(&self, ui: &mut Ui, top: f32, gutter: f32) {
+    fn fit_controls(&self, ui: &mut Ui, top: f32, end: f32) {
         let ids = &self.ids;
-        let (Some(shuffle), Some(repeat), Some(lyrics)) = (ids.shuffle, ids.repeat, ids.lyrics_btn)
-        else {
+        let (Some(shuffle), Some(repeat)) = (ids.shuffle, ids.repeat) else {
             return;
         };
         let l = 109.0;
-        let lw = ui.get::<Button>(lyrics).map_or(0.0, |b| b.base.rect.w());
-        let room = gutter - lw - l;
+        let room = end - l;
         // Names, padding, gaps in and between the buttons, text size.
         let ways = [
             (true, (5.0, 7.0), 4.0, 4.0, 12.0),
@@ -1665,7 +1643,7 @@ impl MainWin {
                 });
             }
             let [sw, rw] = widths;
-            if names && sw + rw + 2.0 * between > room {
+            if names && sw + between + rw > room {
                 continue;
             }
             ui.set_rect(shuffle, c(l, 163.0 + top, sw, 24.0));
@@ -2040,8 +2018,6 @@ impl Handler for MainWin {
         skin::header(p, c(0.0, 28.0 + top, bw, 104.0));
         self.paint_header(p, &s, ui.scale());
         skin::play_bar(p, c(0.0, 132.0 + top, bw, 62.0));
-        // Between the seek bar and the volume group.
-        skin::vsep(p, 244.0 + metrics::stretch(w), 140.0 + top, 156.0 + top);
         skin::vsep(p, 102.0, 165.0 + top, 187.0 + top);
         if v.lyrics {
             // View bar: Back to <tab>.
@@ -2205,7 +2181,6 @@ impl Handler for MainWin {
             EventKind::Clicked if is(ids.repeat) => {
                 self.sh.cmd(Command::SetRepeat(s.player.repeat.next()));
             }
-            EventKind::Toggled(on) if is(ids.lyrics_btn) => self.sh.cmd(Command::SetLyrics(on)),
             EventKind::Clicked if is(ids.back) => self.sh.cmd(Command::SetLyrics(false)),
             EventKind::Selected(i) if is(ids.tabs) => {
                 self.drop_edit(ui);

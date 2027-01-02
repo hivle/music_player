@@ -1876,10 +1876,15 @@ impl Widget for LyricLine {
         }
         skin::lyric_line_frame(p, r, self.base.hovered && clickable, bar_on);
         let text_l = self.text_left();
-        let text_r = r.r - 1.0 - 6.0;
+        // An arrow at the end: a click opens the full lyrics.
+        let text_r = r.r - 1.0 - if clickable { 18.0 } else { 6.0 };
+        if clickable {
+            let at = Rect::xywh(r.r - 12.0, (r.cy() - 3.5).round(), 4.0, 7.0);
+            icons::draw(p, Icon::SubMenu, at, t.c(C::LyricLineTr));
+        }
         let (top, bottom) = (r.t + 1.0, r.b - 1.0);
         let drop = t.c(C::TextDrop);
-        p.push_clip(Rect::new(r.l + 3.0, top, r.r - 1.0, bottom));
+        p.push_clip(Rect::new(r.l + 3.0, top, text_r + 2.0, bottom));
         match &self.mode {
             LyricLineMode::Lyric {
                 line,

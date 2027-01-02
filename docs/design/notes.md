@@ -14,8 +14,8 @@ Every edge sits on x=8 and x=330. That now includes the lyric line, which has a 
 - Seek knob with a blue centre dot, the "Click a line to jump there" hint, and "▶ 0:55" on a hovered lyric line.
 
 ## Taken from Silver
-- **Labelled Shuffle / Repeat / Lyrics** toggles. Checked = pressed, with accent text. Repeat one adds an accent "1" badge.
-- **Row 1 = seek | volume, row 2 = transport | Shuffle Repeat … Lyrics.** With the time labels gone, the seek bar gets 228px.
+- **Labelled Shuffle / Repeat** toggles. Checked = pressed, with accent text. Repeat one adds an accent "1" badge.
+- **Row 1 = seek, row 2 = transport | Shuffle Repeat … volume.** With the time labels gone, the seek bar gets the whole width. (Until 2.1.25 the volume was beside it, and a Lyrics toggle in its place below.)
 - **List rows**: 32px one-line album header (22px cover, **title** artist · year) and 22px rows. The cover centre lines up with the track numbers, and titles line up at x=38. This shows 4 album groups and 13 rows.
 - **Albums as a list with 36px covers**: 9 albums with full names; hovering shows a play button.
 - **Lyrics view** replaces the tabs and list with "Back to <tab>" | Lyrics. Lines are centred and the current line is boxed. While it is open, the lyric line reads "Playing from Chill 放松 · 2 of 13".
@@ -123,5 +123,5 @@ Contrast was checked: body and meta text are at least 4.2:1 in both themes. Only
 - The Repeat-one badge covers the lower-right arrow of the icon. That is deliberate (the badge is the signal), but at 1× the arrow shape is less complete.
 - The skin button is the 5th caption button. The group is now 152px wide (x 178–330), leaving 82px between it and the brand.
 - Light LCD ghost segments are subtle and may vanish on poor panels. Faded lyric lines are low-contrast on purpose.
-- Two exits from Lyrics (the checked Lyrics toggle and Back to <tab>) do the same thing. Both are kept: the toggle shows state, and Back is what people look for.
+- The lyric line (with an arrow at its end) opens the Lyrics view, Back to <tab> and Esc close it.
 - Files: `sheet.png` = the brief's 3+3+minis; `sheet-all.png` adds Songs, History, picker, Up next, empty, no-lyrics and a states strip (`*-parts.png`). Not drawn: tooltips over popups, drag-reorder.
