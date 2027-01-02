@@ -47,6 +47,10 @@ pub struct Skin<'a> {
 impl Skin<'_> {
     /// `text` (a CSS colour of the base theme, of the role `role`) in this skin.
     pub fn css(&self, text: &str, role: &str) -> String {
+        // The quality badges are told apart by their colours.
+        if matches!(role, "hiRes" | "sq" | "hq") {
+            return text.to_owned();
+        }
         let Some(c) = parse_css_color(text) else {
             return text.to_owned();
         };

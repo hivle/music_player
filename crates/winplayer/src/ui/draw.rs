@@ -75,8 +75,8 @@ pub(super) fn badge(p: &mut Painter, q: Option<Quality>, x: f32, cy: f32, one: O
     let t = p.theme;
     let col = one.unwrap_or_else(|| match q {
         Quality::HiRes => t.c(C::HiRes),
-        Quality::Lossless => t.c(C::PlayingText),
-        Quality::High => t.c(C::Text2),
+        Quality::Lossless => t.c(C::Sq),
+        Quality::High => t.c(C::Hq),
     });
     let l = (x + BADGE_GAP).round();
     let w = badge_w(Some(q)) - BADGE_GAP;

@@ -117,7 +117,7 @@ Contrast was checked: body and meta text are at least 4.2:1 in both themes. Only
 14. Mini mode has a volume control (speaker + 40px slider) under the caption pair, on the transport's centre line. It fills the empty corner with a real control. The 7-segment time uses the same colours as the main LCD.
 15. Copy: the no-lyrics screen says "WinPlayer looks for / 纸飞机与灯塔.lrc next to the song." "WinPlayer only reads files on this PC." stays, in the empty state only.
 
-16. Quality badges (2.1.27) follow QQ Music: a 12px outlined tag right after the title, Hi-Res in gold (colors.hiRes), SQ in colors.playingText, HQ in text2; nothing for ordinary files. The title is cut, never the badge. On the selection and on the mini LCD they take the text's colour.
+16. Quality badges (2.1.27) follow QQ Music: a 12px outlined tag right after the title, and its colours: Hi-Res gold (colors.hiRes), SQ orange (colors.sq), HQ green (colors.hq), the same in every skin; nothing for ordinary files. The title is cut, never the badge. On the selection and on the mini LCD they take the text's colour.
 
 ## Weak spots
 - The control row still has 0px slack with Open Sans. The icon-only fallback covers it, but the Segoe UI figure is an estimate until it is measured on Windows.

@@ -705,6 +705,24 @@ mod tests {
     }
 
     #[test]
+    fn quality_badges_keep_their_colours() {
+        for v in Variant::ALL {
+            let t = Theme {
+                variant: v,
+                high_contrast: None,
+            };
+            let base = if v.is_dark() {
+                &Theme::DARK
+            } else {
+                &Theme::LIGHT
+            };
+            for c in [C::HiRes, C::Sq, C::Hq] {
+                assert_eq!(t.c(c), base.c(c), "{v:?} {c:?}");
+            }
+        }
+    }
+
+    #[test]
     fn seven_segment_tables() {
         assert_eq!(SEG_POLYS.len(), 7);
         assert_eq!(SEG_DIGITS[8], 0x7f);
