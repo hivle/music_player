@@ -777,7 +777,7 @@ impl MainWin {
         let mut spk = IconButton::new(c(262.0, 167.0, 16.0, 16.0), Icon::Speaker, C::Speaker);
         spk.base.tooltip = tr("Mute", "静音").into();
         ids.speaker = Some(ui.add(spk));
-        ids.volume = Some(ui.add(Slider::new(c(284.0, 167.0, 46.0, 16.0), 0.7, 13.0)));
+        ids.volume = Some(ui.add(Slider::new(c(282.0, 167.0, 48.0, 16.0), 0.7, 11.0)));
 
         let mut prev = RoundButton::new(c(8.0, 163.0, 24.0, 24.0), Transport::Prev, false, 10.0);
         prev.base.tooltip = text::skip_tip(false);
@@ -1395,7 +1395,7 @@ impl MainWin {
             ui.set_rect(id, c(volume_l, 167.0, 16.0, 16.0));
         }
         if let Some(id) = ids.volume {
-            ui.set_rect(id, c(volume_l + 22.0, 167.0, volume_w - 2.0, 16.0));
+            ui.set_rect(id, c(volume_l + 20.0, 167.0, volume_w, 16.0));
         }
         self.fit_controls(ui, top, volume_l - 8.0);
 

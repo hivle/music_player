@@ -431,7 +431,7 @@ pub struct Slider {
     pub base: WidgetBase,
     /// Value 0..=1.
     pub value: f32,
-    /// Knob diameter (13 as the seek bar's; 11 in mini mode).
+    /// Knob diameter (11 for volume, 13 for seek).
     pub knob: f32,
     /// Grey fill (muted).
     pub muted: bool,
@@ -500,7 +500,7 @@ impl Widget for Slider {
     }
 
     fn paint_bounds(&self) -> Rect {
-        self.base.rect.inflate(9.0, 4.0)
+        self.base.rect.inflate(8.0, 4.0)
     }
 
     fn mouse_down(&mut self, cx: &mut Cx, x: f32, _y: f32) {
