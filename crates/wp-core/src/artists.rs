@@ -1,7 +1,7 @@
 //! The artists of a library: every one a song names, with their songs.
 //!
 //! A song by "A, B" is one of A's and one of B's. Separators are `,` `;` `、`
-//! and their fullwidth forms; a comma inside a number is none. A name like
+//! and their fullwidth forms, and "vs."; a comma inside a number is none. A name like
 //! "Tyler, The Creator" or "Earth, Wind & Fire" stays whole, unless all its
 //! parts are artists of their own in the library. Guests ("A feat. B") count
 //! where they are artists of their own.
@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use crate::library::{fold, without_guests, Library};
+use crate::library::{fold, versus, without_guests, Library};
 use crate::text;
 
 /// An artist of the library.
@@ -65,6 +65,17 @@ fn split(name: &str, range: Range<usize>, amp: bool) -> Vec<Range<usize>> {
     out
 }
 
+/// The sides of each "vs." in `name[range]`.
+fn sides(name: &str, mut range: Range<usize>) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    while let Some(v) = versus(&name[range.clone()]) {
+        out.push(range.start..range.start + v.start);
+        range.start += v.end;
+    }
+    out.push(range);
+    out
+}
+
 /// The range of what `name` says before its guests.
 fn main_part(name: &str) -> Range<usize> {
     let start = name.len() - name.trim_start().len();
@@ -87,7 +98,7 @@ impl Artists {
         let names: HashSet<&str> = tracks.iter().map(credit).collect();
         for n in names {
             let main = main_part(n);
-            if split(n, main.clone(), false).len() == 1 {
+            if sides(n, main.clone()).len() == 1 && split(n, main.clone(), false).len() == 1 {
                 me.known.insert(fold(&n[main]));
             }
         }
@@ -164,10 +175,21 @@ impl Artists {
     fn parts(&self, name: &str) -> Vec<Range<usize>> {
         let main = main_part(name);
         let known = |r: &Range<usize>| self.known.contains(&fold(&name[r.clone()]));
-        let mut out = split(name, main.clone(), false);
-        let commas = !name[main.clone()].contains([';', '；', '、', '､']);
-        if out.len() > 1 && commas && looks_like_one(name, &out) && !out.iter().all(known) {
-            out = vec![main.clone()];
+        let mut out = Vec::new();
+        for side in sides(name, main.clone()) {
+            let several = split(name, side.clone(), false);
+            let commas = !name[side.clone()].contains([';', '；', '、', '､']);
+            if several.len() > 1
+                && commas
+                && looks_like_one(name, &several)
+                && !several.iter().all(known)
+            {
+                let s = &name[side.clone()];
+                let from = side.start + (s.len() - s.trim_start().len());
+                out.push(from..from + s.trim().len());
+            } else {
+                out.extend(several);
+            }
         }
         // "(feat. B & C)": after the word.
         let rest = &name[main.end..];
@@ -178,7 +200,9 @@ impl Artists {
             let from =
                 main.end + word + n + rest[word + n..].chars().next().map_or(0, char::len_utf8);
             if from < end {
-                out.extend(split(name, from..end, true).into_iter().filter(known));
+                for side in sides(name, from..end) {
+                    out.extend(split(name, side, true).into_iter().filter(known));
+                }
             }
         }
         out.retain(|r| !r.is_empty());
@@ -234,6 +258,21 @@ mod tests {
                 &["Eminem", "X", "Dido"],
             ),
             (&[], "Eminem feat.", &["Eminem"]),
+            (
+                &["Kevin"],
+                "DJ Sanny J Vs. Sonny Aka Feat. Kevin",
+                &["DJ Sanny J", "Sonny Aka", "Kevin"],
+            ),
+            (&[], "A vs B, C VERSUS D", &["A", "B", "C", "D"]),
+            (&["B", "C"], "A feat. B vs. C", &["A", "B", "C"]),
+            (
+                &[],
+                "Tyler, The Creator vs. 林 ",
+                &["Tyler, The Creator", "林"],
+            ),
+            (&[], "Vs. Them", &["Vs. Them"]),
+            (&[], "Us vs.", &["Us vs."]),
+            (&[], "Elvs Canvs", &["Elvs Canvs"]),
         ] {
             assert_eq!(parts(known, name), want, "{name:?}");
         }

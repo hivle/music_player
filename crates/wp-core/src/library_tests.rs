@@ -627,6 +627,8 @@ fn several_artists_do_not_split_an_album() {
     song("E/2", "Ann, Bo", "Ann, Bo", "Both", 2);
     song("F/1", "Ann，Bo", "Ann，Bo", "Duets", 1);
     song("F/2", "Ann、Cy", "Ann、Cy", "Duets", 2);
+    song("V/1", "Ann Vs. Bo", "Ann Vs. Bo", "Versus", 1);
+    song("V2/2", "Ann vs Cy", "Ann vs Cy", "Versus", 2);
     // One name, though there is another band that begins like it.
     song("G/1", "Earth, Wind & Fire", "Earth, Wind & Fire", "Gold", 1);
     song("G/2", "Earth, Wind", "Earth, Wind and Fire", "Gold", 2);
@@ -648,6 +650,7 @@ fn several_artists_do_not_split_an_album() {
             ("Ann", "Alb", 4),
             ("Ann", "Duets", 2),
             ("Ann", "Mix", 4),
+            ("Ann", "Versus", 2),
             ("Ann, Bo", "Both", 2),
             ("Earth, Wind & Fire", "Gold", 1),
             ("Earth, Wind and Fire", "Gold", 1),

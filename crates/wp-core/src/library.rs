@@ -79,6 +79,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::io;
+use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -494,10 +495,36 @@ pub(crate) fn without_guests(name: &str) -> &str {
     name
 }
 
-/// The first of several artists in a folded name ("a, b", "a; b", "a、b"), or
-/// `None` if there is one only.
+/// The first "vs", "vs." or "versus" between two names, as in "A Vs. B": a
+/// word of its own with something on both sides, in any letter case.
+pub(crate) fn versus(name: &str) -> Option<Range<usize>> {
+    let mut from = 0;
+    for word in name.split_whitespace() {
+        let at = from + name[from..].find(word)?;
+        let end = at + word.len();
+        from = end;
+        let is = ["vs", "vs.", "versus"]
+            .iter()
+            .any(|w| word.eq_ignore_ascii_case(w));
+        if is && has_text(&name[..at]) && has_text(&name[end..]) {
+            return Some(at..end);
+        }
+    }
+    None
+}
+
+/// The first of several artists in a folded name ("a, b", "a; b", "a、b",
+/// "a vs. b"), or `None` if there is one only.
 fn first_of_several(folded: &str) -> Option<&str> {
-    let (first, rest) = folded.split_once([',', ';', '、'])?;
+    let comma = folded.find([',', ';', '、']).map(|i| {
+        let len = folded[i..].chars().next().map_or(0, char::len_utf8);
+        i..i + len
+    });
+    let at = comma
+        .into_iter()
+        .chain(versus(folded))
+        .min_by_key(|r| r.start)?;
+    let (first, rest) = (&folded[..at.start], &folded[at.end..]);
     let first = text::trim(first);
     (has_text(first) && has_text(rest)).then_some(first)
 }
@@ -551,7 +578,8 @@ fn same_places(tracks: &[TrackInfo], a: &[usize], b: &[usize]) -> bool {
 
 /// How the first of several artists is written in `name`.
 fn first_as_written(name: &str) -> &str {
-    let end = name.find([',', '，', ';', '；', '、', '､']);
+    let comma = name.find([',', '，', ';', '；', '、', '､']);
+    let end = comma.into_iter().chain(versus(name).map(|r| r.start)).min();
     text::trim(&name[..end.unwrap_or(name.len())])
 }
 
